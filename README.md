@@ -66,7 +66,8 @@ caches crates inside `.cargo-home/`. CI and normal machines do not need it.
 | `periferal sensei-apply --logo '#00ff00' --wheel '#0000ff' --dpi1 800 --dpi2 1600 [--save] [--yes]` | ordered DPI + lighting transaction; Save is separate and writes flash |
 | `periferal sensei-logo --color '#00ff00' --hold 20 [--then '#ff0000'] [--yes]` | temporary logo colour with replug/`--then` restore |
 | `periferal sensei-button --index 5 --keyboard 0x68 [--save] [--yes]` | full eight-button map with one change |
-| `periferal sensei-dpi-count [--seconds 10]` | read-only: print raw pointer report counts for the currently active DPI preset (no procedure is prescribed) |
+| `periferal sensei-dpi-count [--seconds 10]` | read-only: print raw pointer report counts for the currently active DPI preset |
+| `periferal sensei-dpi-window --passes 10` | read-only rigid-stop measurement: records N completed traversals, per-pass counts and their CV; see [evidence/dpi-test-protocol.md](evidence/dpi-test-protocol.md) |
 | `periferal k95-color --color '#0000ff' --hold 20 [--yes]` | enter software lighting mode, show a colour, then always send the exit sequence |
 | `periferal k95-leave [--yes]` | send the exit sequence after an interrupted test |
 | `periferal k95-keymap --list \| --set <src> <dst> \| --restore [--yes]` | macOS host-only key remap via the documented `UserKeyMapping` service property; only this app's entries are removed |

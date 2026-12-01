@@ -23,10 +23,12 @@ checkpoint is [STATUS.md](STATUS.md).
   (`0x53` only stages values), and the hardware DPI button is the selector. Two
   attempts are recorded in `evidence/hardware/owner-checks-2026-11-30.md`
   (same-active-preset ratio 0.981; one toggle with uncontrolled travel 0.78).
-  Establishing a true 2× ratio needs a mechanical motion fixture (fixed travel,
-  no human timing). The improvised owner-run procedures were withdrawn; the DPI
-  feature is released on the owner-observed speed change, and the raw-count
-  doubling is **not claimed**. No further owner procedure is requested.
+  Establishing a true 2× ratio needs fixed, measured travel. A rigorous
+  rigid-stop protocol with a per-pass consistency check is defined in
+  [evidence/dpi-test-protocol.md](evidence/dpi-test-protocol.md); the improvised
+  procedures remain withdrawn. The DPI feature is released on the owner-observed
+  speed change, and the raw-count doubling is **not claimed** until that protocol
+  is run and its criteria are met.
 
 ## Blocked by hardware/protocol
 

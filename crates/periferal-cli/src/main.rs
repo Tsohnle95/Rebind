@@ -38,6 +38,7 @@ USAGE:
     periferal profile-list
     periferal k95-keymap --list | --set <src-usage> <dst-usage> | --restore [--yes]
     periferal sensei-dpi-count [--seconds <n>]
+    periferal sensei-dpi-window [--passes <n>] [--out <file>]
     periferal sensei-button --index <1-8> (--keyboard <usage> | --mouse <1-8> | --dpi | --disabled)
                             [--save] [--dry-run] [--yes]
     periferal version
@@ -86,6 +87,8 @@ struct Options {
     timeout_ms: Option<u64>,
     seconds: Option<u64>,
     threads: Option<u32>,
+    passes: Option<u32>,
+    out: Option<PathBuf>,
     feature_write: bool,
     feature_read: bool,
     repeat: Option<u32>,
@@ -334,6 +337,9 @@ fn main() -> ExitCode {
         "k95-leave" => hw::k95_leave(options.dry_run, options.yes),
         "k95-keymap" => hw::k95_keymap(&options),
         "sensei-dpi-count" => hw::sensei_dpi_count(options.seconds.unwrap_or(10)),
+        "sensei-dpi-window" => {
+            hw::sensei_dpi_window(options.passes.unwrap_or(10), options.out.as_deref())
+        }
         "sensei-button" => hw::sensei_button(&options),
         "enumerate-stress" => hw::enumerate_stress(options.repeat.unwrap_or(20)),
         "profile-save" => hw::profile_save(&options),

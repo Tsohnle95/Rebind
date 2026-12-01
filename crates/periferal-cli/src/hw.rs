@@ -1056,3 +1056,105 @@ pub fn sensei_dpi_count(seconds: u64) -> Result<(), String> {
     println!("{reports} reports, {total} raw counts");
     Ok(())
 }
+
+/// One measured DPI window with rigid stops. Read-only on the device: the
+/// preset values are staged separately with `sensei-apply`. The tool records
+/// exactly `passes` completed stop-to-stop traversals and reports per-pass
+/// counts plus their coefficient of variation, so a setup error is visible
+/// rather than averaged away.
+pub fn sensei_dpi_window(passes: u32, out: Option<&std::path::Path>) -> Result<(), String> {
+    use peripheral_core::ids::CollectionRole;
+    use peripheral_core::motion::PassCounter;
+    use peripheral_core::transport::ReportKind;
+
+    if passes == 0 {
+        return Err("--passes must be at least 1".into());
+    }
+    let inventory = load_inventory()?;
+    let row = inventory
+        .device(Model::Sensei310)
+        .ok_or("SteelSeries Sensei 310 is not attached")?;
+    let pointer = row
+        .collections_for(CollectionRole::Pointer)
+        .next()
+        .ok_or("the mouse pointer collection is missing")?;
+    let mut pointer = HidapiTransport::open(&pointer.raw.path)
+        .map_err(|error| format!("opening the pointer collection: {error}"))?;
+
+    println!(
+        "Recording {passes} stop-to-stop passes. Move from one rigid stop to the other and back; \
+         the tool counts completed traversals and ignores speed."
+    );
+    let started = Instant::now();
+    // 200 counts is a few millimetres of travel; far below a real traversal but
+    // above sensor jitter at a stop.
+    let mut counter = PassCounter::new(200, passes as usize);
+    while !counter.is_finished() && started.elapsed() < Duration::from_secs(120) {
+        let mut buffer = [0u8; 64];
+        match pointer.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
+            Ok(count) if count >= 3 => {
+                let dx = buffer[1] as i8 as i32;
+                counter.push_dx(dx);
+            }
+            Ok(_) => {}
+            Err(peripheral_core::TransportError::Timeout(_)) => {}
+            Err(error) => return Err(format!("reading pointer reports: {error}")),
+        }
+    }
+    let elapsed = started.elapsed();
+    let completed = counter.passes().to_vec();
+    let stats = counter.stats();
+
+    println!("per-pass counts: {completed:?}");
+    match stats {
+        Some(stats) => {
+            println!(
+                "passes: {}/{}  mean {:.1}  stddev {:.1}  CV {:.2}%  total {}  elapsed {:.1}s",
+                stats.count,
+                passes,
+                stats.mean,
+                stats.stddev,
+                stats.cv_percent,
+                stats.total,
+                elapsed.as_secs_f64()
+            );
+            if stats.cv_percent > 3.0 {
+                println!(
+                    "warning: per-pass variation above 3% - stops or turns were inconsistent; \
+                     redo this window rather than trusting the ratio"
+                );
+            }
+        }
+        None => println!("no completed passes"),
+    }
+
+    if let Some(path) = out {
+        let payload = serde_json::json!({
+            "schema": 1,
+            "kind": "dpi-window",
+            "passes_requested": passes,
+            "passes_completed": completed.len(),
+            "per_pass_counts": completed,
+            "mean": stats.map(|s| s.mean),
+            "stddev": stats.map(|s| s.stddev),
+            "cv_percent": stats.map(|s| s.cv_percent),
+            "total": stats.map(|s| s.total),
+            "elapsed_ms": elapsed.as_millis(),
+            "note": "Raw HID counts over rigid-stop traversals; speed does not affect counts. \
+                     Stage presets with sensei-apply and press the hardware DPI button between windows.",
+        });
+        let text = serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
+        std::fs::write(path, format!("{text}\n"))
+            .map_err(|error| format!("writing {}: {error}", path.display()))?;
+        println!("wrote {}", path.display());
+    }
+
+    if completed.len() < passes as usize {
+        return Err(format!(
+            "only {} of {passes} passes completed; move over the full stop-to-stop distance and \
+             keep the mouse flat",
+            completed.len()
+        ));
+    }
+    Ok(())
+}
