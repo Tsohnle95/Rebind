@@ -62,7 +62,11 @@ struct AppState {
 
 impl AppState {
     fn new() -> Self {
-        let profile_path = config_root().join("profiles.json");
+        Self::new_at(config_root())
+    }
+
+    fn new_at(root: PathBuf) -> Self {
+        let profile_path = root.join("profiles.json");
         let mut warnings = Vec::new();
         let profiles = match load_json_opt::<ProfileStore>(&profile_path) {
             Ok(Some(store)) => store,
@@ -171,6 +175,10 @@ impl AppState {
         let model = self
             .selected_model()
             .ok_or("select a device before saving a profile")?;
+        self.save_profile_for(model)
+    }
+
+    fn save_profile_for(&mut self, model: Model) -> Result<String, String> {
         let name = if self.profile_name.trim().is_empty() {
             "Default".to_string()
         } else {
@@ -1176,5 +1184,97 @@ fn access_text(access: &AccessState) -> String {
         AccessState::Denied(reason) => format!("denied: {reason}"),
         AccessState::Busy(reason) => format!("busy: {reason}"),
         AccessState::Failed(reason) => format!("failed: {reason}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "periferal-app-test-{}-{}-{}",
+            std::process::id(),
+            label,
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn profile_survives_a_fresh_app_state() {
+        let dir = temp_dir("roundtrip");
+        let mut app = AppState::new_at(dir.clone());
+        app.logo = Rgb::new(0, 255, 0);
+        app.wheel = Rgb::new(0, 255, 0);
+        app.dpi1 = 800;
+        app.dpi2 = 1600;
+        app.profile_name = "Daily".into();
+        app.save_profile_for(Model::Sensei310).unwrap();
+
+        let mut reopened = AppState::new_at(dir.clone());
+        assert!(
+            reopened
+                .profiles
+                .profiles_for(Model::Sensei310)
+                .next()
+                .is_some()
+        );
+        reopened.load_profile(Model::Sensei310);
+        assert_eq!(reopened.logo, Rgb::new(0, 255, 0));
+        assert_eq!(reopened.wheel, Rgb::new(0, 255, 0));
+        assert_eq!(reopened.dpi1, 800);
+        assert_eq!(reopened.dpi2, 1600);
+        assert_eq!(reopened.profile_name, "Daily");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_profile_directory_starts_with_defaults() {
+        let dir = temp_dir("fresh");
+        let app = AppState::new_at(dir.clone());
+        assert!(app.profiles.profiles.is_empty());
+        assert!(app.profile_warning.is_empty());
+        assert_eq!(app.dpi1, 800);
+        assert_eq!(app.dpi2, 1600);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_profile_file_is_reported_and_left_alone() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join("profiles.json");
+        std::fs::write(&path, b"{ not json").unwrap();
+        let app = AppState::new_at(dir.clone());
+        assert!(app.profiles.profiles.is_empty());
+        assert!(app.profile_warning.contains("could not be read"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undo_reverts_to_the_last_applied_values() {
+        let dir = temp_dir("undo");
+        let mut app = AppState::new_at(dir.clone());
+        app.last_applied = Some(Applied::Sensei(SenseiSettings {
+            logo: Rgb::RED,
+            wheel: Rgb::BLUE,
+            dpi_preset_1: 1000,
+            dpi_preset_2: 2000,
+            buttons: None,
+        }));
+        app.logo = Rgb::GREEN;
+        app.dpi1 = 400;
+        app.undo();
+        assert_eq!(app.logo, Rgb::RED);
+        assert_eq!(app.wheel, Rgb::BLUE);
+        assert_eq!(app.dpi1, 1000);
+        assert_eq!(app.dpi2, 2000);
+        assert!(!app.dirty);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

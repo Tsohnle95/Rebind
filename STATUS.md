@@ -26,12 +26,13 @@ Feature state: planned | fixture passed | hardware pending | hardware passed | b
   - K95 hardware remap: blocked (absent in firmware). Host-only remap: implemented + merge/restore tests, but the property had **no typing effect** on macOS 27 -> not released, window does not offer it.
   - G-keys, per-key/LightEdge, K95 onboard save: unavailable/blocked by design.
   - UI/profiles: implemented and owner-verified (two selectable rows, stored green/blue values shown, mouse replug row returned, clean window close left zero processes). Theme palette + Apply-enabled fixes applied after the session; rebuilt and repackaged. Remaining: corrupted-profile/denied-permission/fresh-profile/VoiceOver rows.
+  - App-state tests (4): profile round-trip through a fresh state, missing directory defaults, corrupt file warning with file untouched, undo.
 Files and symbols changed (this session):
   crates/peripheral-core/src/{sensei,k95,session,ids,codec,transport,fake,hid_report,profile,util}.rs
   crates/peripheral-host/src/{discover,hid,notify,store,hostkeymap}.rs
   crates/periferal-cli/src/{main,hw}.rs
   crates/configurator/{src/main.rs,src/worker.rs,src/bench.rs,ui/app.slint,build.rs}
-  scripts/{env.sh,package-macos.sh}; .github/workflows/ci.yml
+  scripts/{env.sh,package-macos.sh,verify.sh}; .github/workflows/ci.yml; GAPS.md
   evidence/{inventory,hardware,performance,runs}, evidence/{sources,capability-transport-table,acceptance-matrix,packaging,performance}.md
 Last verified command, result, and evidence path:
   `cargo test --workspace --locked`: 70 tests (56 core + 14 host), all pass; clippy -D warnings clean; release build succeeds.
@@ -39,6 +40,7 @@ Last verified command, result, and evidence path:
   Bench: 10 launches, first window median ~280 ms (243-668), physical footprint median 35.8 MiB (34.7-69.3), resident ~109 MiB, event-loop p95 ~0.018 ms, 0 idle worker commands. Five-minute idle on the AOC panel: 35.14 MiB, 952 ms CPU (0.32% of one core), 0 worker commands, +288 KiB, UI p95 0.017 ms. evidence/performance.md + runs/ + bench-idle-300s.json.
   Stability: `periferal soak --seconds 90 --threads 4` = 20,782 enumerations + 20,782 descriptor opens, 0 failures; self-check 5/5 exit 0; window placement on the AOC (`24G1WG4`) confirmed.
   Cross-target lint: `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu|x86_64-pc-windows-msvc -- -D warnings` on toolchain 1.98.1 passes (fake cc/ar/pkg-config, no linking).
+  `cargo test -p configurator`: 4/4 app-state tests pass (profile round-trip, missing dir, corrupt file untouched, undo).
   UI owner session: list/selection restored, stored green/blue profile shown, mouse replug row returned in ~5 s, clean window close left zero processes.
   Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.
   Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; side button typed 'b'; device list/profile/replug/clean-close verified; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
@@ -48,14 +50,16 @@ Physical result and recovery/restore status:
   Final mouse state: logo+wheel green, DPI 800/1600, **volatile** (no 0x59 save). Profile "Daily" stored in ~/Library/Application Support/dev.periferal.configurator/profiles.json (green mouse incl. wheel, blue keyboard). Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.
   iCUE5's updater (`iCUEUpdateService`) was running; the iCUE app and SteelSeries services were not observed. No flash write was performed.
 Outstanding uncertainty or blocker:
-  - Remaining owner-observed checks: vendor services explicitly inactive, permission prompts, 50x physical attach/detach, raw-count DPI doubling (`periferal sensei-dpi-measure`), fresh-user-profile launch, VoiceOver/keyboard navigation, sleep/wake.
+  - Remaining owner-observed checks: raw-count DPI doubling (`periferal sensei-dpi-measure`), one K95 Apply from the window, vendor services explicitly inactive, permission prompts, 50x physical attach/detach, fresh-user-profile launch, VoiceOver/keyboard navigation, sleep/wake.
   - Host remap needs a service-targeted retry (all K95 keyboard services or IOKit setProperty) before it can be released.
-  - The window's Apply path for K95 was not physically exercised (CLI path and shared codecs were); verify once in the window before final release sign-off.
-  - Whether the K95 acts on the 20-packet software-mode/colour plan (transport proven, effect not).
-  - macOS host remap lifetime (reconnect/logout) and TCC behaviour must be recorded on the tested OS.
+  - The window's Apply path for K95 was not physically exercised (CLI path and shared codecs were); verify once in the window before final release sign-off. (The CLI effect is proven.)
+  - macOS host remap lifetime and TCC behaviour must be recorded on the tested OS; the first attempt had no typing effect.
   - Minimal shell is 25.61 MiB; full window 35.8 MiB median; proposed budget 40 MiB. Physical 50x attach/detach and first-launch-after-boot are not measured.
 Next concrete action, expected observation, and fallback if it fails:
-  1) Measurement work for this session is recorded; remaining measurement gaps are the minimal-window baseline and physical reconnect/boot batches.
-  2) Remaining owner checks: `sensei-button --index 5 --keyboard 0x68 --yes` + press side button; unplug/replug each device with the app open; `k95-keymap --set 0x04 0x05 --yes` + type + restore; confirm vendor services inactive; 50x attach/detach; raw-count DPI doubling.
-  3) Record each observation in evidence/acceptance-matrix.md and STATUS.md; only then tick the corresponding pass boxes.
-  4) If a check fails, preserve the failing result and the last good profile; mark that capability blocked while keeping released capabilities.
+  1) Owner: `./target/release/periferal sensei-dpi-measure --seconds 8 --yes`, moving the same distance in both windows; expect ~2x counts at 1600 vs 800 and record the ratio.
+  2) Owner: select the keyboard in the window, Apply, type, close; expect blue keys, working typing, onboard lighting back on quit.
+  3) Owner: quit iCUE/SteelSeries services and repeat one colour check; then physical 50x replug while watching rows.
+  4) Owner: sleep/wake, VoiceOver/keyboard traversal, and one deliberately denied permission.
+  5) Record every observation in evidence/acceptance-matrix.md, GAPS.md and STATUS.md; tick pass boxes only then.
+  6) Notarization stays pending: only local signing identities exist on this Mac (SnapNote Local Signing, untrusted HandyTerminal Dev); no Developer ID.
+  7) If a check fails, preserve the failing result and the last good profile; mark that capability blocked while keeping released capabilities.

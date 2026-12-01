@@ -12,7 +12,8 @@ Windows and Linux hardware releases are later milestones.
 ## Status
 
 The living checkpoint is [STATUS.md](STATUS.md); the plan is
-[IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). Evidence lives in
+[IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md); the concise release gap list
+is [GAPS.md](GAPS.md). Evidence lives in
 [evidence/](evidence/), with source pins and licence obligations in
 [evidence/sources.md](evidence/sources.md), the capability/transport table in
 [evidence/capability-transport-table.md](evidence/capability-transport-table.md)
@@ -43,6 +44,7 @@ cargo build --workspace --release --locked
 cargo run -p configurator                # the window
 ./target/release/periferal inventory --probe   # read-only diagnostics
 ./scripts/package-macos.sh               # dist/Peripheral Configurator.app
+./scripts/verify.sh                      # fmt + clippy + tests + build + bundle
 ```
 
 Toolchain: Rust 1.98.1 (`rust-toolchain.toml`); dependencies pinned in
@@ -63,6 +65,7 @@ caches crates inside `.cargo-home/`. CI and normal machines do not need it.
 | `periferal sensei-apply --logo '#00ff00' --wheel '#0000ff' --dpi1 800 --dpi2 1600 [--save] [--yes]` | ordered DPI + lighting transaction; Save is separate and writes flash |
 | `periferal sensei-logo --color '#00ff00' --hold 20 [--then '#ff0000'] [--yes]` | temporary logo colour with replug/`--then` restore |
 | `periferal sensei-button --index 5 --keyboard 0x68 [--save] [--yes]` | full eight-button map with one change |
+| `periferal sensei-dpi-measure [--seconds 8] [--yes]` | set each preset, read raw pointer counts and report the ratio (owner moves the mouse a fixed distance) |
 | `periferal k95-color --color '#0000ff' --hold 20 [--yes]` | enter software lighting mode, show a colour, then always send the exit sequence |
 | `periferal k95-leave [--yes]` | send the exit sequence after an interrupted test |
 | `periferal k95-keymap --list \| --set <src> <dst> \| --restore [--yes]` | macOS host-only key remap via the documented `UserKeyMapping` service property; only this app's entries are removed |
