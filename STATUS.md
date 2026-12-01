@@ -5,7 +5,7 @@ Project paths and exact build/test commands:
   Lint: `cargo clippy --workspace --all-targets -- -D warnings` (clean). Package: `./scripts/package-macos.sh`.
   Window: `cargo run -p configurator`; headless checks: `./target/release/periferal-ui --self-check`, `--bench-json <file> --bench-idle-seconds <s>`.
   Hardware CLI: `periferal inventory --probe`, `fw`, `sensei-apply`, `sensei-logo`, `sensei-button`, `sensei-dpi-count` (read-only), `k95-color`, `k95-leave`, `k95-keymap`, `k95-debug`.
-  CI: `.github/workflows/ci.yml`; final three-OS green run 46718955749 (38b5a6a) on macos-26/aarch64, windows-2022/x86_64, ubuntu-24.04/x86_64 (fmt, clippy -D warnings, tests, release build, macOS package+signature+licence resources). An earlier macOS arm64 job was cancelled by GitHub runner capacity; the retry passed.
+  CI: `.github/workflows/ci.yml`; latest three-OS green run 46723414468 on macos-26/aarch64, windows-2022/x86_64, ubuntu-24.04/x86_64 (fmt, clippy -D warnings, tests, release build, macOS package+signature+licence resources). Earlier runs 46718955749/46720731122 also green; one macOS job was cancelled by GitHub runner capacity and passed on retry.
 Accepted decisions and invariants relevant to this card:
   - Report payload excludes HIDAPI's leading report-ID byte; fixtures assert payload and framed bytes.
   - One physical device -> one row; control collection by measured usage (Sensei ffc0:0001 if0, K95 ffc2:0004 if1); ambiguous/missing => read-only.
@@ -33,7 +33,7 @@ Files and symbols changed (this session):
   crates/periferal-cli/src/{main,hw}.rs
   crates/configurator/{src/main.rs,src/worker.rs,src/bench.rs,ui/app.slint,build.rs}
   scripts/{env.sh,package-macos.sh,verify.sh}; .github/workflows/ci.yml; GAPS.md
-  LICENSE, LICENSES/{GPL-3.0-only,Apache-2.0,MIT}.txt, THIRD-PARTY-NOTICES.md
+  LICENSE, LICENSES/{GPL-3.0-only,Apache-2.0,MIT}.txt, THIRD-PARTY-NOTICES.md, RELEASE-NOTES.md
   evidence/{inventory,hardware,performance,runs}, evidence/{sources,capability-transport-table,acceptance-matrix,packaging,performance}.md
 Last verified command, result, and evidence path:
   `cargo test --workspace --locked`: 70 tests (56 core + 14 host), all pass; clippy -D warnings clean; release build succeeds.
@@ -53,6 +53,7 @@ Physical result and recovery/restore status:
   Owner-observed on 2026-11-30 (evidence/hardware/owner-checks-2026-11-30.md): Sensei logo green, wheel blue simultaneously, pointer unaffected; DPI button changed pointer speed (800/1600); K95 all keys blue, typing worked in software mode, onboard lighting returned after the automatic exit; side button typed 'b' (default map restored, nothing saved). K95 A->B host remap had no typing effect and was removed.
   Final mouse state: logo+wheel green, DPI 800/1600, **volatile** (no 0x59 save). Profile "Daily" stored in ~/Library/Application Support/dev.periferal.configurator/profiles.json (green mouse incl. wheel, blue keyboard). Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.
   iCUE5's updater (`iCUEUpdateService`) was running; the iCUE app and SteelSeries services were not observed. No flash write was performed.
+Release delivery: RELEASE-NOTES.md, the signed app, the zip, the capability matrix, the measured performance table and GAPS.md are all present. The remaining checklist boxes cannot advance without external inputs (see blocker).
 Outstanding uncertainty or blocker:
   - Remaining owner-observed checks: one K95 Apply from the window, vendor services explicitly inactive, permission prompts, 50x physical attach/detach, fresh-user-profile launch, VoiceOver/keyboard navigation, sleep/wake. **No improvised physical procedures are requested from the owner any more**; these rows stay awaiting hardware.
   - DPI raw-count doubling is **not measured and not claimed**: `0x53` stages preset values but does not activate a preset, and the hardware button is the selector. A true 2x check needs a mechanical motion fixture; the owner-run attempts were withdrawn.
