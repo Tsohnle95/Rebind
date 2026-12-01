@@ -5,7 +5,7 @@ Project paths and exact build/test commands:
   Lint: `cargo clippy --workspace --all-targets -- -D warnings` (clean). Package: `./scripts/package-macos.sh`.
   Window: `cargo run -p configurator`; headless checks: `./target/release/periferal-ui --self-check`, `--bench-json <file> --bench-idle-seconds <s>`.
   Hardware CLI: `periferal inventory --probe`, `fw`, `sensei-apply`, `sensei-logo`, `sensei-button`, `sensei-dpi-count` (read-only), `k95-color`, `k95-leave`, `k95-keymap`, `k95-debug`.
-  CI: `.github/workflows/ci.yml`; latest three-OS green run 46601912456 (cee4cef). For the final UX/acceptance commits, Windows and Linux are green; the macOS arm64 job was cancelled by GitHub with "The job was not acquired by Runner of type hosted even after multiple attempts" plus a capacity notice ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times"). The identical macOS steps (fmt, clippy, tests, release build, package+signature, self-check) pass locally on macOS 27 arm64.
+  CI: `.github/workflows/ci.yml`; final three-OS green run 46718955749 (38b5a6a) on macos-26/aarch64, windows-2022/x86_64, ubuntu-24.04/x86_64 (fmt, clippy -D warnings, tests, release build, macOS package+signature+licence resources). An earlier macOS arm64 job was cancelled by GitHub runner capacity; the retry passed.
 Accepted decisions and invariants relevant to this card:
   - Report payload excludes HIDAPI's leading report-ID byte; fixtures assert payload and framed bytes.
   - One physical device -> one row; control collection by measured usage (Sensei ffc0:0001 if0, K95 ffc2:0004 if1); ambiguous/missing => read-only.
