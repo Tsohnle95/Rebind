@@ -1037,7 +1037,15 @@ pub fn sensei_dpi_measure(
     }
     println!(
         "DPI comparison: preset 1 = {dpi_preset_1}, preset 2 = {dpi_preset_2}, \
-         {seconds}s per preset"
+         {seconds}s per window"
+    );
+    println!(
+        "The device stays on whichever preset is active. After the first window the tool \
+         pauses 6 s: press the mouse's DPI button once during that pause."
+    );
+    println!(
+        "For a meaningful ratio use two fixed marks and the same number of sweeps in both \
+         windows."
     );
     if dry_run {
         println!("dry run: nothing sent");
@@ -1071,20 +1079,27 @@ pub fn sensei_dpi_measure(
     let mut pointer = HidapiTransport::open(&pointer_path)
         .map_err(|error| format!("opening the pointer collection: {error}"))?;
 
-    let mut counts = Vec::new();
-    for (label, preset, dpi) in [
-        ("preset 1", sensei::DpiPreset::One, dpi_preset_1),
-        ("preset 2", sensei::DpiPreset::Two, dpi_preset_2),
+    // Stage both preset values; the hardware button selects the active one.
+    for (preset, dpi) in [
+        (sensei::DpiPreset::One, dpi_preset_1),
+        (sensei::DpiPreset::Two, dpi_preset_2),
     ] {
         let report = sensei::encode_dpi_preset(preset, dpi).map_err(|error| error.to_string())?;
         control
             .write(&report)
-            .map_err(|error| format!("setting {label}: {error}"))?;
+            .map_err(|error| format!("setting DPI preset: {error}"))?;
         std::thread::sleep(std::time::Duration::from_millis(150));
+    }
 
+    let mut counts: Vec<(String, i64)> = Vec::new();
+    for window in 0..2 {
+        if window == 1 {
+            println!("\nPress the mouse's DPI button ONCE now; the next window starts in 6 s.");
+            std::thread::sleep(std::time::Duration::from_secs(6));
+        }
         println!(
-            "\n{label} ({dpi} DPI): move the mouse left and right over the same measured distance \
-             until the window ends."
+            "\nWindow {}: sweep left/right over the same measured distance until the window ends.",
+            window + 1
         );
         let deadline = Instant::now() + Duration::from_secs(seconds);
         let mut total = 0i64;
@@ -1109,24 +1124,70 @@ pub fn sensei_dpi_measure(
             }
         }
         println!("  {reports} reports, {total} raw counts");
-        counts.push((label, dpi, total));
+        counts.push((format!("window {}", window + 1), total));
     }
 
     println!("\nSummary (raw HID counts, acceleration not involved):");
-    for (label, dpi, total) in &counts {
-        println!("  {label}: {dpi} DPI -> {total} counts");
+    for (label, total) in &counts {
+        println!("  {label}: {total} counts");
     }
-    if let (Some((_, _, low)), Some((_, _, high))) = (counts.first(), counts.get(1))
-        && *low > 0
+    if let [first, second] = counts.as_slice()
+        && first.1 > 0
     {
         println!(
-            "  ratio preset2/preset1 = {:.3} (expected about {:.2} for {} vs {} DPI)",
-            *high as f64 / *low as f64,
+            "  ratio window2/window1 = {:.3} (expected about {:.2} or {:.2} for {} vs {} DPI, \
+             depending on which preset was active first)",
+            second.1 as f64 / first.1 as f64,
             f64::from(dpi_preset_2) / f64::from(dpi_preset_1),
+            f64::from(dpi_preset_1) / f64::from(dpi_preset_2),
             dpi_preset_2,
             dpi_preset_1
         );
     }
     println!("Nothing was saved; a replug restores the stored DPI.");
+    Ok(())
+}
+/// Read-only raw count for the currently active DPI preset. Used for the
+/// toggle test: set both presets, measure, press the mouse's DPI button, then
+/// measure again over the same travel.
+pub fn sensei_dpi_count(seconds: u64) -> Result<(), String> {
+    use peripheral_core::ids::CollectionRole;
+    use peripheral_core::transport::ReportKind;
+
+    let inventory = load_inventory()?;
+    let row = inventory
+        .device(Model::Sensei310)
+        .ok_or("SteelSeries Sensei 310 is not attached")?;
+    let pointer = row
+        .collections_for(CollectionRole::Pointer)
+        .next()
+        .ok_or("the mouse pointer collection is missing")?;
+    let mut pointer = HidapiTransport::open(&pointer.raw.path)
+        .map_err(|error| format!("opening the pointer collection: {error}"))?;
+
+    println!("Counting raw pointer reports for {seconds}s at the active preset.");
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut total = 0i64;
+    let mut reports = 0u64;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let mut buffer = [0u8; 64];
+        match pointer.read(
+            ReportKind::Input,
+            &mut buffer,
+            remaining.min(Duration::from_millis(100)),
+        ) {
+            Ok(count) if count >= 3 => {
+                let dx = buffer[1] as i8 as i32;
+                let dy = buffer[2] as i8 as i32;
+                total += i64::from(dx.abs() + dy.abs());
+                reports += 1;
+            }
+            Ok(_) => {}
+            Err(peripheral_core::TransportError::Timeout(_)) => {}
+            Err(error) => return Err(format!("reading pointer reports: {error}")),
+        }
+    }
+    println!("{reports} reports, {total} raw counts");
     Ok(())
 }

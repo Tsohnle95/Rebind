@@ -112,3 +112,26 @@ UI notes fixed after the session: dark/light theme colours now come from the
 Slint palette (the first build drew dark-theme text on hard-coded white panels,
 so controls looked invisible), and the Apply button no longer requires editing
 a field before it can apply the loaded profile.
+
+## 8. DPI raw-count attempts (inconclusive for the 2× claim)
+
+The DPI tool sets preset 1 = 800 and preset 2 = 1600, then reads raw pointer
+reports. Two problems surfaced:
+
+1. **Setting a preset does not make it active.** The first run measured the same
+   active preset in both windows: 30,488 vs 29,919 counts, ratio 0.981. That is
+   not evidence about the presets; it is evidence that the host cannot select
+   the active preset through `0x53`.
+2. **The hardware DPI button is the selector.** A second test measured one
+   10 s window (40,399 counts), asked the owner to press the DPI button once,
+   and measured again (31,499 counts, ratio 0.78). Travel was not controlled, so
+   the ratio cannot distinguish a preset change from a different sweep
+   distance. The owner had already observed the pointer speed change when
+   pressing the button (section 3).
+
+The tool now stages both presets, pauses 6 s after the first window with a
+"press the DPI button once" prompt, and measures a second window; it also tells
+the operator to use two fixed marks and the same number of sweeps. A controlled
+run is still required before the card 04 "approximately double raw counts"
+claim can be made. It remains recorded as **not measured**, while the toggle's
+visible speed change is owner-observed.

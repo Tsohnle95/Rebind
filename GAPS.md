@@ -10,9 +10,11 @@ checkpoint is [STATUS.md](STATUS.md).
 |---|---|---|---|
 | DPI raw-count doubling | `./target/release/periferal sensei-dpi-measure --seconds 8 --yes`, moving the mouse the same ~10 cm in each window | ~2× counts at 1600 vs 800 | nothing saved; replug |
 
-*The DPI tool's read path was smoke-tested with two 2 s windows of incidental
-movement (468/292 reports, ratio 1.078). That ratio is not evidence: the travel
-was not controlled. A controlled same-distance run is still required.*
+*Two attempts are recorded in `evidence/hardware/owner-checks-2026-11-30.md`:
+setting a preset does not activate it (0.981 ratio, same active preset), and a
+single DPI-button toggle with uncontrolled travel gave 0.78. The tool now pauses
+for a button press and instructs two fixed marks/same sweep count; a controlled
+run is still required, so the 2× claim is **not** made.*
 | K95 Apply from the window | Select the keyboard, Apply, type, close | keys blue, typing works, onboard lighting returns on quit | exit sequence is automatic |
 | Vendor services explicitly inactive | Quit iCUE and SteelSeries services, repeat one colour check | same effects with vendors stopped | n/a |
 | 50× physical attach/detach | Replug each device 50 times with the app open | rows recover, no growth or stuck handles | n/a |
