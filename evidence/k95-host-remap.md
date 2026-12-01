@@ -34,7 +34,21 @@ typed `aaaa` on the K95; the text field received `bbbb`. Every `a` became `b` an
 the rest of the sentence was unaffected. The restore ran on schedule and the K95
 service now has an empty `UserKeyMapping`; no other HID service carried an entry.
 
-Not yet exercised: modifier combinations, hold/repeat, typing on the built-in
-keyboard while the mapping is active, and a denied Input Monitoring permission.
-The capability therefore stays CLI-only/experimental and is not offered in the
-window.
+## Second physical run (2026-12-01)
+
+With A→B applied for 90 seconds and an automatic restore armed:
+
+* **Built-in MacBook keyboard:** typing `aaa` produced `aaa` — unaffected, as
+  expected from the service-scoped property.
+* **Shift+A on the K95:** produced capital `B`, so the Shift modifier survives
+  the remap.
+* **Hold A on the K95:** one `b`, no auto-repeat. This is **not attributable**
+  to the remap: `ApplePressAndHoldEnabled` is unset (macOS default), which makes
+  letter keys open the accent picker instead of repeating in text fields. A
+  baseline hold of an unmapped key is still needed to separate the two.
+* No Input Monitoring/Accessibility prompt appeared; the service property did
+  not require a TCC grant in this run.
+
+The mapping restored automatically and no service carries an entry afterwards.
+The capability stays CLI-only/experimental because the repeat behaviour is
+unresolved and a denied-permission case has not been exercised.

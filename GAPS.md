@@ -39,10 +39,12 @@ removed.
 * **K95 host-only key remap**: the earlier no-effect result was a bug in this
   CLI (it wrote bare usage `4/5` instead of Apple's `0x700000000 | usage`).
   Fixed; the property reads back `0x700000004 -> 0x700000005` and the owner
-  typed `aaaa` on the K95, receiving `bbbb` (2026-12-01); auto-restore cleared it.
-  Modifiers, hold/repeat, a second keyboard while active and a denied permission
-  are not yet tested, so it stays CLI-only/experimental. See
-  evidence/k95-host-remap.md.
+  typed `aaaa` on the K95, receiving `bbbb` (2026-12-01); Shift+A produced
+  capital B and the built-in keyboard stayed unaffected while active. Holding A
+  produced one `b` and no repeat, but `ApplePressAndHoldEnabled` is unset
+  (macOS default accent picker), so that is not yet attributable to the remap;
+  a baseline hold of an unmapped key is pending. The capability stays
+  CLI-only/experimental. See evidence/k95-host-remap.md.
 * **K95 hardware key remap**: this PID has no key→key firmware field.
 
 ## Distribution and measurement
