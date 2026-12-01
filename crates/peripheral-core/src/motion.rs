@@ -72,33 +72,39 @@ impl PassCounter {
     /// Mean, population standard deviation, and coefficient of variation (%)
     /// of the completed passes.
     pub fn stats(&self) -> Option<PassStats> {
-        if self.passes.is_empty() {
-            return None;
-        }
-        let n = self.passes.len() as f64;
-        let mean = self.passes.iter().sum::<i64>() as f64 / n;
-        let variance = self
-            .passes
-            .iter()
-            .map(|value| {
-                let delta = *value as f64 - mean;
-                delta * delta
-            })
-            .sum::<f64>()
-            / n;
-        let stddev = variance.sqrt();
-        Some(PassStats {
-            mean,
-            stddev,
-            cv_percent: if mean > 0.0 {
-                stddev / mean * 100.0
-            } else {
-                0.0
-            },
-            total: self.passes.iter().sum(),
-            count: self.passes.len(),
-        })
+        stats_of(&self.passes)
     }
+}
+
+/// Mean, population standard deviation and coefficient of variation for a
+/// series of measured passes. Used by both the stop counter and the on-screen
+/// guided measurement.
+pub fn stats_of(values: &[i64]) -> Option<PassStats> {
+    if values.is_empty() {
+        return None;
+    }
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<i64>() as f64 / n;
+    let variance = values
+        .iter()
+        .map(|value| {
+            let delta = *value as f64 - mean;
+            delta * delta
+        })
+        .sum::<f64>()
+        / n;
+    let stddev = variance.sqrt();
+    Some(PassStats {
+        mean,
+        stddev,
+        cv_percent: if mean > 0.0 {
+            stddev / mean * 100.0
+        } else {
+            0.0
+        },
+        total: values.iter().sum(),
+        count: values.len(),
+    })
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]

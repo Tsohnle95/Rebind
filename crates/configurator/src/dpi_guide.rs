@@ -1,0 +1,416 @@
+//! Guided DPI measurement page (macOS).
+//!
+//! Fixed on-screen START/END markers define the travel in *cursor pixels*.
+//! Pointer acceleration is disabled for the duration, so raw HID counts across
+//! that fixed span are inversely proportional to the active DPI preset. The
+//! page records several passes per preset, checks per-pass consistency, and
+//! prompts the operator to press the mouse's hardware DPI button before the
+//! second window. No ruler, no guessed distance, no timed audio cues.
+
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use slint::ComponentHandle;
+
+use peripheral_core::ids::CollectionRole;
+use peripheral_core::motion::stats_of;
+use peripheral_core::transport::{ReportKind, Transport};
+use peripheral_host::HidapiTransport;
+use peripheral_host::discover::{classify, collect};
+
+const MATCHING: &str = r#"{"VendorID":0x1038,"ProductID":0x1722}"#;
+const PASSES_PER_WINDOW: usize = 5;
+
+#[derive(Default)]
+struct GuideState {
+    acceleration: Option<Acceleration>,
+    window1: Option<Vec<i64>>,
+    window2: Option<Vec<i64>>,
+}
+
+struct Acceleration {
+    original: String,
+}
+
+impl Acceleration {
+    fn get() -> Option<String> {
+        let output = Command::new("/usr/bin/hidutil")
+            .args([
+                "property",
+                "--matching",
+                MATCHING,
+                "--get",
+                "HIDPointerAcceleration",
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if let Some((key, value)) = line.split_once("HIDPointerAcceleration") {
+                let _ = key;
+                let value = value.trim();
+                if value.chars().all(|c| c.is_ascii_digit()) && !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn set(value: &str) -> bool {
+        Command::new("/usr/bin/hidutil")
+            .args([
+                "property",
+                "--matching",
+                MATCHING,
+                "--set",
+                &format!(r#"{{"HIDPointerAcceleration":{value}}}"#),
+            ])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    fn disable() -> Option<Self> {
+        let original = Self::get()?;
+        if Self::set("0") {
+            Some(Self { original })
+        } else {
+            None
+        }
+    }
+
+    fn restore(&self) {
+        let _ = Self::set(&self.original);
+    }
+}
+
+impl Drop for Acceleration {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod cg {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Default)]
+    pub struct CGPoint {
+        pub x: f64,
+        pub y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
+        fn CFRelease(value: *const c_void);
+        fn CGWarpMouseCursorPosition(new_position: CGPoint) -> i32;
+        fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
+    }
+
+    pub fn cursor() -> CGPoint {
+        unsafe {
+            let event = CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return CGPoint::default();
+            }
+            let point = CGEventGetLocation(event);
+            CFRelease(event as *const c_void);
+            point
+        }
+    }
+
+    pub fn warp(point: CGPoint) {
+        unsafe {
+            CGWarpMouseCursorPosition(point);
+            CGAssociateMouseAndMouseCursorPosition(1);
+        }
+    }
+}
+
+#[derive(Copy, Clone, Default)]
+struct WindowRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn window_rect(ui: &crate::DpiGuideWindow) -> WindowRect {
+    let scale = f64::from(ui.window().scale_factor()).max(0.5);
+    let position = ui.window().position();
+    let size = ui.window().size();
+    WindowRect {
+        x: position.x as f64 / scale,
+        y: position.y as f64 / scale,
+        width: size.width as f64 / scale,
+        height: size.height as f64 / scale,
+    }
+}
+
+fn marker_points(rect: WindowRect) -> Option<(f64, f64, f64)> {
+    if rect.width < 200.0 || rect.height < 200.0 {
+        return None;
+    }
+    let left = rect.x + rect.width * 0.15;
+    let right = rect.x + rect.width * 0.85;
+    let y = rect.y + rect.height * 0.5;
+    Some((left, right, y))
+}
+
+fn open_pointer() -> Result<HidapiTransport, String> {
+    let raw = collect().map_err(|error| error.to_string())?;
+    let inventory = classify(&raw);
+    let row = inventory
+        .devices
+        .iter()
+        .find(|row| row.model == peripheral_core::Model::Sensei310)
+        .ok_or("SteelSeries Sensei 310 is not attached")?;
+    let collection = row
+        .collections_for(CollectionRole::Pointer)
+        .next()
+        .ok_or("pointer collection is missing")?;
+    HidapiTransport::open(&collection.raw.path)
+        .map_err(|error| format!("opening pointer collection: {error}"))
+}
+
+fn measure_window(
+    ui: slint::Weak<crate::DpiGuideWindow>,
+    state: Arc<Mutex<GuideState>>,
+    window_index: usize,
+    passes: usize,
+) {
+    let Some(window) = ui.upgrade() else {
+        return;
+    };
+    let Some((left, right, y)) = marker_points(window_rect(&window)) else {
+        window.set_status("Window is too small for the markers; enlarge it and retry.".into());
+        return;
+    };
+    drop(window);
+
+    std::thread::spawn(move || {
+        let mut pointer = match open_pointer() {
+            Ok(pointer) => pointer,
+            Err(error) => {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.set_status(error.into());
+                    }
+                });
+                return;
+            }
+        };
+
+        let mut counts = Vec::with_capacity(passes);
+        for pass in 0..passes {
+            cg::warp(cg::CGPoint { x: left, y });
+            std::thread::sleep(Duration::from_millis(120));
+            let deadline = Instant::now() + Duration::from_secs(45);
+            let mut total = 0i64;
+            loop {
+                if cg::cursor().x >= right {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui.upgrade() {
+                            ui.set_status(
+                                "Pass timed out: guide the pointer all the way to END.".into(),
+                            );
+                            ui.set_can_start_1(true);
+                        }
+                    });
+                    return;
+                }
+                let mut buffer = [0u8; 64];
+                match pointer.read(ReportKind::Input, &mut buffer, Duration::from_millis(15)) {
+                    Ok(count) if count >= 3 => {
+                        let dx = buffer[1] as i8 as i32;
+                        total += i64::from(dx.abs());
+                    }
+                    Ok(_) => {}
+                    Err(peripheral_core::TransportError::Timeout(_)) => {}
+                    Err(error) => {
+                        let message = format!("pointer read failed: {error}");
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui.upgrade() {
+                                ui.set_status(message.into());
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+            counts.push(total);
+            let done = pass + 1;
+            let progress_ui = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = progress_ui.upgrade() {
+                    ui.set_pass_label(format!("Pass {done} of {passes} recorded").into());
+                }
+            });
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        let stats = stats_of(&counts);
+        {
+            let mut state = state.lock().unwrap();
+            if window_index == 0 {
+                state.window1 = Some(counts);
+            } else {
+                state.window2 = Some(counts);
+            }
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            if let Some(stats) = stats {
+                ui.set_detail(
+                    format!(
+                        "Mean {:.1} counts, CV {:.2}% over {} passes.",
+                        stats.mean, stats.cv_percent, stats.count
+                    )
+                    .into(),
+                );
+            }
+            if window_index == 0 {
+                ui.set_status(
+                    "Press the mouse's DPI button once, then click Start window 2.".into(),
+                );
+                ui.set_can_start_2(true);
+                ui.set_can_start_1(false);
+            } else {
+                ui.set_status("Measurement complete.".into());
+                ui.set_can_start_2(false);
+                finish(&ui, &state);
+            }
+        });
+    });
+}
+
+fn finish(ui: &crate::DpiGuideWindow, state: &Arc<Mutex<GuideState>>) {
+    let mut state = state.lock().unwrap();
+    let (Some(first), Some(second)) = (state.window1.take(), state.window2.take()) else {
+        return;
+    };
+    if let Some(acceleration) = state.acceleration.take() {
+        acceleration.restore();
+    }
+    let (Some(a), Some(b)) = (stats_of(&first), stats_of(&second)) else {
+        ui.set_result("No passes recorded.".into());
+        return;
+    };
+    let ratio = if a.mean > 0.0 { b.mean / a.mean } else { 0.0 };
+    let cv_ok = a.cv_percent <= 3.0 && b.cv_percent <= 3.0;
+    let verdict = if !cv_ok {
+        "INCONSISTENT: per-pass variation above 3%; redo both windows without lifting or tilting."
+    } else if (1.9..=2.1).contains(&ratio) {
+        "PASS: window 2 produced about twice the counts per fixed cursor span (half the DPI)."
+    } else if (0.47..=0.53).contains(&ratio) {
+        "PASS: window 2 produced about half the counts per fixed cursor span (double the DPI)."
+    } else {
+        "NO DOUBLING: the hardware preset change did not alter raw counts by ~2x."
+    };
+    ui.set_result(
+        format!(
+            "Window 1: mean {:.1} (CV {:.2}%) | Window 2: mean {:.1} (CV {:.2}%) | ratio {:.3}\n{}",
+            a.mean, a.cv_percent, b.mean, b.cv_percent, ratio, verdict
+        )
+        .into(),
+    );
+    ui.set_done(true);
+}
+
+pub fn run() -> Result<(), slint::PlatformError> {
+    let ui = crate::DpiGuideWindow::new()?;
+    if let Some((x, y, name)) = crate::automated_display_origin() {
+        eprintln!("DPI guide placed on display: {name}");
+        ui.window().set_position(slint::WindowPosition::Physical(
+            slint::PhysicalPosition::new(x + 60, y + 60),
+        ));
+    }
+    ui.set_status(
+        "Window 1 of 2. Place the mouse on the pad, click Start window 1, then guide the pointer \
+         from START to END. The page repeats the pass five times."
+            .into(),
+    );
+    ui.set_pass_label("No passes yet".into());
+
+    let state = Arc::new(Mutex::new(GuideState::default()));
+    let started = Arc::new(AtomicBool::new(false));
+
+    let start1_ui = ui.as_weak();
+    let start1_state = Arc::clone(&state);
+    let start1_started = Arc::clone(&started);
+    ui.on_start1(move || {
+        let Some(ui) = start1_ui.upgrade() else {
+            return;
+        };
+        if start1_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut guard = start1_state.lock().unwrap();
+        guard.acceleration = Acceleration::disable();
+        if guard.acceleration.is_none() {
+            ui.set_status(
+                "Could not disable pointer acceleration; measurement aborted (no data taken)."
+                    .into(),
+            );
+            start1_started.store(false, Ordering::SeqCst);
+            return;
+        }
+        drop(guard);
+        ui.set_can_start_1(false);
+        ui.set_status("Recording window 1: guide the pointer from START to END.".into());
+        measure_window(
+            ui.as_weak(),
+            Arc::clone(&start1_state),
+            0,
+            PASSES_PER_WINDOW,
+        );
+    });
+
+    let start2_ui = ui.as_weak();
+    let start2_state = Arc::clone(&state);
+    ui.on_start2(move || {
+        let Some(ui) = start2_ui.upgrade() else {
+            return;
+        };
+        ui.set_can_start_2(false);
+        ui.set_status("Recording window 2: guide the pointer from START to END.".into());
+        measure_window(
+            ui.as_weak(),
+            Arc::clone(&start2_state),
+            1,
+            PASSES_PER_WINDOW,
+        );
+    });
+
+    let close_ui = ui.as_weak();
+    let close_state = Arc::clone(&state);
+    ui.on_close_page(move || {
+        if let Some(acceleration) = close_state.lock().unwrap().acceleration.take() {
+            acceleration.restore();
+        }
+        if let Some(ui) = close_ui.upgrade() {
+            let _ = ui.hide();
+        }
+        let _ = slint::quit_event_loop();
+    });
+
+    let result = ui.run();
+    if let Some(acceleration) = state.lock().unwrap().acceleration.take() {
+        acceleration.restore();
+    }
+    result
+}

@@ -78,6 +78,9 @@ nothing.
 
 ## Measurement
 
+`periferal-ui --dpi-guide` opens the guided DPI measurement page (fixed START/END
+markers, acceleration disabled, five passes per preset, consistency check).
+
 `periferal-ui --bench-json <file> --bench-idle-seconds <s>` writes an on-machine
 measurement (first usable window, physical footprint, event-loop latency,
 simulated sessions, idle CPU/worker commands) and exits. `--self-check` opens,

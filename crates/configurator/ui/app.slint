@@ -424,3 +424,118 @@ export component MinimalWindow inherits Window {
         font-size: 16px;
     }
 }
+
+// Guided DPI measurement page: two fixed on-screen markers define the travel.
+export component DpiGuideWindow inherits Window {
+    title: "DPI measurement";
+    preferred-width: 1100px;
+    preferred-height: 640px;
+    background: Palette.background;
+
+    in-out property <string> status: "";
+    in-out property <string> pass-label: "";
+    in-out property <string> detail: "";
+    in-out property <string> result: "";
+    in-out property <bool> can-start-1: true;
+    in-out property <bool> can-start-2: false;
+    in-out property <bool> done: false;
+
+    callback start1();
+    callback start2();
+    callback close-page();
+
+    VerticalBox {
+        padding: 24px;
+        spacing: 16px;
+
+        Text {
+            text: "DPI measurement";
+            font-size: 24px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+        Text {
+            text: root.status;
+            wrap: word-wrap;
+            font-size: 16px;
+            color: Palette.foreground;
+        }
+        Rectangle {
+            height: 240px;
+            border-radius: 12px;
+            background: Palette.alternate-background;
+
+            Rectangle {
+                x: parent.width * 0.15;
+                y: parent.height * 0.5 - 2px;
+                width: parent.width * 0.7;
+                height: 4px;
+                background: Palette.border;
+            }
+            Rectangle {
+                x: parent.width * 0.15 - 2px;
+                y: parent.height * 0.5 - 80px;
+                width: 4px;
+                height: 160px;
+                background: #ff3b30;
+            }
+            Text {
+                x: parent.width * 0.15 - 28px;
+                y: parent.height * 0.5 + 86px;
+                text: "START";
+                color: Palette.foreground;
+            }
+            Rectangle {
+                x: parent.width * 0.85 - 2px;
+                y: parent.height * 0.5 - 80px;
+                width: 4px;
+                height: 160px;
+                background: #34c759;
+            }
+            Text {
+                x: parent.width * 0.85 - 14px;
+                y: parent.height * 0.5 + 86px;
+                text: "END";
+                color: Palette.foreground;
+            }
+            Text {
+                x: 16px;
+                y: 14px;
+                text: root.pass-label;
+                color: Palette.alternate-foreground;
+            }
+        }
+        HorizontalBox {
+            spacing: 12px;
+            Button {
+                text: "Start window 1";
+                enabled: root.can-start-1;
+                clicked => {
+                    root.start1();
+                }
+            }
+            Button {
+                text: "Start window 2";
+                enabled: root.can-start-2;
+                clicked => {
+                    root.start2();
+                }
+            }
+            Button {
+                text: "Close";
+                clicked => {
+                    root.close-page();
+                }
+            }
+        }
+        Text {
+            text: root.detail;
+            color: Palette.alternate-foreground;
+        }
+        Text {
+            text: root.result;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+    }
+}

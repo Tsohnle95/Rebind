@@ -6,6 +6,15 @@
 //! status is stated in the UI and tracked in STATUS.md.
 
 mod bench;
+#[cfg(target_os = "macos")]
+mod dpi_guide;
+#[cfg(not(target_os = "macos"))]
+mod dpi_guide {
+    pub fn run() -> Result<(), slint::PlatformError> {
+        eprintln!("the DPI guide page is macOS-only");
+        Ok(())
+    }
+}
 mod worker;
 
 slint::include_modules!();
@@ -278,6 +287,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // loop.
     if let Err(error) = peripheral_host::hid::initialize() {
         eprintln!("warning: HIDAPI initialization failed: {error}");
+    }
+    if std::env::args().any(|arg| arg == "--dpi-guide") {
+        return dpi_guide::run();
     }
     if let Some(path) = minimal_json {
         // Bare-window baseline: no HIDAPI, worker, profiles or diagnostics.

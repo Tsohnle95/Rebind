@@ -1,84 +1,54 @@
-# DPI verification protocol (rigid stops, measured travel)
+# Guided DPI measurement page
 
-This replaces the withdrawn “wave the mouse about 10 cm” procedure. It is a
-controlled physical comparison with fixed travel and a consistency check; no
-human timing and no guessed distance.
+This is the measurement procedure. It needs no ruler, no guessed distance, no
+timed beeps and no hand-placed stops.
 
-## Equipment
+## Launch
 
-* A ruler marked in millimetres.
-* Two rigid stops that will not move when the mouse touches them (books, wood
-  blocks, clamps). Their inner faces define the travel.
-* The Sensei 310 on a mousepad, cable free, moving flat (no lifting/tilting).
-* The two stops and the same mouse are used for both windows.
+```sh
+./target/release/periferal-ui --dpi-guide
+```
 
-## Setup
-
-1. Place the stops so the mouse body fits between them with a gap you can
-   measure. The gap value does not need to be 10 cm or any round number; it must
-   be **fixed** and **measured**. Example: inner faces 200 mm apart.
-2. Measure the inner-face gap with the ruler and record it (e.g. 200 mm).
-3. Start with the mouse touching the left stop. Do not start in the middle.
+The page opens on the AOC display. It contains two fixed markers, **START** and
+**END**, and a status area.
 
 ## Procedure
 
-1. Stage both preset values (volatile; nothing is saved):
+1. Put the mouse on the pad as usual. Click **Start window 1**.
+2. The page moves the pointer to START. Guide the pointer across the page to
+   END. The page counts the traversal, moves the pointer back to START and asks
+   for the next pass; do five passes. Speed does not matter.
+3. When window 1 finishes, the page shows the mean counts and the per-pass
+   coefficient of variation, and tells you: **“Press the mouse's DPI button once,
+   then click Start window 2.”**
+4. Press the hardware DPI button once, then click **Start window 2** and guide
+   five more passes between the same markers.
+5. The page restores pointer acceleration and shows both means, both CVs, the
+   ratio and a verdict.
 
-   ```sh
-   ./target/release/periferal sensei-apply \
-     --logo '#00ff00' --wheel '#00ff00' \
-     --dpi1 800 --dpi2 1600 --yes
-   ```
+## What makes it valid
 
-2. **Window 1** — recording is read-only:
+* **Fixed cursor span:** the markers are at 15 % and 85 % of the same window, and
+  the tool warps the pointer to START before every pass. No distance is guessed
+  and no timing window is used.
+* **Pointer acceleration is disabled** for the measurement (`HIDPointerAcceleration`
+  set to 0 and restored afterwards), so raw HID counts across the fixed span are
+  proportional to the active DPI preset instead of speed.
+* **Five passes per window** with a **≤ 3 % per-pass CV** requirement. A higher CV
+  means the pointer was lifted, cut short or the span changed; the page reports
+  INCONSISTENT instead of producing a bogus ratio.
+* **Hardware selector:** the DPI button is the documented way to change the
+  active preset; the 0x53 command only stages values.
 
-   ```sh
-   ./target/release/periferal sensei-dpi-window --passes 10 \
-     --out evidence/hardware/dpi-window-1.json
-   ```
+## Verdict rules (fixed in advance)
 
-   Start moving immediately: left stop → right stop → left stop, continuously,
-   speed irrelevant. The tool counts completed traversals and exits after ten.
-   It does not need a cue or a timed window.
+* Both windows 5/5 passes and both CV ≤ 3 %.
+* Ratio (window 2 mean ÷ window 1 mean) within **1.90–2.10** → window 2 was half
+  the DPI of window 1.
+* Ratio within **0.47–0.53** → window 2 was double the DPI of window 1.
+* Otherwise: **NO DOUBLING** — the preset change did not alter raw counts, and
+  the DPI scaling claim stays unverified.
 
-3. Press the mouse's **DPI button once**. The hardware button selects the
-   active preset; the `0x53` command only stages values.
-
-4. **Window 2** — identical commands, 10 passes:
-
-   ```sh
-   ./target/release/periferal sensei-dpi-window --passes 10 \
-     --out evidence/hardware/dpi-window-2.json
-   ```
-
-## Analysis criteria (decided before looking at the result)
-
-* Each window must complete **10/10** passes.
-* Each window's per-pass **coefficient of variation must be ≤ 3 %**. A higher CV
-  means the stops moved, the mouse was lifted, or turns were cut short; redo the
-  window instead of using its ratio.
-* Ratio = mean(window 2) / mean(window 1).
-  * If window 1 was on 800 and window 2 on 1600, expect **2.00**, accept
-    1.90–2.10.
-  * If the toggle went the other way, expect **0.50**, accept 0.47–0.53.
-* If the ratio is about 1.0 despite 10/10 passes and low CV, the preset staging
-  or the button did not change the active preset: record DPI scaling as
-  **unverified**, not failed-open.
-
-## Why this is valid
-
-* Rigid stops fix the travel distance; speed does not affect raw HID counts.
-* The tool sums raw `|dx|` from the pointer collection, so OS pointer
-  acceleration is not involved.
-* Per-pass CV turns setup mistakes into a visible check instead of noise.
-* The hardware button is the only documented way to select the active preset;
-  the protocol uses it explicitly between windows.
-
-## What the owner is asked to provide
-
-1. The measured stop gap (mm).
-2. Confirmation the stops are fixed and the mouse stays flat.
-3. Ten-plus passes per window. No timing, no guessed distance.
-
-Results go into `evidence/hardware/owner-checks-*.md` and the acceptance matrix;
-until then the 2× raw-count claim remains **unmeasured**.
+Raw counts, per-pass values, means, CVs and the ratio are shown on the page.
+Results are recorded in `evidence/hardware/owner-checks-*.md` and the
+acceptance matrix.
