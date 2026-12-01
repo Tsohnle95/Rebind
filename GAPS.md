@@ -40,11 +40,13 @@ removed.
   CLI (it wrote bare usage `4/5` instead of Apple's `0x700000000 | usage`).
   Fixed; the property reads back `0x700000004 -> 0x700000005` and the owner
   typed `aaaa` on the K95, receiving `bbbb` (2026-12-01); Shift+A produced
-  capital B and the built-in keyboard stayed unaffected while active. Holding A
-  produced one `b` and no repeat, but `ApplePressAndHoldEnabled` is unset
-  (macOS default accent picker), so that is not yet attributable to the remap;
-  a baseline hold of an unmapped key is pending. The capability stays
-  CLI-only/experimental. See evidence/k95-host-remap.md.
+  capital B, the built-in keyboard stayed unaffected while active, and holding
+  an unmapped L opened the macOS accent picker, so the earlier no-repeat result
+  is Press-and-Hold rather than a remap defect. Auto-restore works and no TCC
+  prompt appears. G1 hides the cursor while held, produces no keyboard usage and
+  has no verified hardware assignment, so G-key bindings are exposed as
+  unavailable. The host remap itself stays CLI-only/experimental. See
+  evidence/k95-host-remap.md.
 * **K95 hardware key remap**: this PID has no key→key firmware field.
 
 ## Distribution and measurement

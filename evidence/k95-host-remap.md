@@ -52,3 +52,18 @@ With A→B applied for 90 seconds and an automatic restore armed:
 The mapping restored automatically and no service carries an entry afterwards.
 The capability stays CLI-only/experimental because the repeat behaviour is
 unresolved and a denied-permission case has not been exercised.
+
+
+## Repeat and G-key resolution (2026-12-01)
+
+* **Held L with no mapping:** macOS opens the accent/character picker. The
+  earlier single `b` while holding A is therefore macOS Press-and-Hold, not a
+  remap defect; down/up and modifiers were observed directly (Shift+A -> B).
+* **G1 on the K95:** holding G1 hides the mouse pointer and releasing restores
+  it; no keyboard character is produced. `UserKeyMapping` cannot see the G-key
+  and no verified hardware assignment API is available, so G-key bindings are
+  exposed as **unavailable**. Chord/macro engines and virtual HID drivers were
+  not added.
+
+The ordinary-key path is now closed: map/restore, modifier, second keyboard
+unaffected, auto-restore, no TCC prompt, primary click still works.
