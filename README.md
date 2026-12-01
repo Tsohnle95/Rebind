@@ -76,8 +76,10 @@ nothing.
 `periferal-ui --bench-json <file> --bench-idle-seconds <s>` writes an on-machine
 measurement (first usable window, physical footprint, event-loop latency,
 simulated sessions, idle CPU/worker commands) and exits. `--self-check` opens,
-applies inventory, joins the device worker and exits 0. Automated runs place the
-window on a secondary display so they do not take over the main one.
+applies inventory, joins the device worker and exits 0. Automated runs and
+`--place-on-aoc` put the window on the AOC panel (`24G1WG4`) so they do not take
+over the main display; `--list-displays` prints the display names, origins and
+sizes without opening a window.
 
 ## Privacy and evidence rules
 
