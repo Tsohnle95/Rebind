@@ -306,6 +306,45 @@ impl Settings {
     }
 }
 
+/// Read-only settings query (`0x92`). The reply reports which DPI preset is
+/// active and the device's stored preset values, so writes can be verified
+/// without guessing or measuring motion. Documented by libratbag's
+/// `steelseries_read_settings` (device protocol version 2).
+pub fn encode_settings_query() -> Report {
+    Report::new(ReportKind::Output, 0, [0x92]).padded(OUTPUT_REPORT_LEN)
+}
+
+/// Parsed `0x92` reply: active preset (0-based) and the DPI values the device
+/// reports for its presets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsReadback {
+    pub active_preset: u8,
+    pub dpi_presets: [u16; 2],
+    pub raw: Vec<u8>,
+}
+
+impl SettingsReadback {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        // hidapi may include a leading zero report ID; the device echoes 0x92
+        // as the first payload byte.
+        let data = match bytes {
+            [0x00, rest @ ..] if matches!(rest.first(), Some(0x01 | 0x92)) => rest,
+            other => other,
+        };
+        // The device answers with a 0x01 reply header; libratbag reads the
+        // fields at fixed offsets and does not require a 0x92 echo.
+        if data.len() < 6 || !matches!(data[0], 0x01 | 0x92) {
+            return None;
+        }
+        let code = |offset: usize| 100 * (1 + u16::from(data[offset]));
+        Some(Self {
+            active_preset: data[1].saturating_sub(1),
+            dpi_presets: [code(2), code(4)],
+            raw: data.to_vec(),
+        })
+    }
+}
+
 /// Read-only firmware query.
 pub fn encode_firmware_query() -> Report {
     Report::new(ReportKind::Output, 0, [0x90, 0x00])
@@ -436,6 +475,21 @@ mod tests {
     fn save_and_firmware_queries_have_their_documented_bytes() {
         assert_eq!(encode_save().framed(), [0x00, 0x59, 0x00]);
         assert_eq!(encode_firmware_query().framed(), [0x00, 0x90, 0x00]);
+    }
+
+    #[test]
+    fn settings_reply_matches_libratbag_layout() {
+        let raw = crate::from_hex("01 02 07 00 0f 00 25 0d 4f 2c 09 40 00 00 00 00").unwrap();
+        let settings = SettingsReadback::parse(&raw).unwrap();
+        assert_eq!(settings.active_preset, 1, "0-based active preset");
+        assert_eq!(settings.dpi_presets, [800, 1600]);
+
+        let mut with_report_id = vec![0x00];
+        with_report_id.extend_from_slice(&raw);
+        let settings = SettingsReadback::parse(&with_report_id).unwrap();
+        assert_eq!(settings.dpi_presets, [800, 1600]);
+
+        assert!(SettingsReadback::parse(&[0x01, 0x02]).is_none());
     }
 
     #[test]

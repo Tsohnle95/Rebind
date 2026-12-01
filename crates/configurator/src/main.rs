@@ -6,19 +6,6 @@
 //! status is stated in the UI and tracked in STATUS.md.
 
 mod bench;
-#[cfg(target_os = "macos")]
-mod dpi_guide;
-#[cfg(not(target_os = "macos"))]
-mod dpi_guide {
-    use std::path::PathBuf;
-
-    pub fn run(_out: Option<PathBuf>) -> Result<(), slint::PlatformError> {
-        eprintln!("the DPI guide page is macOS-only");
-        Ok(())
-    }
-
-    pub fn recover_acceleration() {}
-}
 mod worker;
 
 slint::include_modules!();
@@ -268,7 +255,6 @@ fn parse_bench_args() -> BenchArgs {
 
 fn main() -> Result<(), slint::PlatformError> {
     let bench_args = parse_bench_args();
-    dpi_guide::recover_acceleration();
     let place_on_secondary = std::env::args().any(|arg| arg == "--place-on-aoc");
     let minimal_json = {
         let mut iter = std::env::args().skip(1);
@@ -292,19 +278,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // loop.
     if let Err(error) = peripheral_host::hid::initialize() {
         eprintln!("warning: HIDAPI initialization failed: {error}");
-    }
-    if std::env::args().any(|arg| arg == "--dpi-guide") {
-        let out = {
-            let mut iter = std::env::args().skip(1);
-            let mut found = None;
-            while let Some(arg) = iter.next() {
-                if arg == "--dpi-guide-out" {
-                    found = iter.next().map(std::path::PathBuf::from);
-                }
-            }
-            found
-        };
-        return dpi_guide::run(out);
     }
     if let Some(path) = minimal_json {
         // Bare-window baseline: no HIDAPI, worker, profiles or diagnostics.
@@ -643,6 +616,42 @@ fn install_callbacks(
             }
             Err(TrySendError::Full(_)) => {
                 ui.set_status("Worker busy; apply not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let setdpi_ui = ui.as_weak();
+    let setdpi_state = Arc::clone(state);
+    let setdpi_tx = commands.clone();
+    let setdpi_counter = Arc::clone(worker_commands);
+    ui.on_set_current_dpi(move || {
+        let Some(ui) = setdpi_ui.upgrade() else {
+            return;
+        };
+        let mut state = setdpi_state.lock().unwrap();
+        if state.busy {
+            return;
+        }
+        let Some(path) = state.control_path() else {
+            ui.set_status("No writable control collection.".into());
+            return;
+        };
+        let dpi = ui.get_current_dpi();
+        let dpi = u16::try_from(dpi.clamp(100, 12_000)).unwrap_or(800);
+        match setdpi_tx.try_send(Command::SenseiSetActiveDpi { path, dpi }) {
+            Ok(()) => {
+                setdpi_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status(
+                    format!("Setting the active preset to {dpi} DPI; the device readback will verify it.")
+                        .into(),
+                );
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; DPI change not queued.".into());
             }
             Err(TrySendError::Disconnected(_)) => {
                 ui.set_status("Device worker stopped.".into());

@@ -25,6 +25,8 @@ USAGE:
     periferal inventory [--probe] [--json] [--evidence <dir>]
     periferal diagnose [--json]
     periferal fw [--json]
+    periferal sensei-settings [--json]
+    periferal sensei-dpi-set --dpi-value <n> [--save] [--dry-run] [--yes]
     periferal sensei-logo --color <#rrggbb> [--then <#rrggbb>] [--hold <secs>] [--dry-run] [--yes]
     periferal sensei-apply [--logo <#rrggbb>] [--wheel <#rrggbb>] [--dpi1 <n>] [--dpi2 <n>]
                            [--save] [--dry-run] [--yes]
@@ -37,8 +39,6 @@ USAGE:
                            [--keyboard-color <#rrggbb>] [--name <name>]
     periferal profile-list
     periferal k95-keymap --list | --set <src-usage> <dst-usage> | --restore [--yes]
-    periferal sensei-dpi-count [--seconds <n>]
-    periferal sensei-dpi-window [--passes <n>] [--out <file>]
     periferal sensei-button --index <1-8> (--keyboard <usage> | --mouse <1-8> | --dpi | --disabled)
                             [--save] [--dry-run] [--yes]
     periferal version
@@ -87,8 +87,6 @@ struct Options {
     timeout_ms: Option<u64>,
     seconds: Option<u64>,
     threads: Option<u32>,
-    passes: Option<u32>,
-    out: Option<PathBuf>,
     feature_write: bool,
     feature_read: bool,
     repeat: Option<u32>,
@@ -226,21 +224,15 @@ impl Options {
                 }
                 "--dpi" => options.dpi = true,
                 "--disabled" => options.disabled = true,
-                "--passes" => {
+                "--dpi-value" => {
                     let value = iter
                         .next()
-                        .ok_or_else(|| "--passes requires a number".to_string())?;
-                    options.passes = Some(
+                        .ok_or_else(|| "--dpi-value requires a number".to_string())?;
+                    options.dpi1 = Some(
                         value
-                            .parse::<u32>()
-                            .map_err(|_| format!("invalid --passes value {value:?}"))?,
+                            .parse::<u16>()
+                            .map_err(|_| format!("invalid --dpi-value {value:?}"))?,
                     );
-                }
-                "--out" => {
-                    let value = iter
-                        .next()
-                        .ok_or_else(|| "--out requires a file path".to_string())?;
-                    options.out = Some(PathBuf::from(value));
                 }
                 "--dry-run" => options.dry_run = true,
                 "--yes" => options.yes = true,
@@ -315,6 +307,11 @@ fn main() -> ExitCode {
             ..options
         }),
         "fw" => hw::firmware(options.json),
+        "sensei-settings" => hw::sensei_settings(options.json),
+        "sensei-dpi-set" => match options.dpi1 {
+            Some(dpi) => hw::sensei_dpi_set(dpi, options.save, options.dry_run, options.yes),
+            None => Err("sensei-dpi-set requires --dpi-value <n>".into()),
+        },
         "sensei-logo" => match options.color {
             Some(color) => hw::sensei_logo(
                 color,
@@ -352,10 +349,6 @@ fn main() -> ExitCode {
         },
         "k95-leave" => hw::k95_leave(options.dry_run, options.yes),
         "k95-keymap" => hw::k95_keymap(&options),
-        "sensei-dpi-count" => hw::sensei_dpi_count(options.seconds.unwrap_or(10)),
-        "sensei-dpi-window" => {
-            hw::sensei_dpi_window(options.passes.unwrap_or(10), options.out.as_deref())
-        }
         "sensei-button" => hw::sensei_button(&options),
         "enumerate-stress" => hw::enumerate_stress(options.repeat.unwrap_or(20)),
         "profile-save" => hw::profile_save(&options),

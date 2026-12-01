@@ -21,6 +21,7 @@ pub enum Command {
     SenseiApply { path: String, settings: Settings },
     SenseiPreview { path: String, settings: Settings },
     SenseiSave { path: String },
+    SenseiSetActiveDpi { path: String, dpi: u16 },
     K95Color { path: String, color: Rgb },
     K95Stop,
     Shutdown,
@@ -112,6 +113,10 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             }
             Command::SenseiSave { path } => {
                 let event = sensei_save(&path, &factory);
+                let _ = tx.send(event);
+            }
+            Command::SenseiSetActiveDpi { path, dpi } => {
+                let event = sensei_set_active_dpi(&path, dpi, &factory);
                 let _ = tx.send(event);
             }
             Command::K95Color { path, color } => {
@@ -263,13 +268,25 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
     }
 
     if failures.is_empty() && completed == reports.len() {
+        let readback = read_settings(path, factory);
+        let message = match readback {
+            Some(readback) => format!(
+                "Applied {completed} step(s). Device readback: active preset {} at {} DPI; \
+                 preset 1 {} DPI, preset 2 {} DPI.",
+                readback.active_preset + 1,
+                readback.dpi_presets[usize::from(readback.active_preset)],
+                readback.dpi_presets[0],
+                readback.dpi_presets[1]
+            ),
+            None => format!(
+                "Applied {completed} step(s), but the DPI readback did not parse; values are \
+                 a submission, not a confirmed state."
+            ),
+        };
         Event {
             model: Model::Sensei310,
             ok: true,
-            message: format!(
-                "Applied {completed} step(s) with no transport error. This is a submission, \
-                 not a hardware readback; the mouse does not acknowledge these commands."
-            ),
+            message,
             applied: Some(settings),
             k95_active: None,
             k95_color: None,
@@ -301,6 +318,107 @@ const STEP_LABELS: [&str; 5] = [
     "wheel colour",
     "buttons",
 ];
+
+fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Event {
+    let fail = |message: String| Event {
+        model: Model::Sensei310,
+        ok: false,
+        message,
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+    };
+    if let Err(error) = sensei::dpi_to_value(dpi) {
+        return fail(format!("DPI value rejected: {error}"));
+    }
+    let mut transport = match factory(path) {
+        Ok(transport) => transport,
+        Err(error) => return fail(format!("could not open the mouse: {error}")),
+    };
+    let before = match read_settings_with(&mut transport) {
+        Ok(settings) => settings,
+        Err(error) => return fail(format!("could not read settings: {error}")),
+    };
+    let preset = match before.active_preset {
+        0 => sensei::DpiPreset::One,
+        1 => sensei::DpiPreset::Two,
+        other => return fail(format!("unknown active preset {other}")),
+    };
+    let report = match sensei::encode_dpi_preset(preset, dpi) {
+        Ok(report) => report,
+        Err(error) => return fail(format!("DPI value rejected: {error}")),
+    };
+    if let Err(error) = transport.write(&report) {
+        return fail(format!("writing DPI: {error}"));
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    let after = match read_settings_with(&mut transport) {
+        Ok(settings) => settings,
+        Err(error) => return fail(format!("could not verify settings: {error}")),
+    };
+    let active = usize::from(after.active_preset);
+    if after.active_preset != before.active_preset {
+        return fail("the active preset changed unexpectedly".into());
+    }
+    if after.dpi_presets[active] != dpi {
+        return fail(format!(
+            "readback mismatch: device reports {} DPI, requested {dpi}",
+            after.dpi_presets[active]
+        ));
+    }
+    Event {
+        model: Model::Sensei310,
+        ok: true,
+        message: format!(
+            "Active preset {} set to {dpi} DPI and verified by device readback \
+             (preset 1 {}, preset 2 {}). Nothing saved.",
+            after.active_preset + 1,
+            after.dpi_presets[0],
+            after.dpi_presets[1]
+        ),
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+    }
+}
+
+fn read_settings_with(
+    transport: &mut Box<dyn Transport>,
+) -> Result<sensei::SettingsReadback, String> {
+    transport
+        .write(&sensei::encode_settings_query())
+        .map_err(|error| error.to_string())?;
+    let mut buffer = [0u8; 64];
+    let count = transport
+        .read(
+            peripheral_core::transport::ReportKind::Input,
+            &mut buffer,
+            Duration::from_millis(300),
+        )
+        .map_err(|error| error.to_string())?;
+    sensei::SettingsReadback::parse(&buffer[..count]).ok_or_else(|| {
+        format!(
+            "unexpected settings reply: {}",
+            peripheral_core::to_hex(&buffer[..count])
+        )
+    })
+}
+
+/// Read the `0x92` settings block from a fresh handle after an apply, so the
+/// UI can show what the device actually reports instead of only "sent".
+fn read_settings(path: &str, factory: &TransportFactory) -> Option<sensei::SettingsReadback> {
+    let mut transport = factory(path).ok()?;
+    transport.write(&sensei::encode_settings_query()).ok()?;
+    let mut buffer = [0u8; 64];
+    let count = transport
+        .read(
+            peripheral_core::transport::ReportKind::Input,
+            &mut buffer,
+            Duration::from_millis(300),
+        )
+        .ok()?;
+    sensei::SettingsReadback::parse(&buffer[..count])
+}
 
 fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) -> Event {
     let reports = settings.encode_preview();
@@ -516,12 +634,32 @@ mod tests {
         assert!(event.applied.is_some());
 
         let writes = recorder.writes.lock().unwrap();
-        assert_eq!(writes.len(), 4);
+        // Four apply reports, then the read-only 0x92 verification query.
+        assert_eq!(writes.len(), 5);
         assert_eq!(writes[0].payload[..3], [0x53, 0x00, 0x01]);
         assert_eq!(writes[1].payload[..3], [0x53, 0x00, 0x02]);
         assert_eq!(writes[2].payload[..3], [0x5b, 0x00, 0x00]);
         assert_eq!(writes[3].payload[..3], [0x5b, 0x00, 0x01]);
+        assert_eq!(writes[4].payload[0], 0x92);
         drop(writes);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn invalid_current_dpi_is_rejected_without_touching_the_device() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiSetActiveDpi {
+                path: "test".into(),
+                dpi: 850,
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(!event.ok);
+        assert!(event.message.contains("rejected"));
+        assert!(recorder.writes.lock().unwrap().is_empty());
         worker.shutdown();
     }
 

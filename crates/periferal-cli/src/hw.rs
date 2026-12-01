@@ -1012,149 +1012,141 @@ pub fn profile_list() -> Result<(), String> {
     Ok(())
 }
 
-/// Read-only raw count for the currently active DPI preset. Used for the
-/// toggle test: set both presets, measure, press the mouse's DPI button, then
-/// measure again over the same travel.
-pub fn sensei_dpi_count(seconds: u64) -> Result<(), String> {
-    use peripheral_core::ids::CollectionRole;
+fn read_sensei_settings(
+    transport: &mut HidapiTransport,
+) -> Result<sensei::SettingsReadback, String> {
     use peripheral_core::transport::ReportKind;
+    transport
+        .write(&sensei::encode_settings_query())
+        .map_err(|error| format!("writing settings query: {error}"))?;
+    let mut buffer = [0u8; 64];
+    let count = transport
+        .read(ReportKind::Input, &mut buffer, Duration::from_millis(300))
+        .map_err(|error| format!("reading settings reply: {error}"))?;
+    sensei::SettingsReadback::parse(&buffer[..count])
+        .ok_or_else(|| format!("unexpected settings reply: {}", to_hex(&buffer[..count])))
+}
 
+/// Set the DPI of the *currently active* preset and verify it by readback.
+/// The active preset is selected by the mouse's hardware button; `0x92`
+/// reports which one it is, so the correct preset can be written without
+/// guessing.
+pub fn sensei_dpi_set(dpi: u16, save: bool, dry_run: bool, confirmed: bool) -> Result<(), String> {
+    let value = sensei::dpi_to_value(dpi).map_err(|error| error.to_string())?;
+    let _ = value;
+    if dry_run {
+        println!("dry run: would set the active preset to {dpi} DPI and verify with 0x92");
+        return Ok(());
+    }
+    if !confirmed {
+        return Err("refusing without --yes: this writes the active DPI preset".into());
+    }
     let inventory = load_inventory()?;
     let row = inventory
         .device(Model::Sensei310)
         .ok_or("SteelSeries Sensei 310 is not attached")?;
-    let pointer = row
-        .collections_for(CollectionRole::Pointer)
-        .next()
-        .ok_or("the mouse pointer collection is missing")?;
-    let mut pointer = HidapiTransport::open(&pointer.raw.path)
-        .map_err(|error| format!("opening the pointer collection: {error}"))?;
+    let mut transport = open_control(row)?;
 
-    println!("Counting raw pointer reports for {seconds}s at the active preset.");
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    let mut total = 0i64;
-    let mut reports = 0u64;
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let mut buffer = [0u8; 64];
-        match pointer.read(
-            ReportKind::Input,
-            &mut buffer,
-            remaining.min(Duration::from_millis(100)),
-        ) {
-            Ok(count) if count >= 3 => {
-                let dx = buffer[1] as i8 as i32;
-                let dy = buffer[2] as i8 as i32;
-                total += i64::from(dx.abs() + dy.abs());
-                reports += 1;
-            }
-            Ok(_) => {}
-            Err(peripheral_core::TransportError::Timeout(_)) => {}
-            Err(error) => return Err(format!("reading pointer reports: {error}")),
-        }
+    let before = read_sensei_settings(&mut transport)?;
+    let preset = match before.active_preset {
+        0 => sensei::DpiPreset::One,
+        1 => sensei::DpiPreset::Two,
+        other => return Err(format!("device reports unknown active preset {other}")),
+    };
+    println!(
+        "before: active preset {} ({} DPI), preset 1 {} DPI, preset 2 {} DPI",
+        before.active_preset + 1,
+        before.dpi_presets[usize::from(before.active_preset)],
+        before.dpi_presets[0],
+        before.dpi_presets[1]
+    );
+    let report = sensei::encode_dpi_preset(preset, dpi).map_err(|error| error.to_string())?;
+    transport
+        .write(&report)
+        .map_err(|error| format!("writing DPI: {error}"))?;
+    std::thread::sleep(Duration::from_millis(60));
+
+    let after = read_sensei_settings(&mut transport)?;
+    let active = usize::from(after.active_preset);
+    println!(
+        "after:  active preset {} ({} DPI), preset 1 {} DPI, preset 2 {} DPI",
+        after.active_preset + 1,
+        after.dpi_presets[active],
+        after.dpi_presets[0],
+        after.dpi_presets[1]
+    );
+    if after.active_preset != before.active_preset {
+        return Err("the active preset changed unexpectedly".into());
     }
-    println!("{reports} reports, {total} raw counts");
+    if after.dpi_presets[active] != dpi {
+        return Err(format!(
+            "readback mismatch: device reports {} DPI, requested {dpi}",
+            after.dpi_presets[active]
+        ));
+    }
+    if save {
+        println!("WARNING: --save writes the staged state to flash.");
+        transport
+            .write(&sensei::encode_save())
+            .map_err(|error| format!("saving: {error}"))?;
+    }
+    println!(
+        "verified: the active preset now reads {dpi} DPI on the device.{}",
+        if save {
+            " Saved to flash."
+        } else {
+            " Nothing was saved; a replug restores the stored value."
+        }
+    );
     Ok(())
 }
 
-/// One measured DPI window with rigid stops. Read-only on the device: the
-/// preset values are staged separately with `sensei-apply`. The tool records
-/// exactly `passes` completed stop-to-stop traversals and reports per-pass
-/// counts plus their coefficient of variation, so a setup error is visible
-/// rather than averaged away.
-pub fn sensei_dpi_window(passes: u32, out: Option<&std::path::Path>) -> Result<(), String> {
-    use peripheral_core::ids::CollectionRole;
-    use peripheral_core::motion::PassCounter;
-    use peripheral_core::transport::ReportKind;
-
-    if passes == 0 {
-        return Err("--passes must be at least 1".into());
-    }
+/// Read-only `0x92` settings readback: active DPI preset and stored values.
+pub fn sensei_settings(json: bool) -> Result<(), String> {
     let inventory = load_inventory()?;
     let row = inventory
         .device(Model::Sensei310)
         .ok_or("SteelSeries Sensei 310 is not attached")?;
-    let pointer = row
-        .collections_for(CollectionRole::Pointer)
-        .next()
-        .ok_or("the mouse pointer collection is missing")?;
-    let mut pointer = HidapiTransport::open(&pointer.raw.path)
-        .map_err(|error| format!("opening the pointer collection: {error}"))?;
-
-    println!(
-        "Recording {passes} stop-to-stop passes. Move from one rigid stop to the other and back; \
-         the tool counts completed traversals and ignores speed."
-    );
-    let started = Instant::now();
-    // 200 counts is a few millimetres of travel; far below a real traversal but
-    // above sensor jitter at a stop.
-    let mut counter = PassCounter::new(200, passes as usize);
-    while !counter.is_finished() && started.elapsed() < Duration::from_secs(120) {
-        let mut buffer = [0u8; 64];
-        match pointer.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
-            Ok(count) if count >= 3 => {
-                let dx = buffer[1] as i8 as i32;
-                counter.push_dx(dx);
-            }
-            Ok(_) => {}
-            Err(peripheral_core::TransportError::Timeout(_)) => {}
-            Err(error) => return Err(format!("reading pointer reports: {error}")),
-        }
-    }
-    let elapsed = started.elapsed();
-    let completed = counter.passes().to_vec();
-    let stats = counter.stats();
-
-    println!("per-pass counts: {completed:?}");
-    match stats {
-        Some(stats) => {
-            println!(
-                "passes: {}/{}  mean {:.1}  stddev {:.1}  CV {:.2}%  total {}  elapsed {:.1}s",
-                stats.count,
-                passes,
-                stats.mean,
-                stats.stddev,
-                stats.cv_percent,
-                stats.total,
-                elapsed.as_secs_f64()
-            );
-            if stats.cv_percent > 3.0 {
-                println!(
-                    "warning: per-pass variation above 3% - stops or turns were inconsistent; \
-                     redo this window rather than trusting the ratio"
-                );
-            }
-        }
-        None => println!("no completed passes"),
-    }
-
-    if let Some(path) = out {
+    let mut transport = open_control(row)?;
+    let query = sensei::encode_settings_query();
+    transport
+        .write(&query)
+        .map_err(|error| format!("writing settings query: {error}"))?;
+    let mut buffer = [0u8; 64];
+    let count = transport
+        .read(
+            peripheral_core::transport::ReportKind::Input,
+            &mut buffer,
+            Duration::from_millis(300),
+        )
+        .map_err(|error| format!("reading settings reply: {error}"))?;
+    let raw = &buffer[..count];
+    let parsed = sensei::SettingsReadback::parse(raw);
+    if json {
         let payload = serde_json::json!({
             "schema": 1,
-            "kind": "dpi-window",
-            "passes_requested": passes,
-            "passes_completed": completed.len(),
-            "per_pass_counts": completed,
-            "mean": stats.map(|s| s.mean),
-            "stddev": stats.map(|s| s.stddev),
-            "cv_percent": stats.map(|s| s.cv_percent),
-            "total": stats.map(|s| s.total),
-            "elapsed_ms": elapsed.as_millis(),
-            "note": "Raw HID counts over rigid-stop traversals; speed does not affect counts. \
-                     Stage presets with sensei-apply and press the hardware DPI button between windows.",
+            "kind": "sensei-settings",
+            "raw_hex": to_hex(raw),
+            "active_preset": parsed.as_ref().map(|s| s.active_preset + 1),
+            "dpi_presets": parsed.as_ref().map(|s| s.dpi_presets),
         });
-        let text = serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
-        std::fs::write(path, format!("{text}\n"))
-            .map_err(|error| format!("writing {}: {error}", path.display()))?;
-        println!("wrote {}", path.display());
-    }
-
-    if completed.len() < passes as usize {
-        return Err(format!(
-            "only {} of {passes} passes completed; move over the full stop-to-stop distance and \
-             keep the mouse flat",
-            completed.len()
-        ));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("raw ({} B): {}", raw.len(), to_hex(raw));
+        match parsed {
+            Some(settings) => {
+                println!(
+                    "active preset: {}  preset 1: {} DPI  preset 2: {} DPI",
+                    settings.active_preset + 1,
+                    settings.dpi_presets[0],
+                    settings.dpi_presets[1]
+                );
+            }
+            None => println!("reply did not parse as a 0x92 settings readback"),
+        }
     }
     Ok(())
 }

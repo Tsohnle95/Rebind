@@ -1,0 +1,31 @@
+{
+  "kind": "dpi-guide",
+  "note": "Fixed on-screen cursor span with pointer acceleration disabled during each window;                  the hardware DPI button was pressed between windows. Raw counts include the                  traversal only.",
+  "passes_per_window": 5,
+  "ratio": 0.8601795717903462,
+  "schema": 1,
+  "timestamp_unix": 1796159140,
+  "verdict": "no-doubling",
+  "window1": {
+    "cv_percent": 18.11825682272617,
+    "mean": 2606.2,
+    "per_pass": [
+      3159,
+      2869,
+      2920,
+      2086,
+      1997
+    ]
+  },
+  "window2": {
+    "cv_percent": 21.210217318825507,
+    "mean": 2241.8,
+    "per_pass": [
+      2892,
+      2196,
+      2293,
+      2408,
+      1420
+    ]
+  }
+}
