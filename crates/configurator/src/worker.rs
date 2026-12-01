@@ -645,6 +645,102 @@ mod tests {
         worker.shutdown();
     }
 
+    #[derive(Clone)]
+    struct SenseiFake {
+        dpi: Arc<Mutex<[u16; 2]>>,
+        active: u8,
+        honor_writes: bool,
+        writes: Arc<Mutex<Vec<Report>>>,
+    }
+
+    impl SenseiFake {
+        fn new(honor_writes: bool) -> Self {
+            Self {
+                dpi: Arc::new(Mutex::new([800, 1600])),
+                active: 1,
+                honor_writes,
+                writes: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl Transport for SenseiFake {
+        fn write(&mut self, report: &Report) -> Result<(), TransportError> {
+            self.writes.lock().unwrap().push(report.clone());
+            if report.payload.first() == Some(&0x53) {
+                let preset = usize::from(report.payload[2].saturating_sub(1));
+                let code = report.payload[3];
+                if self.honor_writes && preset < 2 {
+                    self.dpi.lock().unwrap()[preset] = 100 * (1 + u16::from(code));
+                }
+            }
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            kind: ReportKind,
+            buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            if kind != ReportKind::Input {
+                return Err(TransportError::Timeout(timeout));
+            }
+            let dpi = *self.dpi.lock().unwrap();
+            let code = |value: u16| ((value / 100) - 1) as u8;
+            let mut frame = [0u8; 64];
+            frame[0] = 0x01;
+            frame[1] = self.active + 1;
+            frame[2] = code(dpi[0]);
+            frame[4] = code(dpi[1]);
+            let count = buf.len().min(frame.len());
+            buf[..count].copy_from_slice(&frame[..count]);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn setting_current_dpi_verifies_by_readback() {
+        let fake = SenseiFake::new(true);
+        let dpi = Arc::clone(&fake.dpi);
+        let factory: TransportFactory = Box::new(move |_path| Ok(Box::new(fake.clone())));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiSetActiveDpi {
+                path: "test".into(),
+                dpi: 1200,
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        assert!(event.message.contains("1200"), "{}", event.message);
+        assert_eq!(dpi.lock().unwrap()[1], 1200);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_device_that_ignores_the_write_fails_verification() {
+        let fake = SenseiFake::new(false);
+        let factory: TransportFactory = Box::new(move |_path| Ok(Box::new(fake.clone())));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiSetActiveDpi {
+                path: "test".into(),
+                dpi: 1200,
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(!event.ok);
+        assert!(
+            event.message.contains("readback mismatch"),
+            "{}",
+            event.message
+        );
+        worker.shutdown();
+    }
+
     #[test]
     fn invalid_current_dpi_is_rejected_without_touching_the_device() {
         let recorder = Recorder::default();
