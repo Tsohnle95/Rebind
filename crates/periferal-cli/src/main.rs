@@ -188,9 +188,8 @@ impl Options {
                     let value = iter
                         .next()
                         .ok_or_else(|| "--keyboard-color requires a #rrggbb colour".to_string())?;
-                    options.keyboard_color = Some(
-                        Rgb::parse_hex(value).map_err(|error| error.to_string())?,
-                    );
+                    options.keyboard_color =
+                        Some(Rgb::parse_hex(value).map_err(|error| error.to_string())?);
                 }
                 "--name" => {
                     let value = iter
