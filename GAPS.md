@@ -8,13 +8,6 @@ checkpoint is [STATUS.md](STATUS.md).
 
 | Gap | Exact action | Expected observation | Restore |
 |---|---|---|---|
-| DPI raw-count doubling | `./target/release/periferal sensei-dpi-measure --seconds 8 --yes`, moving the mouse the same ~10 cm in each window | ~2× counts at 1600 vs 800 | nothing saved; replug |
-
-*Two attempts are recorded in `evidence/hardware/owner-checks-2026-11-30.md`:
-setting a preset does not activate it (0.981 ratio, same active preset), and a
-single DPI-button toggle with uncontrolled travel gave 0.78. The tool now pauses
-for a button press and instructs two fixed marks/same sweep count; a controlled
-run is still required, so the 2× claim is **not** made.*
 | K95 Apply from the window | Select the keyboard, Apply, type, close | keys blue, typing works, onboard lighting returns on quit | exit sequence is automatic |
 | Vendor services explicitly inactive | Quit iCUE and SteelSeries services, repeat one colour check | same effects with vendors stopped | n/a |
 | 50× physical attach/detach | Replug each device 50 times with the app open | rows recover, no growth or stuck handles | n/a |
@@ -23,6 +16,17 @@ run is still required, so the 2× claim is **not** made.*
 | Permission prompts | Revoke/deny any requested access; inventory should still work | ordinary input unaffected; dependent feature reports denied | re-grant in System Settings |
 | Fresh-user-profile launch | Move the app to a clean account (or empty config dir) and launch | first-run defaults, profile save works | remove the new config dir |
 | Sensei Save | Only with explicit overwrite approval | settings survive power cycle | cannot restore old values (no read-back) |
+
+## Not measured, and no longer requested from the owner
+
+* **DPI raw-count doubling.** Setting a preset value does not activate it
+  (`0x53` only stages values), and the hardware DPI button is the selector. Two
+  attempts are recorded in `evidence/hardware/owner-checks-2026-11-30.md`
+  (same-active-preset ratio 0.981; one toggle with uncontrolled travel 0.78).
+  Establishing a true 2× ratio needs a mechanical motion fixture (fixed travel,
+  no human timing). The improvised owner-run procedures were withdrawn; the DPI
+  feature is released on the owner-observed speed change, and the raw-count
+  doubling is **not claimed**. No further owner procedure is requested.
 
 ## Blocked by hardware/protocol
 

@@ -4,7 +4,7 @@ Project paths and exact build/test commands:
   Build/test (sandbox): `source scripts/env.sh && cargo test --workspace --locked` and `cargo build --workspace --release --locked`
   Lint: `cargo clippy --workspace --all-targets -- -D warnings` (clean). Package: `./scripts/package-macos.sh`.
   Window: `cargo run -p configurator`; headless checks: `./target/release/periferal-ui --self-check`, `--bench-json <file> --bench-idle-seconds <s>`.
-  Hardware CLI: `periferal inventory --probe`, `fw`, `sensei-apply`, `sensei-logo`, `sensei-button`, `sensei-dpi-measure`, `k95-color`, `k95-leave`, `k95-keymap`, `k95-debug`.
+  Hardware CLI: `periferal inventory --probe`, `fw`, `sensei-apply`, `sensei-logo`, `sensei-button`, `sensei-dpi-count` (read-only), `k95-color`, `k95-leave`, `k95-keymap`, `k95-debug`.
   CI: `.github/workflows/ci.yml`; latest code run 46578796445 (commit 2764d20) green on macos-26/aarch64, windows-2022/x86_64, ubuntu-24.04/x86_64 (fmt, clippy -D warnings, tests, release build). Earlier green: 46566629729, 46574563041.
 Accepted decisions and invariants relevant to this card:
   - Report payload excludes HIDAPI's leading report-ID byte; fixtures assert payload and framed bytes.
@@ -52,16 +52,14 @@ Physical result and recovery/restore status:
   Final mouse state: logo+wheel green, DPI 800/1600, **volatile** (no 0x59 save). Profile "Daily" stored in ~/Library/Application Support/dev.periferal.configurator/profiles.json (green mouse incl. wheel, blue keyboard). Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.
   iCUE5's updater (`iCUEUpdateService`) was running; the iCUE app and SteelSeries services were not observed. No flash write was performed.
 Outstanding uncertainty or blocker:
-  - Remaining owner-observed checks: raw-count DPI doubling (`periferal sensei-dpi-measure`), one K95 Apply from the window, vendor services explicitly inactive, permission prompts, 50x physical attach/detach, fresh-user-profile launch, VoiceOver/keyboard navigation, sleep/wake.
+  - Remaining owner-observed checks: one K95 Apply from the window, vendor services explicitly inactive, permission prompts, 50x physical attach/detach, fresh-user-profile launch, VoiceOver/keyboard navigation, sleep/wake. **No improvised physical procedures are requested from the owner any more**; these rows stay awaiting hardware.
+  - DPI raw-count doubling is **not measured and not claimed**: `0x53` stages preset values but does not activate a preset, and the hardware button is the selector. A true 2x check needs a mechanical motion fixture; the owner-run attempts were withdrawn.
   - Host remap needs a service-targeted retry (all K95 keyboard services or IOKit setProperty) before it can be released.
   - The window's Apply path for K95 was not physically exercised (CLI path and shared codecs were); verify once in the window before final release sign-off. (The CLI effect is proven.)
   - macOS host remap lifetime and TCC behaviour must be recorded on the tested OS; the first attempt had no typing effect.
   - Minimal shell is 25.61 MiB; full window 35.8 MiB median; proposed budget 40 MiB. Physical 50x attach/detach and first-launch-after-boot are not measured.
 Next concrete action, expected observation, and fallback if it fails:
-  1) Owner: `./target/release/periferal sensei-dpi-measure --seconds 8 --yes`, moving the same distance in both windows; expect ~2x counts at 1600 vs 800 and record the ratio.
-  2) Owner: select the keyboard in the window, Apply, type, close; expect blue keys, working typing, onboard lighting back on quit.
-  3) Owner: quit iCUE/SteelSeries services and repeat one colour check; then physical 50x replug while watching rows.
-  4) Owner: sleep/wake, VoiceOver/keyboard traversal, and one deliberately denied permission.
-  5) Record every observation in evidence/acceptance-matrix.md, GAPS.md and STATUS.md; tick pass boxes only then.
-  6) Notarization stays pending: only local signing identities exist on this Mac (SnapNote Local Signing, untrusted HandyTerminal Dev); no Developer ID.
-  7) If a check fails, preserve the failing result and the last good profile; mark that capability blocked while keeping released capabilities.
+  1) Do not ask the owner to improvise physical movement again. Remaining rows are documented as awaiting hardware and can be revisited only with a proper fixture or when the owner chooses.
+  2) Independent work: keep the evidence and release docs current, keep CI green, and leave the DPI raw-count check explicitly unmeasured.
+  3) Notarization stays pending: only local signing identities exist on this Mac (SnapNote Local Signing, untrusted HandyTerminal Dev); no Developer ID.
+  4) If a future hardware check fails, preserve the failing result and the last good profile; mark that capability blocked while keeping released capabilities.

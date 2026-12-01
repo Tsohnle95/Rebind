@@ -113,25 +113,14 @@ Slint palette (the first build drew dark-theme text on hard-coded white panels,
 so controls looked invisible), and the Apply button no longer requires editing
 a field before it can apply the loaded profile.
 
-## 8. DPI raw-count attempts (inconclusive for the 2× claim)
+## 8. DPI raw-count attempts (withdrawn; not evidence)
 
-The DPI tool sets preset 1 = 800 and preset 2 = 1600, then reads raw pointer
-reports. Two problems surfaced:
-
-1. **Setting a preset does not make it active.** The first run measured the same
-   active preset in both windows: 30,488 vs 29,919 counts, ratio 0.981. That is
-   not evidence about the presets; it is evidence that the host cannot select
-   the active preset through `0x53`.
-2. **The hardware DPI button is the selector.** A second test measured one
-   10 s window (40,399 counts), asked the owner to press the DPI button once,
-   and measured again (31,499 counts, ratio 0.78). Travel was not controlled, so
-   the ratio cannot distinguish a preset change from a different sweep
-   distance. The owner had already observed the pointer speed change when
-   pressing the button (section 3).
-
-The tool now stages both presets, pauses 6 s after the first window with a
-"press the DPI button once" prompt, and measures a second window; it also tells
-the operator to use two fixed marks and the same number of sweeps. A controlled
-run is still required before the card 04 "approximately double raw counts"
-claim can be made. It remains recorded as **not measured**, while the toggle's
-visible speed change is owner-observed.
+Setting preset 1/2 with `0x53` only stages values; the hardware DPI button
+selects the active preset. Two attempts were made: same-active-preset windows
+gave 30,488 vs 29,919 counts (0.981), and one button toggle with uncontrolled
+travel gave 40,399 vs 31,499 (0.78). Neither can establish a 2x ratio. The
+owner-run pass/audio procedures were poorly designed (they assumed physical
+reference points that were never set up and cues that did not align with
+anything) and are withdrawn. The measurement needs a mechanical fixture with
+fixed travel. It is recorded as **not measured**; no further owner procedure is
+requested.
