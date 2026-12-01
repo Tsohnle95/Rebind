@@ -38,9 +38,11 @@ removed.
   isolation; not offered.
 * **K95 host-only key remap**: the earlier no-effect result was a bug in this
   CLI (it wrote bare usage `4/5` instead of Apple's `0x700000000 | usage`).
-  Fixed; the property now reads back `0x700000004 -> 0x700000005`. One physical
-  keypress (A→B on the K95, built-in keyboard unaffected) is still required
-  before release. See evidence/k95-host-remap.md.
+  Fixed; the property reads back `0x700000004 -> 0x700000005` and the owner
+  typed `aaaa` on the K95, receiving `bbbb` (2026-12-01); auto-restore cleared it.
+  Modifiers, hold/repeat, a second keyboard while active and a denied permission
+  are not yet tested, so it stays CLI-only/experimental. See
+  evidence/k95-host-remap.md.
 * **K95 hardware key remap**: this PID has no key→key firmware field.
 
 ## Distribution and measurement

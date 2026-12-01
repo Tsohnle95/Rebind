@@ -27,8 +27,14 @@ $ periferal k95-keymap --list
 The service readback now matches Apple's documented value form. The test mapping
 was removed immediately (`--restore`), leaving no entries.
 
-## Still needed
+## Physical result (2026-12-01)
 
-One physical keypress: with the mapping applied, typing `a` on the K95 should
-produce `b`, and the built-in keyboard should still type `a`. That single check
-has not been run since the fix, so the capability remains unreleased.
+With the mapping applied for 30 seconds and an automatic restore armed, the owner
+typed `aaaa` on the K95; the text field received `bbbb`. Every `a` became `b` and
+the rest of the sentence was unaffected. The restore ran on schedule and the K95
+service now has an empty `UserKeyMapping`; no other HID service carried an entry.
+
+Not yet exercised: modifier combinations, hold/repeat, typing on the built-in
+keyboard while the mapping is active, and a denied Input Monitoring permission.
+The capability therefore stays CLI-only/experimental and is not offered in the
+window.

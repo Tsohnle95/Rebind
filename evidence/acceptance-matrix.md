@@ -21,7 +21,7 @@ effect; **n/a** = not applicable.
 | K95 mode exit | K95 / `ffc2:0004` | pass | pass | **pass** (onboard lighting returned after automatic exit; 2026-11-30) | sent on quit via worker shutdown; unit test asserts exactly two exit packets | unplug also exits | `k95-leave` | none needed | released |
 | Onboard save (K95) | K95 / `ffc2:0004` | n/a | not attempted | n/a | n/a | n/a | n/a | n/a | **blocked**: no documented, restorable format; not offered |
 | Hardware key remap (K95) | K95 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | **blocked**: no key→key field on this PID |
-| Host-only key remap | K95 via `hidutil` | pass (merge/conflict tests) | property now stored as `0x700000004 -> 0x700000005` (bug fixed 2026-12-01) | typing check pending one keypress | unknown | unknown | `k95-keymap --restore` | may need Input Monitoring | **not released until the keypress check** |
+| Host-only key remap | K95 via `hidutil` | pass (merge/conflict tests) | property `0x700000004 -> 0x700000005` (bug fixed 2026-12-01) | **pass: owner typed `aaaa`, got `bbbb`; auto-restore cleared it** | lost on reconnect (host property) | not tested | `k95-keymap --restore` | not tested | **CLI-only / experimental** (modifiers, hold, second keyboard, denied permission untested) |
 | G-key binding | K95 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | **unavailable** in this release |
 | Per-key lighting / LightEdge | K95 | not implemented | n/a | n/a | n/a | n/a | n/a | n/a | **not offered** (no validated key/zone addressing yet) |
 | Second identical device | any | pass (ambiguous-row unit test) | n/a | pending owner | n/a | n/a | n/a | n/a | owner must select target; never auto-writes |
