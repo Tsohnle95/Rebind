@@ -266,6 +266,7 @@ fn parse_bench_args() -> BenchArgs {
 
 fn main() -> Result<(), slint::PlatformError> {
     let bench_args = parse_bench_args();
+    dpi_guide::recover_acceleration();
     let place_on_secondary = std::env::args().any(|arg| arg == "--place-on-aoc");
     let minimal_json = {
         let mut iter = std::env::args().skip(1);
