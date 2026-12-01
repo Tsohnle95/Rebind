@@ -3,6 +3,7 @@
 
 pub mod discover;
 pub mod hid;
+pub mod notify;
 pub mod store;
 
 pub use discover::{
@@ -10,4 +11,5 @@ pub use discover::{
     classify, collect,
 };
 pub use hid::HidapiTransport;
+pub use notify::{DeviceEvent, DeviceWatcher};
 pub use store::{config_root, load_json_opt, write_atomic, write_json_atomic};

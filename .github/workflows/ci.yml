@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14 # Apple Silicon
+          - os: macos-26 # Apple Silicon (macos-14 label is retired)
             triple: aarch64-apple-darwin
           - os: windows-2022 # x86-64
             triple: x86_64-pc-windows-msvc

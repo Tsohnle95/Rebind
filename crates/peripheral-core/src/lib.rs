@@ -14,10 +14,12 @@ pub mod fake;
 pub mod hid_report;
 pub mod ids;
 pub mod profile;
+pub mod session;
 pub mod transport;
 pub mod util;
 
 pub use codec::{CodecError, Rgb, from_hex, to_hex};
 pub use fake::FakeTransport;
 pub use ids::{Capability, CollectionHint, CollectionRole, K95_PLATINUM, Model, SENSEI_310, UsbId};
+pub use session::{Command, Purpose, Session, SessionError, StepOutcome};
 pub use transport::{Report, ReportKind, Transport, TransportError};

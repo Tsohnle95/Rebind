@@ -23,6 +23,7 @@ export component AppWindow inherits Window {
     in property <string> platform-label;
 
     callback refresh();
+    callback probe();
     callback select(int);
 
     VerticalBox {
@@ -45,6 +46,12 @@ export component AppWindow inherits Window {
                 color: #6b6b78;
                 font-size: 12px;
                 vertical-alignment: center;
+            }
+            Button {
+                text: "Probe descriptors";
+                clicked => {
+                    root.probe();
+                }
             }
             Button {
                 text: "Refresh";
