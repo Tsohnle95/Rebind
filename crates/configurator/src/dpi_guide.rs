@@ -29,6 +29,7 @@ struct GuideState {
     acceleration: Option<Acceleration>,
     window1: Option<Vec<i64>>,
     window2: Option<Vec<i64>>,
+    output: Option<PathBuf>,
 }
 
 struct Acceleration {
@@ -398,7 +399,9 @@ fn finish(ui: &crate::DpiGuideWindow, state: &Arc<Mutex<GuideState>>) {
     });
     let saved = match serde_json::to_string_pretty(&payload) {
         Ok(text) => {
-            let path = peripheral_host::store::config_root().join("dpi-guide-last.json");
+            let path = state.output.clone().unwrap_or_else(|| {
+                peripheral_host::store::config_root().join("dpi-guide-last.json")
+            });
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -421,7 +424,7 @@ fn finish(ui: &crate::DpiGuideWindow, state: &Arc<Mutex<GuideState>>) {
     ui.set_done(true);
 }
 
-pub fn run() -> Result<(), slint::PlatformError> {
+pub fn run(out: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     recover_acceleration();
     let ui = crate::DpiGuideWindow::new()?;
     if let Some((x, y, name)) = crate::automated_display_origin() {
@@ -437,7 +440,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     );
     ui.set_pass_label("No passes yet".into());
 
-    let state = Arc::new(Mutex::new(GuideState::default()));
+    let state = Arc::new(Mutex::new(GuideState {
+        output: out,
+        ..GuideState::default()
+    }));
     let started = Arc::new(AtomicBool::new(false));
 
     let start1_ui = ui.as_weak();

@@ -10,7 +10,9 @@ mod bench;
 mod dpi_guide;
 #[cfg(not(target_os = "macos"))]
 mod dpi_guide {
-    pub fn run() -> Result<(), slint::PlatformError> {
+    use std::path::PathBuf;
+
+    pub fn run(_out: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         eprintln!("the DPI guide page is macOS-only");
         Ok(())
     }
@@ -292,7 +294,17 @@ fn main() -> Result<(), slint::PlatformError> {
         eprintln!("warning: HIDAPI initialization failed: {error}");
     }
     if std::env::args().any(|arg| arg == "--dpi-guide") {
-        return dpi_guide::run();
+        let out = {
+            let mut iter = std::env::args().skip(1);
+            let mut found = None;
+            while let Some(arg) = iter.next() {
+                if arg == "--dpi-guide-out" {
+                    found = iter.next().map(std::path::PathBuf::from);
+                }
+            }
+            found
+        };
+        return dpi_guide::run(out);
     }
     if let Some(path) = minimal_json {
         // Bare-window baseline: no HIDAPI, worker, profiles or diagnostics.

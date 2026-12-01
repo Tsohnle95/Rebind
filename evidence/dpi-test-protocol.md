@@ -6,10 +6,11 @@ timed beeps and no hand-placed stops.
 ## Launch
 
 ```sh
-./target/release/periferal-ui --dpi-guide
+./target/release/periferal-ui --dpi-guide   --dpi-guide-out evidence/hardware/dpi-guide-last.json
 ```
 
-The page opens on the AOC display. It contains two fixed markers, **START** and
+The page opens on the AOC display and writes the completed run to the given
+path (or to `dpi-guide-last.json` in the profile directory when omitted). It contains two fixed markers, **START** and
 **END**, and a status area.
 
 ## Procedure
