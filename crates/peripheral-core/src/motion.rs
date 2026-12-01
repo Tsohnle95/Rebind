@@ -107,6 +107,26 @@ pub fn stats_of(values: &[i64]) -> Option<PassStats> {
     })
 }
 
+/// Verdict for a two-window DPI comparison. The ratio is the decision input;
+/// per-window CV only labels a pass as noisy.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DpiVerdict {
+    Pass { noisy: bool },
+    NoDoubling,
+    Inconclusive,
+}
+
+pub fn dpi_ratio_verdict(ratio: f64, cv_first: f64, cv_second: f64) -> DpiVerdict {
+    let noisy = cv_first > 12.0 || cv_second > 12.0;
+    if (1.80..=2.20).contains(&ratio) || (0.45..=0.55).contains(&ratio) {
+        DpiVerdict::Pass { noisy }
+    } else if (0.85..=1.18).contains(&ratio) {
+        DpiVerdict::NoDoubling
+    } else {
+        DpiVerdict::Inconclusive
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PassStats {
     pub mean: f64,
@@ -160,6 +180,30 @@ mod tests {
         feed(&mut counter, 100, 2); // pass 2 (200), 200 right, no reversal
         assert_eq!(counter.passes(), &[200, 200]);
         assert!(!counter.is_finished());
+    }
+
+    #[test]
+    fn dpi_verdict_uses_the_ratio_and_only_labels_noise() {
+        assert_eq!(
+            dpi_ratio_verdict(2.0, 5.0, 6.0),
+            DpiVerdict::Pass { noisy: false }
+        );
+        assert_eq!(
+            dpi_ratio_verdict(0.5, 5.0, 6.0),
+            DpiVerdict::Pass { noisy: false }
+        );
+        assert_eq!(
+            dpi_ratio_verdict(1.95, 15.0, 4.0),
+            DpiVerdict::Pass { noisy: true }
+        );
+        assert_eq!(
+            dpi_ratio_verdict(0.47, 4.0, 20.0),
+            DpiVerdict::Pass { noisy: true }
+        );
+        assert_eq!(dpi_ratio_verdict(1.0, 2.0, 2.0), DpiVerdict::NoDoubling);
+        assert_eq!(dpi_ratio_verdict(1.5, 2.0, 2.0), DpiVerdict::Inconclusive);
+        assert_eq!(dpi_ratio_verdict(2.3, 2.0, 2.0), DpiVerdict::Inconclusive);
+        assert_eq!(dpi_ratio_verdict(0.44, 2.0, 2.0), DpiVerdict::Inconclusive);
     }
 
     #[test]

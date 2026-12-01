@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use slint::ComponentHandle;
 
 use peripheral_core::ids::CollectionRole;
-use peripheral_core::motion::stats_of;
+use peripheral_core::motion::{DpiVerdict, dpi_ratio_verdict, stats_of};
 use peripheral_core::transport::{ReportKind, Transport};
 use peripheral_host::HidapiTransport;
 use peripheral_host::discover::{classify, collect};
@@ -294,6 +294,11 @@ fn measure_window(
             let mut state = state.lock().unwrap();
             if window_index == 0 {
                 state.window1 = Some(counts);
+                // Do not leave acceleration disabled while the operator reads
+                // the prompt and presses the hardware DPI button.
+                if let Some(acceleration) = state.acceleration.take() {
+                    acceleration.restore();
+                }
             } else {
                 state.window2 = Some(counts);
             }
@@ -339,25 +344,22 @@ fn finish(ui: &crate::DpiGuideWindow, state: &Arc<Mutex<GuideState>>) {
         return;
     };
     let ratio = if a.mean > 0.0 { b.mean / a.mean } else { 0.0 };
-    // Human hand variation is expected. The verdict is based on the ratio; the
-    // CV is reported as a quality indicator, not a pass/fail gate.
-    let noisy = a.cv_percent > 12.0 || b.cv_percent > 12.0;
-    let verdict = if (1.80..=2.20).contains(&ratio) {
-        if noisy {
-            "PASS (noisy): about a 2x difference, well outside the per-pass variation; CV is shown for context."
-        } else {
-            "PASS: about twice the counts per fixed cursor span (half the DPI)."
-        }
-    } else if (0.45..=0.55).contains(&ratio) {
-        if noisy {
-            "PASS (noisy): about a 2x difference, well outside the per-pass variation; CV is shown for context."
-        } else {
+    let verdict = match dpi_ratio_verdict(ratio, a.cv_percent, b.cv_percent) {
+        DpiVerdict::Pass { noisy: false } if ratio < 1.0 => {
             "PASS: about half the counts per fixed cursor span (double the DPI)."
         }
-    } else if (0.85..=1.18).contains(&ratio) {
-        "NO DOUBLING: the hardware preset change did not alter raw counts by about 2x."
-    } else {
-        "INCONCLUSIVE: the ratio is neither ~2 nor ~1; check that five full passes crossed both markers."
+        DpiVerdict::Pass { noisy: false } => {
+            "PASS: about twice the counts per fixed cursor span (half the DPI)."
+        }
+        DpiVerdict::Pass { noisy: true } => {
+            "PASS (noisy): about a 2x difference, well outside the per-pass variation; CV is context."
+        }
+        DpiVerdict::NoDoubling => {
+            "NO DOUBLING: the hardware preset change did not alter raw counts by about 2x."
+        }
+        DpiVerdict::Inconclusive => {
+            "INCONCLUSIVE: the ratio is neither ~2 nor ~1; check that five full passes crossed both markers."
+        }
     };
     ui.set_result(
         format!(
