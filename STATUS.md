@@ -21,9 +21,9 @@ Device / VID:PID / transport / firmware / HID backend:
   K95 Platinum 1b1c:1b2d, vendor iface 1 (OUT/FEATURE/IN 64, unnumbered), firmware 3.41 (bootloader 0x0303), HIDAPI 2.6.7. Output write reaches the board; identity reply is latched in the FEATURE report.
 Feature state: planned | fixture passed | hardware pending | hardware passed | blocked
   - Inventory/discovery/descriptors: fixture + real hardware observed; unplug/replug refresh pending owner.
-  - Sensei firmware query: fixture + hardware passed. Sensei logo/wheel/DPI: fixture + USB + **hardware passed** (green logo + blue wheel simultaneous, DPI toggle changed speed, 2026-11-30). Buttons/save: fixture passed; physical pending (save not sent - flash).
+  - Sensei firmware query: fixture + hardware passed. Sensei logo/wheel/DPI: fixture + USB + **hardware passed** (green logo + blue wheel simultaneous, DPI toggle changed speed, 2026-11-30). Buttons: fixture + USB + **hardware passed** (side button typed 'b', other buttons/click fine), restored to default; Save: fixture passed, not sent (flash).
   - K95 firmware query: fixture + hardware passed. K95 static colour + mode exit: fixture + USB + **hardware passed** (all keys blue, typing worked in software mode, onboard lighting returned; 2026-11-30).
-  - K95 hardware remap: blocked (absent in firmware). Host-only remap: implemented + merge/restore tests; not applied/physical.
+  - K95 hardware remap: blocked (absent in firmware). Host-only remap: implemented + merge/restore tests, but the property had **no typing effect** on macOS 27 -> not released, window does not offer it.
   - G-keys, per-key/LightEdge, K95 onboard save: unavailable/blocked by design.
   - UI/profiles: implemented (worker, profiles, partial-step reporting, corruption-tolerant load); physical acceptance pending.
 Files and symbols changed (this session):
@@ -41,11 +41,11 @@ Last verified command, result, and evidence path:
   Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.
   Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
 Physical result and recovery/restore status:
-  Owner-observed on 2026-11-30 (evidence/hardware/owner-checks-2026-11-30.md): Sensei logo green, wheel blue simultaneously, pointer unaffected; DPI button changed pointer speed (800/1600); K95 all keys blue, typing worked in software mode, onboard lighting returned after the automatic exit.
+  Owner-observed on 2026-11-30 (evidence/hardware/owner-checks-2026-11-30.md): Sensei logo green, wheel blue simultaneously, pointer unaffected; DPI button changed pointer speed (800/1600); K95 all keys blue, typing worked in software mode, onboard lighting returned after the automatic exit; side button typed 'b' (default map restored, nothing saved). K95 A->B host remap had no typing effect and was removed.
   Final mouse state: logo+wheel green, DPI 800/1600, **volatile** (no 0x59 save). Profile "Daily" stored in ~/Library/Application Support/dev.periferal.configurator/profiles.json (green mouse incl. wheel, blue keyboard). Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.
   iCUE5's updater (`iCUEUpdateService`) was running; the iCUE app and SteelSeries services were not observed. No flash write was performed.
 Outstanding uncertainty or blocker:
-  - Remaining owner-observed checks: Sensei button map, unplug/replug rows, host key remap, vendor services explicitly inactive, permission prompts, 50x attach/detach, raw-count DPI doubling.
+  - Remaining owner-observed checks: unplug/replug rows, vendor services explicitly inactive, permission prompts, 50x attach/detach, raw-count DPI doubling. Host remap needs a service-targeted retry before it can be released.
   - Whether the K95 acts on the 20-packet software-mode/colour plan (transport proven, effect not).
   - macOS host remap lifetime (reconnect/logout) and TCC behaviour must be recorded on the tested OS.
   - Minimal Slint window baseline for the footprint budget is not measured (full-window median is 35.8 MiB; budget proposed at 45 MiB).

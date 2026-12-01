@@ -163,6 +163,16 @@ impl Options {
                 }
                 "--list" => options.list = true,
                 "--restore" => options.restore = true,
+                "--set" => {
+                    let src = iter.next().ok_or_else(|| {
+                        "--set requires a source and destination usage".to_string()
+                    })?;
+                    let dst = iter.next().ok_or_else(|| {
+                        "--set requires a source and destination usage".to_string()
+                    })?;
+                    options.src = Some(parse_usage(src)?);
+                    options.dst = Some(parse_usage(dst)?);
+                }
                 "--src" | "--dst" => {
                     let value = iter
                         .next()

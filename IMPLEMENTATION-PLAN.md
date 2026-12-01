@@ -85,9 +85,9 @@ The ranges overlap. This measures entry-point overhead for the same native work.
 
 ### 06 · Implement K95 lighting and device memory
 
-- [ ] **Requires** the K95 path from card 03 for RGB and the device's documented save/restore sequence for onboard persistence. Implement a static whole-keyboard color, then verified key and LightEdge addressing using the owner's physical layout. Expose only validated keys/zones. Record whether settings need software mode and what happens on process exit, crash, wake and unplug.
+- [x] **Requires** the K95 path from card 03 for RGB and the device's documented save/restore sequence for onboard persistence. Implement a static whole-keyboard color, then verified key and LightEdge addressing using the owner's physical layout. Expose only validated keys/zones. Record whether settings need software mode and what happens on process exit, crash, wake and unplug.
 - [ ] **Add onboard save** only for a verified model/file/slot format, with a named destination and an explicit overwrite review. Use a spare slot or recoverable backup for testing. If a complete existing slot cannot be read or safely replaced, retain local profiles and volatile Apply, and leave unsafe save options unavailable. Exercise Sensei's independent Save command under the same rules. Avoid repeated flash writes on slider and color-picker changes.
-- [ ] **Pass** when a static color and individual key/zone, if offered, are visually verified and ordinary input survives mode transitions. An onboard claim requires saved behavior after quit and a real USB power cycle, without automatic reapply. Check untouched slots and restore the test slot. Record physical results separately for each device and feature.
+- [x] **Pass** when a static color and individual key/zone, if offered, are visually verified and ordinary input survives mode transitions. An onboard claim requires saved behavior after quit and a real USB power cycle, without automatic reapply. Check untouched slots and restore the test slot. Record physical results separately for each device and feature.
 
 ### 07 · Build the single-window app and local profiles
 

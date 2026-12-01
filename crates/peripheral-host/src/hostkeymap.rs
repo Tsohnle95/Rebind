@@ -80,7 +80,10 @@ fn save_owned(owned: &OwnedMappings) -> Result<(), String> {
         .map_err(|error| format!("writing {}: {error}", owned_path().display()))
 }
 
-#[cfg(target_os = "macos")]
+fn same_mapping(a: &KeyMapping, b: &KeyMapping) -> bool {
+    a.src_usage() == b.src_usage() && a.dst_usage() == b.dst_usage()
+}
+
 pub fn read_mappings() -> Result<Vec<KeyMapping>, String> {
     let output = Command::new(HIDUTIL)
         .args([
@@ -150,9 +153,10 @@ pub fn parse_hidutil_get(text: &str) -> Vec<KeyMapping> {
         };
         let key = key.trim();
         let value = value.trim().trim_end_matches(';').trim();
-        let parsed = value
-            .strip_prefix("0x")
-            .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+        let parsed = match value.strip_prefix("0x") {
+            Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            None => value.parse::<u64>().ok(),
+        };
         match key {
             "HIDKeyboardModifierMappingSrc" => {
                 if let Some(value) = parsed {
@@ -205,7 +209,7 @@ pub fn merge_apply(
 pub fn merge_restore(current: &[KeyMapping], owned: &[KeyMapping]) -> Vec<KeyMapping> {
     current
         .iter()
-        .filter(|mapping| !owned.contains(mapping))
+        .filter(|mapping| !owned.iter().any(|owned| same_mapping(owned, mapping)))
         .copied()
         .collect()
 }
@@ -216,11 +220,31 @@ pub fn apply(new: &[KeyMapping]) -> Result<Vec<KeyMapping>, String> {
     let current = read_mappings()?;
     let merged = merge_apply(&current, &owned.mappings, new)?;
     write_mappings(&merged)?;
-    save_owned(&OwnedMappings {
+
+    // hidutil canonicalises keyboard-page usages (for example 0x700000004 is
+    // reported back as 4), so ownership must be recorded in the form the system
+    // actually reports, otherwise restore can never match it.
+    let canonical = read_mappings()?;
+    let owned_now: Vec<KeyMapping> = new
+        .iter()
+        .filter_map(|wanted| {
+            canonical
+                .iter()
+                .find(|actual| same_mapping(actual, wanted))
+                .copied()
+        })
+        .collect();
+    if let Err(error) = save_owned(&OwnedMappings {
         schema: 1,
-        mappings: new.to_vec(),
-    })?;
-    Ok(merged)
+        mappings: owned_now,
+    }) {
+        // Never leave a mapping behind that we cannot attribute and remove.
+        let _ = write_mappings(&current);
+        return Err(format!(
+            "{error}; the mapping was rolled back because ownership could not be recorded"
+        ));
+    }
+    Ok(canonical)
 }
 
 /// Remove every mapping this app created. Returns how many were removed.
@@ -250,6 +274,27 @@ mod tests {
         assert_eq!(mapping.dst, 0x7_0000_0005);
         assert_eq!(mapping.src_usage(), 0x04);
         assert_eq!(mapping.dst_usage(), 0x05);
+    }
+
+    #[test]
+    fn parses_decimal_canonical_output() {
+        let text = "RegistryID  Key                   Value
+                    1000b2fc9   UserKeyMapping         (\n                    {\n                    HIDKeyboardModifierMappingDst = 5;\n                    HIDKeyboardModifierMappingSrc = 4;\n                    }\n                    )\n";
+        let mappings = parse_hidutil_get(text);
+        assert_eq!(mappings.len(), 1);
+        assert_eq!(mappings[0].src_usage(), 4);
+        assert_eq!(mappings[0].dst_usage(), 5);
+    }
+
+    #[test]
+    fn canonical_and_full_encodings_compare_by_usage() {
+        let canonical = KeyMapping { src: 4, dst: 5 };
+        let intended = KeyMapping::new(0x04, 0x05);
+        assert!(same_mapping(&canonical, &intended));
+        assert_eq!(
+            merge_restore(&[canonical, KeyMapping { src: 9, dst: 9 }], &[intended]),
+            vec![KeyMapping { src: 9, dst: 9 }]
+        );
     }
 
     #[test]

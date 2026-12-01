@@ -15,13 +15,13 @@ effect; **n/a** = not applicable.
 | Logo RGB | Sensei / `ffc0:0001` | pass | pass | **pass** (solid green, pointer fine; 2026-11-30) | volatile: revert on replug (unverified) | reverts unless saved (unverified) | re-apply / replug | none needed | released |
 | Wheel RGB | Sensei / `ffc0:0001` | pass | pass | **pass** (blue simultaneously with green logo; 2026-11-30) | as above | as above | re-apply / replug | none needed | released |
 | DPI preset 1/2 | Sensei / `ffc0:0001` | pass | pass | **pass** (DPI button changed pointer speed between 800/1600; 2026-11-30) | volatile without Save | reverts without Save (unverified) | re-apply | none needed | released (raw-count doubling not measured) |
-| Eight-button map | Sensei / `ffc0:0001` | pass | not yet sent | **pending owner** | volatile without Save | reverts without Save (unverified) | re-apply full map | none needed | awaiting hardware |
+| Eight-button map | Sensei / `ffc0:0001` | pass | pass | **pass** (side button typed 'b'; other buttons/click fine; 2026-11-30) | volatile without Save | reverts without Save (unverified) | re-apply full map | none needed | released via CLI (not yet in window) |
 | Save to device | Sensei / `ffc0:0001` | pass | not sent | n/a | persistent | persistent | **cannot restore old values** | none needed | **blocked on owner decision** (flash write; no read-back) |
 | Static keyboard RGB | K95 / `ffc2:0004` | pass | pass | **pass** (all keys blue; typing worked in software mode; 2026-11-30) | ends when app quits (exit sequence sent) | onboard lighting returned after exit | Stop lighting / quit | none needed | released |
 | K95 mode exit | K95 / `ffc2:0004` | pass | pass | **pass** (onboard lighting returned after automatic exit; 2026-11-30) | sent on quit via worker shutdown | unplug also exits | `k95-leave` | none needed | released |
 | Onboard save (K95) | K95 / `ffc2:0004` | n/a | not attempted | n/a | n/a | n/a | n/a | n/a | **blocked**: no documented, restorable format; not offered |
 | Hardware key remap (K95) | K95 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | **blocked**: no key→key field on this PID |
-| Host-only key remap | K95 via `hidutil` | pass (merge/conflict tests) | not applied | **pending owner** | ends at logout/reboot/reconnect | lost on reconnect | `k95-keymap --restore` | may need Input Monitoring | awaiting hardware + permission row |
+| Host-only key remap | K95 via `hidutil` | pass (merge/conflict tests) | property set | **failed: typing unaffected** (2026-11-30) | unknown | unknown | `k95-keymap --restore` | may need Input Monitoring | **not released / experimental** |
 | G-key binding | K95 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | **unavailable** in this release |
 | Per-key lighting / LightEdge | K95 | not implemented | n/a | n/a | n/a | n/a | n/a | n/a | **not offered** (no validated key/zone addressing yet) |
 | Second identical device | any | pass (ambiguous-row unit test) | n/a | pending owner | n/a | n/a | n/a | n/a | owner must select target; never auto-writes |
@@ -32,8 +32,10 @@ effect; **n/a** = not applicable.
 
 See `evidence/hardware/owner-checks-2026-11-30.md`: Sensei logo green, wheel
 blue simultaneously, DPI toggle changed pointer speed, K95 all keys blue,
-typing during software mode, onboard lighting restored after exit. A profile
-with green mouse (logo+wheel) and blue keyboard was stored.
+typing during software mode, onboard lighting restored after exit, side button
+typed 'b'. A profile with green mouse (logo+wheel) and blue keyboard was stored.
+The K95 host-only key remap was tested and had **no typing effect**; it is not
+released.
 
 ## Owner checks that would promote remaining rows
 
@@ -42,9 +44,9 @@ with green mouse (logo+wheel) and blue keyboard was stored.
    primary click still work, then replug (nothing saved).
 2. With the app open, unplug and replug each device; confirm rows disappear and
    return and that typing/pointing never stops.
-3. `k95-keymap --set 0x04 0x05 --yes` (A→B) in a blank window, confirm B types,
-   then `k95-keymap --restore --yes`; note whether the mapping survives a
-   reconnect.
+3. Revisit the host-only remap only with a service-targeted property write
+   (all K95 keyboard services, or IOKit setProperty); do not release until a
+   key actually remaps.
 4. Quit iCUE's updater and SteelSeries services (or confirm they do not touch
    the devices) and repeat one colour check each.
 5. 50 physical attach/detach cycles for the footprint/retained-object batch.

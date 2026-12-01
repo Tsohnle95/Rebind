@@ -62,3 +62,32 @@ DPI 800/1600, again volatile (no save).
   The saved profile reapplies green/800/1600 on demand.
 * Keyboard: exit sequence sent; onboard lighting confirmed back.
 * No flash write of any kind was performed during these checks.
+
+## 5. Sensei side-button remap
+
+```
+periferal sensei-button --index 5 --keyboard 0x05 --yes   # button 5 -> 'b'
+```
+
+Observed: pressing the side button in a blank document **typed 'b'**; primary
+click and the other buttons still worked. Nothing was saved; the default map was
+restored immediately afterwards with
+`sensei-button --index 5 --mouse 5 --yes` (volatile).
+
+## 6. K95 host-only key remap (negative result)
+
+```
+periferal k95-keymap --set 0x04 0x05 --yes   # A -> B on the K95 service
+```
+
+`hidutil` reported the mapping on service RegistryID `1000b2fc9`
+(`src 4 -> dst 5`), but typing `a` on the K95 **still produced `a`**. The
+built-in keyboard still typed `a` as expected. The mapping was removed with
+`k95-keymap --restore --yes` and the service reports no entries again.
+
+So the documented `UserKeyMapping` property is accepted on macOS 27 for this
+service but did not affect typing in this configuration. Possible causes:
+the K95 exposes several top-level keyboard collections and the matched service
+may not be the one delivering keystrokes; `hidutil` canonicalised the usage
+(0x700000004 -> 4); or the OS now requires a different permission/API path.
+This capability is therefore **not released** and the window does not offer it.
