@@ -18,7 +18,7 @@ effect; **n/a** = not applicable.
 | Eight-button map | Sensei / `ffc0:0001` | pass | pass | **pass** (side button typed 'b'; other buttons/click fine; 2026-11-30) | volatile without Save | reverts without Save (unverified) | re-apply full map | none needed | released via CLI (not yet in window) |
 | Save to device | Sensei / `ffc0:0001` | pass | not sent | n/a | persistent | persistent | **cannot restore old values** | none needed | **blocked on owner decision** (flash write; no read-back) |
 | Static keyboard RGB | K95 / `ffc2:0004` | pass | pass | **pass** (all keys blue; typing worked in software mode; 2026-11-30) | ends when app quits (exit sequence sent) | onboard lighting returned after exit | Stop lighting / quit | none needed | released |
-| K95 mode exit | K95 / `ffc2:0004` | pass | pass | **pass** (onboard lighting returned after automatic exit; 2026-11-30) | sent on quit via worker shutdown | unplug also exits | `k95-leave` | none needed | released |
+| K95 mode exit | K95 / `ffc2:0004` | pass | pass | **pass** (onboard lighting returned after automatic exit; 2026-11-30) | sent on quit via worker shutdown; unit test asserts exactly two exit packets | unplug also exits | `k95-leave` | none needed | released |
 | Onboard save (K95) | K95 / `ffc2:0004` | n/a | not attempted | n/a | n/a | n/a | n/a | n/a | **blocked**: no documented, restorable format; not offered |
 | Hardware key remap (K95) | K95 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | **blocked**: no key→key field on this PID |
 | Host-only key remap | K95 via `hidutil` | pass (merge/conflict tests) | property set | **failed: typing unaffected** (2026-11-30) | unknown | unknown | `k95-keymap --restore` | may need Input Monitoring | **not released / experimental** |

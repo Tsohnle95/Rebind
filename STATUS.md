@@ -22,7 +22,7 @@ Device / VID:PID / transport / firmware / HID backend:
 Feature state: planned | fixture passed | hardware pending | hardware passed | blocked
   - Inventory/discovery/descriptors: fixture + real hardware observed; device list + selection and mouse replug row refresh passed physically (2026-11-30).
   - Sensei firmware query: fixture + hardware passed. Sensei logo/wheel/DPI: fixture + USB + **hardware passed** (green logo + blue wheel simultaneous, DPI toggle changed speed, 2026-11-30). Buttons: fixture + USB + **hardware passed** (side button typed 'b', other buttons/click fine), restored to default; Save: fixture passed, not sent (flash).
-  - K95 firmware query: fixture + hardware passed. K95 static colour + mode exit: fixture + USB + **hardware passed** (all keys blue, typing worked in software mode, onboard lighting returned; 2026-11-30).
+  - K95 firmware query: fixture + hardware passed. K95 static colour + mode exit: fixture + USB + **hardware passed** (all keys blue, typing worked in software mode, onboard lighting returned; 2026-11-30). App shutdown path additionally unit-tested with an injected transport: exactly the 20-packet colour plan, then exactly two `07 04 01` exit packets on Shutdown; K95Stop does not duplicate them.
   - K95 hardware remap: blocked (absent in firmware). Host-only remap: implemented + merge/restore tests, but the property had **no typing effect** on macOS 27 -> not released, window does not offer it.
   - G-keys, per-key/LightEdge, K95 onboard save: unavailable/blocked by design.
   - UI/profiles: implemented and owner-verified (two selectable rows, stored green/blue values shown, mouse replug row returned, clean window close left zero processes). Theme palette + Apply-enabled fixes applied after the session; rebuilt and repackaged. Remaining: corrupted-profile/denied-permission/fresh-profile/VoiceOver rows.
@@ -40,7 +40,7 @@ Last verified command, result, and evidence path:
   Bench: 10 launches, first window median ~280 ms (243-668), physical footprint median 35.8 MiB (34.7-69.3), resident ~109 MiB, event-loop p95 ~0.018 ms, 0 idle worker commands. Five-minute idle on the AOC panel: 35.14 MiB, 952 ms CPU (0.32% of one core), 0 worker commands, +288 KiB, UI p95 0.017 ms. evidence/performance.md + runs/ + bench-idle-300s.json.
   Stability: `periferal soak --seconds 90 --threads 4` = 20,782 enumerations + 20,782 descriptor opens, 0 failures; self-check 5/5 exit 0; window placement on the AOC (`24G1WG4`) confirmed.
   Cross-target lint: `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu|x86_64-pc-windows-msvc -- -D warnings` on toolchain 1.98.1 passes (fake cc/ar/pkg-config, no linking).
-  `cargo test -p configurator`: 4/4 app-state tests pass (profile round-trip, missing dir, corrupt file untouched, undo).
+  `cargo test -p configurator`: 8/8 tests pass (4 app-state: profile round-trip, missing dir, corrupt file untouched, undo; 4 worker with injected transport: K95 20-packet plan + exactly two exit packets on shutdown, stop does not duplicate exit, Sensei apply order, open-failure event).
   `sensei-dpi-measure` smoke test: pointer reports read successfully (468/292 reports); the 1.078 ratio is meaningless without controlled travel and is not evidence of DPI scaling.
   UI owner session: list/selection restored, stored green/blue profile shown, mouse replug row returned in ~5 s, clean window close left zero processes.
   Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.

@@ -35,6 +35,19 @@ pub struct Event {
     pub k95_active: Option<bool>,
 }
 
+/// Opens a transport for a host-local device path. Production uses HIDAPI;
+/// tests inject a recorder so the exact packet sequence can be asserted
+/// without hardware.
+pub type TransportFactory = Box<dyn Fn(&str) -> Result<Box<dyn Transport>, String> + Send + Sync>;
+
+fn default_factory() -> TransportFactory {
+    Box::new(|path| {
+        HidapiTransport::open(path)
+            .map(|transport| Box::new(transport) as Box<dyn Transport>)
+            .map_err(|error| error.to_string())
+    })
+}
+
 pub struct WorkerHandle {
     tx: SyncSender<Command>,
     join: Option<JoinHandle<()>>,
@@ -42,11 +55,18 @@ pub struct WorkerHandle {
 
 /// Start the worker and return the command sender plus the event receiver.
 pub fn spawn_worker() -> Result<(WorkerHandle, Receiver<Event>), String> {
+    spawn_worker_with(default_factory())
+}
+
+/// Start the worker with an injected transport factory (tests).
+pub fn spawn_worker_with(
+    factory: TransportFactory,
+) -> Result<(WorkerHandle, Receiver<Event>), String> {
     let (tx, rx) = sync_channel(8);
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let join = std::thread::Builder::new()
         .name("device-worker".into())
-        .spawn(move || run(rx, event_tx))
+        .spawn(move || run(rx, event_tx, factory))
         .map_err(|error| format!("could not start the device worker: {error}"))?;
     Ok((
         WorkerHandle {
@@ -76,26 +96,26 @@ impl Drop for WorkerHandle {
     }
 }
 
-fn run(rx: Receiver<Command>, tx: Sender<Event>) {
-    let mut k95_transport: Option<HidapiTransport> = None;
+fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
+    let mut k95_transport: Option<Box<dyn Transport>> = None;
 
     while let Ok(command) = rx.recv() {
         match command {
             Command::SenseiApply { path, settings } => {
-                let event = sensei_apply(&path, settings);
+                let event = sensei_apply(&path, settings, &factory);
                 let _ = tx.send(event);
             }
             Command::SenseiPreview { path, settings } => {
-                let event = sensei_preview(&path, settings);
+                let event = sensei_preview(&path, settings, &factory);
                 let _ = tx.send(event);
             }
             Command::SenseiSave { path } => {
-                let event = sensei_save(&path);
+                let event = sensei_save(&path, &factory);
                 let _ = tx.send(event);
             }
             Command::K95Color { path, color } => {
                 if k95_transport.is_none() {
-                    match HidapiTransport::open(&path) {
+                    match factory(&path) {
                         Ok(transport) => k95_transport = Some(transport),
                         Err(error) => {
                             let _ = tx.send(Event {
@@ -110,7 +130,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>) {
                     }
                 }
                 let transport = k95_transport.as_mut().expect("transport just ensured");
-                let event = match apply_k95(transport, color) {
+                let event = match apply_k95(transport.as_mut(), color) {
                     Ok(()) => Event {
                         model: Model::K95Platinum,
                         ok: true,
@@ -139,7 +159,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>) {
                 let mut message = "No software lighting session was active.".to_string();
                 let mut ok = true;
                 if let Some(mut transport) = k95_transport.take() {
-                    match leave_k95(&mut transport) {
+                    match leave_k95(transport.as_mut()) {
                         Ok(()) => {
                             message =
                                 "Sent the exit sequence; onboard lighting should be back.".into()
@@ -160,7 +180,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>) {
             }
             Command::Shutdown => {
                 if let Some(mut transport) = k95_transport.take() {
-                    let _ = leave_k95(&mut transport);
+                    let _ = leave_k95(transport.as_mut());
                 }
                 break;
             }
@@ -168,11 +188,11 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>) {
     }
 
     if let Some(mut transport) = k95_transport.take() {
-        let _ = leave_k95(&mut transport);
+        let _ = leave_k95(transport.as_mut());
     }
 }
 
-fn sensei_apply(path: &str, settings: Settings) -> Event {
+fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> Event {
     let reports = match settings.encode_apply() {
         Ok(reports) => reports,
         Err(error) => {
@@ -185,7 +205,7 @@ fn sensei_apply(path: &str, settings: Settings) -> Event {
             };
         }
     };
-    let transport = match HidapiTransport::open(path) {
+    let transport = match factory(path) {
         Ok(transport) => transport,
         Err(error) => {
             return Event {
@@ -198,7 +218,7 @@ fn sensei_apply(path: &str, settings: Settings) -> Event {
         }
     };
 
-    let mut session = Session::new(Box::new(transport), reports.len() + 2, sensei::COMMAND_GAP);
+    let mut session = Session::new(transport, reports.len() + 2, sensei::COMMAND_GAP);
     let generation = session.generation();
     for (index, report) in reports.iter().enumerate() {
         if let Err(error) = session.queue(
@@ -272,9 +292,9 @@ const STEP_LABELS: [&str; 5] = [
     "buttons",
 ];
 
-fn sensei_preview(path: &str, settings: Settings) -> Event {
+fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) -> Event {
     let reports = settings.encode_preview();
-    let mut transport = match HidapiTransport::open(path) {
+    let mut transport = match factory(path) {
         Ok(transport) => transport,
         Err(error) => {
             return Event {
@@ -307,8 +327,8 @@ fn sensei_preview(path: &str, settings: Settings) -> Event {
     }
 }
 
-fn sensei_save(path: &str) -> Event {
-    let mut transport = match HidapiTransport::open(path) {
+fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
+    let mut transport = match factory(path) {
         Ok(transport) => transport,
         Err(error) => {
             return Event {
@@ -341,18 +361,18 @@ fn sensei_save(path: &str) -> Event {
     }
 }
 
-fn apply_k95(transport: &mut HidapiTransport, color: Rgb) -> Result<(), String> {
+fn apply_k95(transport: &mut dyn Transport, color: Rgb) -> Result<(), String> {
     let mut packets = k95::encode_enter_software_mode();
     packets.extend(k95::encode_static_color(color));
     write_packets(transport, &packets, k95::COMMAND_GAP)
 }
 
-fn leave_k95(transport: &mut HidapiTransport) -> Result<(), String> {
+fn leave_k95(transport: &mut dyn Transport) -> Result<(), String> {
     write_packets(transport, &k95::encode_leave_software_mode(), k95::MODE_GAP)
 }
 
 fn write_packets(
-    transport: &mut HidapiTransport,
+    transport: &mut dyn Transport,
     packets: &[Report],
     gap: Duration,
 ) -> Result<(), String> {
@@ -365,4 +385,144 @@ fn write_packets(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peripheral_core::transport::{ReportKind, TransportError};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Recorder {
+        writes: Arc<Mutex<Vec<Report>>>,
+    }
+
+    impl Transport for Recorder {
+        fn write(&mut self, report: &Report) -> Result<(), TransportError> {
+            self.writes.lock().unwrap().push(report.clone());
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            _buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            Err(TransportError::Timeout(timeout))
+        }
+    }
+
+    fn factory(recorder: Recorder) -> TransportFactory {
+        Box::new(move |_path| Ok(Box::new(recorder.clone())))
+    }
+
+    fn next_event(events: &Receiver<Event>) -> Event {
+        events
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker event")
+    }
+
+    fn sensei_settings() -> Settings {
+        Settings {
+            logo: Rgb::RED,
+            wheel: Rgb::BLUE,
+            dpi_preset_1: 800,
+            dpi_preset_2: 1600,
+            buttons: None,
+        }
+    }
+
+    #[test]
+    fn k95_colour_writes_the_plan_and_shutdown_sends_the_exit() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        let commands = worker.sender();
+        commands
+            .send(Command::K95Color {
+                path: "test".into(),
+                color: Rgb::BLUE,
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        assert_eq!(event.k95_active, Some(true));
+        assert_eq!(recorder.writes.lock().unwrap().len(), 20);
+
+        worker.shutdown();
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(
+            writes.len(),
+            22,
+            "shutdown must send exactly two exit packets"
+        );
+        assert_eq!(writes[20].payload[..3], [0x07, 0x04, 0x01]);
+        assert_eq!(writes[21].payload[..3], [0x07, 0x04, 0x01]);
+        assert!(writes.iter().all(|report| report.payload.len() == 64));
+    }
+
+    #[test]
+    fn k95_stop_sends_the_exit_once_and_shutdown_does_not_repeat_it() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        let commands = worker.sender();
+        commands
+            .send(Command::K95Color {
+                path: "test".into(),
+                color: Rgb::RED,
+            })
+            .unwrap();
+        assert!(next_event(&events).ok);
+        commands.send(Command::K95Stop).unwrap();
+        let event = next_event(&events);
+        assert!(event.ok);
+        assert_eq!(event.k95_active, Some(false));
+        assert_eq!(recorder.writes.lock().unwrap().len(), 22);
+
+        worker.shutdown();
+        assert_eq!(recorder.writes.lock().unwrap().len(), 22);
+    }
+
+    #[test]
+    fn sensei_apply_writes_dpi_then_lighting_in_order() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiApply {
+                path: "test".into(),
+                settings: sensei_settings(),
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        assert!(event.applied.is_some());
+
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(writes.len(), 4);
+        assert_eq!(writes[0].payload[..3], [0x53, 0x00, 0x01]);
+        assert_eq!(writes[1].payload[..3], [0x53, 0x00, 0x02]);
+        assert_eq!(writes[2].payload[..3], [0x5b, 0x00, 0x00]);
+        assert_eq!(writes[3].payload[..3], [0x5b, 0x00, 0x01]);
+        drop(writes);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn transport_open_failure_is_reported_without_panicking() {
+        let factory: TransportFactory = Box::new(|_path| Err("no device".into()));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiPreview {
+                path: "test".into(),
+                settings: sensei_settings(),
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(!event.ok);
+        assert!(event.message.contains("no device"));
+        worker.shutdown();
+    }
 }

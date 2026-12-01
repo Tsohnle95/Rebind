@@ -92,7 +92,7 @@ pub enum TransportError {
 
 /// Enumerated read/write operations. Implementations must be bounded: every
 /// read takes an explicit timeout and writes must not retry forever.
-pub trait Transport {
+pub trait Transport: Send {
     fn write(&mut self, report: &Report) -> Result<(), TransportError>;
 
     /// Read one report of `kind` into `buf`; returns the byte count, which may
