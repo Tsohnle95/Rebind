@@ -1,0 +1,182 @@
+//! HIDAPI-backed transport.
+//!
+//! Framing rule: [`Report`] payloads never contain HIDAPI's leading report-ID
+//! byte; [`Report::framed`] adds it. That keeps "zero for unnumbered reports"
+//! testable without hardware and separates it from the model payload.
+
+use std::ffi::CString;
+use std::time::Duration;
+
+use hidapi::{HidApi, HidDevice};
+use peripheral_core::hid_report::ReportDescriptor;
+use peripheral_core::transport::{Report, ReportKind, Transport, TransportError};
+use peripheral_core::util::fingerprint;
+
+/// A descriptor read from a device, without keeping the handle.
+#[derive(Clone, Debug)]
+pub struct DescriptorProbe {
+    pub descriptor: ReportDescriptor,
+    pub raw: Vec<u8>,
+    pub fingerprint: String,
+}
+
+pub struct HidapiTransport {
+    device: HidDevice,
+    path: String,
+}
+
+impl HidapiTransport {
+    pub fn open(path: &str) -> Result<Self, TransportError> {
+        let api = HidApi::new().map_err(|err| TransportError::Io(err.to_string()))?;
+        let c_path = CString::new(path.as_bytes())
+            .map_err(|_| TransportError::Malformed("device path contains a NUL byte".into()))?;
+        let device = api
+            .open_path(c_path.as_c_str())
+            .map_err(|err| map_error(err, Duration::ZERO))?;
+        Ok(Self {
+            device,
+            path: path.to_owned(),
+        })
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Non-blocking read used by the session loop.
+    pub fn read_now(&mut self, kind: ReportKind, buf: &mut [u8]) -> Result<usize, TransportError> {
+        self.read_inner(kind, buf, Duration::from_millis(0))
+    }
+
+    fn read_inner(
+        &mut self,
+        kind: ReportKind,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<usize, TransportError> {
+        match kind {
+            ReportKind::Feature => self
+                .device
+                .get_feature_report(buf)
+                .map_err(|err| map_error(err, timeout)),
+            ReportKind::Input => {
+                let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+                self.device
+                    .read_timeout(buf, millis)
+                    .map_err(|err| map_error(err, timeout))
+            }
+            ReportKind::Output => Err(TransportError::Unsupported),
+        }
+    }
+
+    /// Read the HID report descriptor by opening the collection read-only.
+    /// Nothing is written to the device.
+    pub fn probe_descriptor(path: &str) -> Result<DescriptorProbe, TransportError> {
+        let transport = Self::open(path)?;
+        let mut raw = vec![0u8; hidapi::MAX_REPORT_DESCRIPTOR_SIZE];
+        let len = transport
+            .device
+            .get_report_descriptor(&mut raw)
+            .map_err(|err| map_error(err, Duration::ZERO))?;
+        raw.truncate(len);
+        let descriptor = ReportDescriptor::parse(&raw)
+            .map_err(|err| TransportError::Malformed(err.to_string()))?;
+        let fingerprint = fingerprint(&raw, 12);
+        Ok(DescriptorProbe {
+            descriptor,
+            raw,
+            fingerprint,
+        })
+    }
+}
+
+impl Transport for HidapiTransport {
+    fn write(&mut self, report: &Report) -> Result<(), TransportError> {
+        let bytes = report.framed();
+        match report.kind {
+            ReportKind::Feature => self
+                .device
+                .send_feature_report(&bytes)
+                .map_err(|err| map_error(err, Duration::ZERO)),
+            ReportKind::Output => self
+                .device
+                .write(&bytes)
+                .map(|_| ())
+                .map_err(|err| map_error(err, Duration::ZERO)),
+            ReportKind::Input => Err(TransportError::Unsupported),
+        }
+    }
+
+    fn read(
+        &mut self,
+        kind: ReportKind,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<usize, TransportError> {
+        self.read_inner(kind, buf, timeout)
+    }
+}
+
+/// Map HIDAPI's string errors onto the small transport error set. The C
+/// library does not return typed errors, so this classifies by message and is
+/// deliberately conservative: anything unknown is reported verbatim.
+fn map_error(err: hidapi::HidError, timeout: Duration) -> TransportError {
+    let text = err.to_string();
+    let lower = text.to_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return TransportError::Timeout(timeout);
+    }
+    let denied = [
+        "permission",
+        "not permitted",
+        "access denied",
+        "exclusive access",
+        "insufficient",
+    ];
+    if denied.iter().any(|needle| lower.contains(needle)) {
+        return TransportError::AccessDenied;
+    }
+    if lower.contains("busy") || lower.contains("claimed") {
+        return TransportError::Busy;
+    }
+    if lower.contains("no such device")
+        || lower.contains("disconnected")
+        || lower.contains("device is gone")
+        || lower.contains("not found")
+    {
+        return TransportError::Disconnected;
+    }
+    TransportError::Io(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_mapping_classifies_common_messages() {
+        let timeout = Duration::from_millis(50);
+        let err = hidapi::HidError::HidApiError {
+            message: "hid_read_timeout: timed out".into(),
+        };
+        assert_eq!(map_error(err, timeout), TransportError::Timeout(timeout));
+
+        let err = hidapi::HidError::HidApiError {
+            message: "failed to open device: permission denied".into(),
+        };
+        assert_eq!(map_error(err, Duration::ZERO), TransportError::AccessDenied);
+
+        let err = hidapi::HidError::HidApiError {
+            message: "The device is gone".into(),
+        };
+        assert_eq!(map_error(err, Duration::ZERO), TransportError::Disconnected);
+
+        let err = hidapi::HidError::HidApiError {
+            message: "something odd".into(),
+        };
+        assert!(matches!(
+            map_error(err, Duration::ZERO),
+            TransportError::Io(_)
+        ));
+    }
+}

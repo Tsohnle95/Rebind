@@ -1,0 +1,20 @@
+[package]
+name = "configurator"
+description = "Single-window Slint configurator for the supported peripherals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-only"
+repository.workspace = true
+
+[[bin]]
+name = "periferal-ui"
+path = "src/main.rs"
+
+[dependencies]
+peripheral-core = { workspace = true }
+peripheral-host = { path = "../peripheral-host" }
+slint = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }

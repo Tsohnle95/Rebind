@@ -1,0 +1,622 @@
+{
+  "collected_unix": 1796093340,
+  "inventory": {
+    "devices": [
+      {
+        "collections": [
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 0,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 0,
+              "manufacturer": "Corsair",
+              "product": "Corsair Gaming K95 RGB PLATINUM Keyboard",
+              "product_id": 6957,
+              "release_number": 809,
+              "serial_present": true,
+              "usage": 1,
+              "usage_page": 1,
+              "vendor_id": 6940
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 160,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                },
+                {
+                  "bits": 504,
+                  "report_id": 3
+                },
+                {
+                  "bits": 72,
+                  "report_id": 5
+                },
+                {
+                  "bits": 504,
+                  "report_id": 14
+                }
+              ],
+              "output": [
+                {
+                  "bits": 8,
+                  "report_id": 1
+                }
+              ]
+            },
+            "role": "other",
+            "usage": 1,
+            "usage_page": 1
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 0,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 0,
+              "manufacturer": "Corsair",
+              "product": "Corsair Gaming K95 RGB PLATINUM Keyboard",
+              "product_id": 6957,
+              "release_number": 809,
+              "serial_present": true,
+              "usage": 2,
+              "usage_page": 1,
+              "vendor_id": 6940
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 160,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                },
+                {
+                  "bits": 504,
+                  "report_id": 3
+                },
+                {
+                  "bits": 72,
+                  "report_id": 5
+                },
+                {
+                  "bits": 504,
+                  "report_id": 14
+                }
+              ],
+              "output": [
+                {
+                  "bits": 8,
+                  "report_id": 1
+                }
+              ]
+            },
+            "role": "other",
+            "usage": 2,
+            "usage_page": 1
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 0,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 0,
+              "manufacturer": "Corsair",
+              "product": "Corsair Gaming K95 RGB PLATINUM Keyboard",
+              "product_id": 6957,
+              "release_number": 809,
+              "serial_present": true,
+              "usage": 6,
+              "usage_page": 1,
+              "vendor_id": 6940
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 160,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                },
+                {
+                  "bits": 504,
+                  "report_id": 3
+                },
+                {
+                  "bits": 72,
+                  "report_id": 5
+                },
+                {
+                  "bits": 504,
+                  "report_id": 14
+                }
+              ],
+              "output": [
+                {
+                  "bits": 8,
+                  "report_id": 1
+                }
+              ]
+            },
+            "role": "keyboard",
+            "usage": 6,
+            "usage_page": 1
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 0,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 0,
+              "manufacturer": "Corsair",
+              "product": "Corsair Gaming K95 RGB PLATINUM Keyboard",
+              "product_id": 6957,
+              "release_number": 809,
+              "serial_present": true,
+              "usage": 1,
+              "usage_page": 12,
+              "vendor_id": 6940
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 160,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                },
+                {
+                  "bits": 504,
+                  "report_id": 3
+                },
+                {
+                  "bits": 72,
+                  "report_id": 5
+                },
+                {
+                  "bits": 504,
+                  "report_id": 14
+                }
+              ],
+              "output": [
+                {
+                  "bits": 8,
+                  "report_id": 1
+                }
+              ]
+            },
+            "role": "other",
+            "usage": 1,
+            "usage_page": 12
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 0,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 0,
+              "manufacturer": "Corsair",
+              "product": "Corsair Gaming K95 RGB PLATINUM Keyboard",
+              "product_id": 6957,
+              "release_number": 809,
+              "serial_present": true,
+              "usage": 2,
+              "usage_page": 65472,
+              "vendor_id": 6940
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 160,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                },
+                {
+                  "bits": 504,
+                  "report_id": 3
+                },
+                {
+                  "bits": 72,
+                  "report_id": 5
+                },
+                {
+                  "bits": 504,
+                  "report_id": 14
+                }
+              ],
+              "output": [
+                {
+                  "bits": 8,
+                  "report_id": 1
+                }
+              ]
+            },
+            "role": "other",
+            "usage": 2,
+            "usage_page": 65472
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 0,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 0,
+              "manufacturer": "Corsair",
+              "product": "Corsair Gaming K95 RGB PLATINUM Keyboard",
+              "product_id": 6957,
+              "release_number": 809,
+              "serial_present": true,
+              "usage": 3,
+              "usage_page": 65474,
+              "vendor_id": 6940
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 160,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                },
+                {
+                  "bits": 504,
+                  "report_id": 3
+                },
+                {
+                  "bits": 72,
+                  "report_id": 5
+                },
+                {
+                  "bits": 504,
+                  "report_id": 14
+                }
+              ],
+              "output": [
+                {
+                  "bits": 8,
+                  "report_id": 1
+                }
+              ]
+            },
+            "role": "other",
+            "usage": 3,
+            "usage_page": 65474
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 1,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 1,
+              "manufacturer": "Corsair",
+              "product": "Corsair Gaming K95 RGB PLATINUM Keyboard",
+              "product_id": 6957,
+              "release_number": 809,
+              "serial_present": true,
+              "usage": 4,
+              "usage_page": 65474,
+              "vendor_id": 6940
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [
+                {
+                  "bits": 512,
+                  "report_id": 0
+                }
+              ],
+              "input": [
+                {
+                  "bits": 512,
+                  "report_id": 0
+                }
+              ],
+              "output": [
+                {
+                  "bits": 512,
+                  "report_id": 0
+                }
+              ]
+            },
+            "role": "vendor",
+            "usage": 4,
+            "usage_page": 65474
+          }
+        ],
+        "control": 6,
+        "identity": "k95-platinum#s3c8241fbc1",
+        "model": "k95-platinum",
+        "name": "Corsair K95 RGB Platinum",
+        "serial_present": true,
+        "state": "ready",
+        "usb_id": {
+          "product": 6957,
+          "vendor": 6940
+        }
+      },
+      {
+        "collections": [
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 1,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 1,
+              "manufacturer": "SteelSeries",
+              "product": "SteelSeries Sensei 310 eSports Mouse",
+              "product_id": 5922,
+              "release_number": 292,
+              "serial_present": true,
+              "usage": 1,
+              "usage_page": 1,
+              "vendor_id": 4152
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 72,
+                  "report_id": 0
+                }
+              ],
+              "output": []
+            },
+            "role": "other",
+            "usage": 1,
+            "usage_page": 1
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 1,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 1,
+              "manufacturer": "SteelSeries",
+              "product": "SteelSeries Sensei 310 eSports Mouse",
+              "product_id": 5922,
+              "release_number": 292,
+              "serial_present": true,
+              "usage": 2,
+              "usage_page": 1,
+              "vendor_id": 4152
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 72,
+                  "report_id": 0
+                }
+              ],
+              "output": []
+            },
+            "role": "pointer",
+            "usage": 2,
+            "usage_page": 1
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 2,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 2,
+              "manufacturer": "SteelSeries",
+              "product": "SteelSeries Sensei 310 eSports Mouse",
+              "product_id": 5922,
+              "release_number": 292,
+              "serial_present": true,
+              "usage": 6,
+              "usage_page": 1,
+              "vendor_id": 4152
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 64,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                }
+              ],
+              "output": []
+            },
+            "role": "keyboard",
+            "usage": 6,
+            "usage_page": 1
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 2,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 2,
+              "manufacturer": "SteelSeries",
+              "product": "SteelSeries Sensei 310 eSports Mouse",
+              "product_id": 5922,
+              "release_number": 292,
+              "serial_present": true,
+              "usage": 1,
+              "usage_page": 12,
+              "vendor_id": 4152
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [],
+              "input": [
+                {
+                  "bits": 64,
+                  "report_id": 1
+                },
+                {
+                  "bits": 32,
+                  "report_id": 2
+                }
+              ],
+              "output": []
+            },
+            "role": "other",
+            "usage": 1,
+            "usage_page": 12
+          },
+          {
+            "access": {
+              "state": "opened"
+            },
+            "interface_number": 0,
+            "raw": {
+              "bus": "Usb",
+              "interface_number": 0,
+              "manufacturer": "SteelSeries",
+              "product": "SteelSeries Sensei 310 eSports Mouse",
+              "product_id": 5922,
+              "release_number": 292,
+              "serial_present": true,
+              "usage": 1,
+              "usage_page": 65472,
+              "vendor_id": 4152
+            },
+            "report_error": null,
+            "reports": {
+              "feature": [
+                {
+                  "bits": 2096,
+                  "report_id": 0
+                }
+              ],
+              "input": [
+                {
+                  "bits": 512,
+                  "report_id": 0
+                }
+              ],
+              "output": [
+                {
+                  "bits": 512,
+                  "report_id": 0
+                }
+              ]
+            },
+            "role": "vendor",
+            "usage": 1,
+            "usage_page": 65472
+          }
+        ],
+        "control": 4,
+        "identity": "sensei-310#scbf29ce484",
+        "model": "sensei310",
+        "name": "SteelSeries Sensei 310",
+        "serial_present": true,
+        "state": "ready",
+        "usb_id": {
+          "product": 5922,
+          "vendor": 4152
+        }
+      }
+    ],
+    "unknown": [
+      {
+        "collections": 17,
+        "manufacturer": "Apple",
+        "product": "cma",
+        "usb_id": {
+          "product": 0,
+          "vendor": 0
+        }
+      },
+      {
+        "collections": 1,
+        "manufacturer": "",
+        "product": "Keyboard Backlight",
+        "usb_id": {
+          "product": 0,
+          "vendor": 1452
+        }
+      },
+      {
+        "collections": 4,
+        "manufacturer": "Apple",
+        "product": "als-temp",
+        "usb_id": {
+          "product": 33028,
+          "vendor": 1452
+        }
+      },
+      {
+        "collections": 1,
+        "manufacturer": "Realtek",
+        "product": "HID Device",
+        "usb_id": {
+          "product": 4352,
+          "vendor": 3034
+        }
+      },
+      {
+        "collections": 2,
+        "manufacturer": "Generic",
+        "product": "Benq GW2786TC",
+        "usb_id": {
+          "product": 19657,
+          "vendor": 3034
+        }
+      }
+    ]
+  },
+  "platform": "macos-aarch64",
+  "schema": 1
+}

@@ -1,0 +1,6 @@
+/target
+/.tmp
+/.research
+.DS_Store
+*.swp
+/.cargo-home

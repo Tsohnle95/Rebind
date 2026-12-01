@@ -1,0 +1,119 @@
+// Single-window configurator. Card 01/02: read-only device list and
+// diagnostics. Controls appear as each capability passes hardware acceptance.
+
+import { Button, HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+
+export struct DeviceEntry {
+    title: string,
+    subtitle: string,
+    ready: bool,
+}
+
+export component AppWindow inherits Window {
+    title: "Peripheral Configurator";
+    preferred-width: 960px;
+    preferred-height: 640px;
+    min-width: 720px;
+    min-height: 480px;
+
+    in property <[DeviceEntry]> devices;
+    in-out property <int> selected-index: -1;
+    in-out property <string> details;
+    in-out property <string> status;
+    in property <string> platform-label;
+
+    callback refresh();
+    callback select(int);
+
+    VerticalBox {
+        padding: 16px;
+        spacing: 12px;
+
+        HorizontalBox {
+            spacing: 12px;
+            Text {
+                text: "Peripheral Configurator";
+                font-size: 20px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.platform-label;
+                color: #6b6b78;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Button {
+                text: "Refresh";
+                clicked => {
+                    root.refresh();
+                }
+            }
+        }
+
+        HorizontalBox {
+            spacing: 16px;
+
+            Rectangle {
+                width: 320px;
+                border-radius: 8px;
+                background: #f2f3f7;
+                border-width: 1px;
+                border-color: #dfe1e8;
+
+                ListView {
+                    for entry[i] in root.devices : Rectangle {
+                        height: 58px;
+                        background: root.selected-index == i ? #d9e6ff : transparent;
+
+                        Text {
+                            x: 10px;
+                            y: 8px;
+                            text: entry.title;
+                            font-weight: 600;
+                        }
+                        Text {
+                            x: 10px;
+                            y: 28px;
+                            text: entry.subtitle;
+                            font-size: 11px;
+                            color: #5c5f6b;
+                        }
+                        TouchArea {
+                            clicked => {
+                                root.select(i);
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                border-radius: 8px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #dfe1e8;
+
+                Text {
+                    x: 14px;
+                    y: 12px;
+                    width: parent.width - 28px;
+                    height: parent.height - 24px;
+                    text: root.details;
+                    wrap: word-wrap;
+                    font-size: 13px;
+                }
+            }
+        }
+
+        Text {
+            text: root.status;
+            color: #4a4d57;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}

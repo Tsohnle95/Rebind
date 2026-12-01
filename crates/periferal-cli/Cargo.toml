@@ -1,0 +1,18 @@
+[package]
+name = "periferal-cli"
+description = "Read-only inventory, diagnostics and hardware probes for the peripheral configurator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "periferal"
+path = "src/main.rs"
+
+[dependencies]
+peripheral-core = { workspace = true }
+peripheral-host = { path = "../peripheral-host" }
+serde = { workspace = true }
+serde_json = { workspace = true }
