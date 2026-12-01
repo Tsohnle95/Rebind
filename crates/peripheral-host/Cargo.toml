@@ -12,7 +12,6 @@ peripheral-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-log = { workspace = true }
 hidapi = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -20,4 +19,5 @@ hidapi = { workspace = true, features = ["linux-static-hidraw"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10.1"
+log = { workspace = true }
 core-foundation-sys = "0.8.7"

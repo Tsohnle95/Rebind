@@ -84,6 +84,7 @@ fn same_mapping(a: &KeyMapping, b: &KeyMapping) -> bool {
     a.src_usage() == b.src_usage() && a.dst_usage() == b.dst_usage()
 }
 
+#[cfg(target_os = "macos")]
 pub fn read_mappings() -> Result<Vec<KeyMapping>, String> {
     let output = Command::new(HIDUTIL)
         .args([
