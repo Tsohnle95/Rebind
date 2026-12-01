@@ -61,9 +61,16 @@ impl HidapiTransport {
                 .map_err(|err| map_error(err, timeout)),
             ReportKind::Input => {
                 let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-                self.device
+                match self
+                    .device
                     .read_timeout(buf, millis)
-                    .map_err(|err| map_error(err, timeout))
+                    .map_err(|err| map_error(err, timeout))?
+                {
+                    // HIDAPI reports "no input report" as 0 bytes; treat it as
+                    // a timeout instead of a successful empty read.
+                    0 => Err(TransportError::Timeout(timeout)),
+                    count => Ok(count),
+                }
             }
             ReportKind::Output => Err(TransportError::Unsupported),
         }
@@ -98,11 +105,19 @@ impl Transport for HidapiTransport {
                 .device
                 .send_feature_report(&bytes)
                 .map_err(|err| map_error(err, Duration::ZERO)),
-            ReportKind::Output => self
-                .device
-                .write(&bytes)
-                .map(|_| ())
-                .map_err(|err| map_error(err, Duration::ZERO)),
+            ReportKind::Output => {
+                let written = self
+                    .device
+                    .write(&bytes)
+                    .map_err(|err| map_error(err, Duration::ZERO))?;
+                if written != bytes.len() {
+                    return Err(TransportError::Io(format!(
+                        "short write: {written} of {} bytes",
+                        bytes.len()
+                    )));
+                }
+                Ok(())
+            }
             ReportKind::Input => Err(TransportError::Unsupported),
         }
     }

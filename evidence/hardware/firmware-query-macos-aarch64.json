@@ -1,0 +1,36 @@
+{
+  "k95": {
+    "control": "Corsair K95 RGB Platinum-ffc2:0004 iface 1",
+    "error": null,
+    "parsed": {
+      "bootloader": 771,
+      "layout": 0,
+      "poll_rate_code": 1,
+      "product": 6957,
+      "vendor": 6940,
+      "version": "3.41",
+      "version_raw": 809
+    },
+    "read_hex": "000e01000001010001290303031c1b2d1b01010001c0ff400001000000020002020100000000000000000000000000000000000000000000000000000000000000",
+    "wrote_hex": "0e010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "wrote_len": 64
+  },
+  "kind": "firmware-query",
+  "read_only": true,
+  "schema": 1,
+  "sensei": {
+    "control": "SteelSeries Sensei 310-ffc0:0001 iface 0",
+    "error": null,
+    "parsed": {
+      "bcd_valid": true,
+      "display": "1.24",
+      "raw": [
+        36,
+        1
+      ]
+    },
+    "read_hex": "24010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "wrote_hex": "9000",
+    "wrote_len": 2
+  }
+}

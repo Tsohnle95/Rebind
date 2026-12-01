@@ -1,0 +1,417 @@
+//! SteelSeries Sensei 310 (USB 1038:1722) report codecs.
+//!
+//! Wire facts are from rivalcfg `sensei310.py` at revision
+//! `189ff05f4022d58b9bac5cf388ad4a4b4892fc7f` and from the live device's report
+//! descriptor. [`Report`] payloads exclude HIDAPI's leading report-ID byte
+//! (always 0 here); the golden fixtures assert both forms.
+//!
+//! Commands: DPI/buttons/save/firmware are OUTPUT reports on the vendor
+//! collection; lighting is a FEATURE report. The firmware query is the only
+//! command the device answers (on the interrupt IN pipe). Writes are otherwise
+//! unacknowledged, so a silent no-op is indistinguishable from success.
+
+use std::time::Duration;
+
+use crate::codec::{CodecError, Rgb};
+use crate::transport::{Report, ReportKind};
+
+/// Vendor collection usage page/usage (interface 0).
+pub const VENDOR_USAGE_PAGE: u16 = 0xffc0;
+pub const VENDOR_USAGE: u16 = 0x0001;
+
+/// Descriptor maxima. Short feature writes are accepted by this firmware; the
+/// lighting frame is 35 payload bytes, not 262.
+pub const OUTPUT_REPORT_LEN: usize = 64;
+pub const FEATURE_REPORT_LEN: usize = 262;
+
+/// rivalcfg waits 50 ms after every command before sending the next one.
+pub const COMMAND_GAP: Duration = Duration::from_millis(50);
+/// Timeout for the firmware reply on the interrupt IN pipe.
+pub const FIRMWARE_TIMEOUT: Duration = Duration::from_millis(200);
+
+pub const LED_LOGO: u8 = 0x00;
+pub const LED_WHEEL: u8 = 0x01;
+
+/// A lighting zone the model exposes independently.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LedZone {
+    Logo,
+    Wheel,
+}
+
+impl LedZone {
+    pub const ALL: [LedZone; 2] = [LedZone::Logo, LedZone::Wheel];
+
+    pub const fn id(self) -> u8 {
+        match self {
+            Self::Logo => LED_LOGO,
+            Self::Wheel => LED_WHEEL,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Logo => "logo",
+            Self::Wheel => "wheel",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DpiPreset {
+    One,
+    Two,
+}
+
+impl DpiPreset {
+    pub const fn id(self) -> u8 {
+        match self {
+            Self::One => 0x01,
+            Self::Two => 0x02,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::One => "sensitivity preset 1",
+            Self::Two => "sensitivity preset 2",
+        }
+    }
+}
+
+/// DPI -> device value: `value = (dpi - 100) / 100`, so 800 is 0x07 (not 0x08).
+pub fn dpi_to_value(dpi: u16) -> Result<u8, CodecError> {
+    if !(100..=12_000).contains(&dpi) {
+        return Err(CodecError::OutOfRange {
+            field: "dpi",
+            value: i64::from(dpi),
+            min: 100,
+            max: 12_000,
+        });
+    }
+    if !dpi.is_multiple_of(100) {
+        return Err(CodecError::NotStepped {
+            field: "dpi",
+            value: u32::from(dpi),
+            step: 100,
+        });
+    }
+    Ok(((dpi - 100) / 100) as u8)
+}
+
+pub fn value_to_dpi(value: u8) -> u16 {
+    100 + u16::from(value.min(0x77)) * 100
+}
+
+/// `53 00 <preset> <value> 00 42` as an OUTPUT report.
+pub fn encode_dpi_preset(preset: DpiPreset, dpi: u16) -> Result<Report, CodecError> {
+    let value = dpi_to_value(dpi)?;
+    Ok(Report::new(
+        ReportKind::Output,
+        0,
+        [0x53, 0x00, preset.id(), value, 0x00, 0x42],
+    ))
+}
+
+/// Static single-colour lighting for one zone.
+///
+/// The rgbgradient header holds LED id, a 1000 ms duration, repeat/hold = 1,
+/// no triggers and one colour stop. The body is the "initial" colour followed
+/// by the same colour as stop 1 with a zero position delta: 3 + 4 bytes.
+/// Emitting it exactly this way is what the reference implementation sends.
+pub fn encode_static_lighting(zone: LedZone, color: Rgb) -> Report {
+    let mut payload = Vec::with_capacity(35);
+    payload.push(0x5b);
+    payload.push(0x00);
+
+    let mut header = [0u8; 26];
+    header[0] = zone.id();
+    header[1..3].copy_from_slice(&1000u16.to_le_bytes());
+    header[17] = 0x01; // repeat/hold for a plain colour
+    header[21] = 0x00; // no button triggers
+    header[25] = 0x01; // one colour stop
+    payload.extend_from_slice(&header);
+
+    payload.extend_from_slice(&color.channels());
+    payload.extend_from_slice(&color.channels());
+    payload.push(0x00); // delta from the previous stop (0 = first stop)
+
+    Report::new(ReportKind::Feature, 0, payload)
+}
+
+/// One of the eight physical buttons' functions.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ButtonAction {
+    Disabled,
+    /// Another mouse button, 1..=8.
+    MouseButton(u8),
+    /// A keyboard HID usage (no modifier byte exists on this model).
+    Keyboard {
+        usage: u8,
+    },
+    /// A consumer-control usage.
+    Multimedia {
+        usage: u8,
+    },
+    DpiSwitch,
+    ScrollUp,
+    ScrollDown,
+}
+
+impl ButtonAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::MouseButton(_) => "mouse button",
+            Self::Keyboard { .. } => "keyboard key",
+            Self::Multimedia { .. } => "multimedia",
+            Self::DpiSwitch => "DPI switch",
+            Self::ScrollUp => "scroll up",
+            Self::ScrollDown => "scroll down",
+        }
+    }
+
+    fn encode(self) -> Result<[u8; 5], CodecError> {
+        let mut field = [0u8; 5];
+        match self {
+            Self::Disabled => {}
+            Self::MouseButton(button) => {
+                if !(1..=8).contains(&button) {
+                    return Err(CodecError::OutOfRange {
+                        field: "mouse button",
+                        value: i64::from(button),
+                        min: 1,
+                        max: 8,
+                    });
+                }
+                field[0] = button;
+            }
+            Self::Keyboard { usage } => {
+                field[0] = 0x51;
+                field[1] = usage;
+            }
+            Self::Multimedia { usage } => {
+                field[0] = 0x61;
+                field[1] = usage;
+            }
+            Self::DpiSwitch => field[0] = 0x30,
+            Self::ScrollUp => field[0] = 0x31,
+            Self::ScrollDown => field[0] = 0x32,
+        }
+        Ok(field)
+    }
+}
+
+/// Complete logical map for the eight buttons.
+///
+/// The firmware resets any omitted button to its default, so this type always
+/// holds all eight and the encoder always emits all 40 payload bytes. Losing
+/// the other seven mappings by sending a one-button diff is impossible here.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ButtonMap {
+    pub buttons: [ButtonAction; 8],
+}
+
+impl ButtonMap {
+    pub const fn default_map() -> Self {
+        Self {
+            buttons: [
+                ButtonAction::MouseButton(1),
+                ButtonAction::MouseButton(2),
+                ButtonAction::MouseButton(3),
+                ButtonAction::MouseButton(4),
+                ButtonAction::MouseButton(5),
+                ButtonAction::Keyboard { usage: 0x4e }, // PageDown
+                ButtonAction::Keyboard { usage: 0x4b }, // PageUp
+                ButtonAction::DpiSwitch,
+            ],
+        }
+    }
+
+    pub fn with(mut self, index: usize, action: ButtonAction) -> Result<Self, CodecError> {
+        if index >= self.buttons.len() {
+            return Err(CodecError::OutOfRange {
+                field: "button index",
+                value: index as i64,
+                min: 0,
+                max: 7,
+            });
+        }
+        self.buttons[index] = action;
+        Ok(self)
+    }
+
+    /// `31 00` followed by eight 5-byte fields.
+    pub fn encode(&self) -> Result<Report, CodecError> {
+        let mut payload = Vec::with_capacity(42);
+        payload.extend_from_slice(&[0x31, 0x00]);
+        for action in self.buttons {
+            payload.extend_from_slice(&action.encode()?);
+        }
+        Ok(Report::new(ReportKind::Output, 0, payload))
+    }
+}
+
+/// Global save: flushes staged lighting, DPI, polling and buttons to flash.
+/// This is the only command that writes persistent state on this model.
+pub fn encode_save() -> Report {
+    Report::new(ReportKind::Output, 0, [0x59, 0x00])
+}
+
+/// Read-only firmware query.
+pub fn encode_firmware_query() -> Report {
+    Report::new(ReportKind::Output, 0, [0x90, 0x00])
+}
+
+/// Parsed firmware version. The reply's first two bytes are a BCD device
+/// revision (`0x0124` = 1.24), which matches this unit's USB `bcdDevice`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FirmwareVersion {
+    pub raw: [u8; 2],
+    pub major: u8,
+    pub minor: u8,
+    /// False when the nibbles are not valid BCD; `raw` is still authoritative.
+    pub bcd_valid: bool,
+}
+
+impl FirmwareVersion {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 2 {
+            return None;
+        }
+        let raw = [bytes[0], bytes[1]];
+        let bcd = u16::from_le_bytes(raw);
+        let major = (bcd >> 8) as u8;
+        let low = (bcd & 0xff) as u8;
+        let bcd_valid = (low >> 4) <= 9 && (low & 0x0f) <= 9;
+        let minor = (low >> 4) * 10 + (low & 0x0f);
+        Some(Self {
+            raw,
+            major,
+            minor,
+            bcd_valid,
+        })
+    }
+
+    pub fn display(&self) -> String {
+        if self.bcd_valid {
+            format!("{}.{:02}", self.major, self.minor)
+        } else {
+            format!("raw {:02x} {:02x} (not BCD)", self.raw[0], self.raw[1])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::from_hex;
+
+    #[test]
+    fn dpi_mapping_is_offset_by_one_hundred() {
+        assert_eq!(dpi_to_value(100).unwrap(), 0x00);
+        assert_eq!(dpi_to_value(800).unwrap(), 0x07);
+        assert_eq!(dpi_to_value(1600).unwrap(), 0x0f);
+        assert_eq!(dpi_to_value(12_000).unwrap(), 0x77);
+        assert!(dpi_to_value(50).is_err());
+        assert!(dpi_to_value(850).is_err());
+        assert_eq!(value_to_dpi(0x07), 800);
+    }
+
+    #[test]
+    fn dpi_frames_match_the_reference_bytes() {
+        let p1 = encode_dpi_preset(DpiPreset::One, 800).unwrap();
+        assert_eq!(p1.framed(), from_hex("00 53 00 01 07 00 42").unwrap());
+        let p2 = encode_dpi_preset(DpiPreset::Two, 1600).unwrap();
+        assert_eq!(p2.framed(), from_hex("00 53 00 02 0F 00 42").unwrap());
+        assert_eq!(p1.payload.len(), 6);
+    }
+
+    #[test]
+    fn static_logo_and_wheel_lighting_match_verified_frames() {
+        let logo = encode_static_lighting(LedZone::Logo, Rgb::RED);
+        assert_eq!(
+            logo.framed(),
+            from_hex(
+                "00 5B 00 00 E8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 \
+                 00 00 00 00 00 00 00 01 FF 00 00 FF 00 00 00"
+            )
+            .unwrap()
+        );
+        let wheel = encode_static_lighting(LedZone::Wheel, Rgb::BLUE);
+        assert_eq!(
+            wheel.framed(),
+            from_hex(
+                "00 5B 00 01 E8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 \
+                 00 00 00 00 00 00 00 01 00 00 FF 00 00 FF 00"
+            )
+            .unwrap()
+        );
+        assert_eq!(logo.payload.len(), 35);
+        assert_eq!(logo.kind, ReportKind::Feature);
+    }
+
+    #[test]
+    fn default_button_map_matches_the_reference_frame() {
+        let map = ButtonMap::default_map();
+        assert_eq!(
+            map.encode().unwrap().framed(),
+            from_hex(
+                "00 31 00 01 00 00 00 00 02 00 00 00 00 03 00 00 00 00 \
+                 04 00 00 00 00 05 00 00 00 00 51 4E 00 00 00 51 4B 00 00 00 \
+                 30 00 00 00 00"
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn remapping_one_button_keeps_the_other_seven() {
+        let map = ButtonMap::default_map()
+            .with(4, ButtonAction::Keyboard { usage: 0x68 })
+            .unwrap();
+        let report = map.encode().unwrap();
+        assert_eq!(
+            report.framed(),
+            from_hex(
+                "00 31 00 01 00 00 00 00 02 00 00 00 00 03 00 00 00 00 \
+                 04 00 00 00 00 51 68 00 00 00 51 4E 00 00 00 51 4B 00 00 00 \
+                 30 00 00 00 00"
+            )
+            .unwrap()
+        );
+        assert_eq!(report.payload.len(), 42);
+        assert_eq!(report.payload[2 + 0x14], 0x51);
+    }
+
+    #[test]
+    fn save_and_firmware_queries_have_their_documented_bytes() {
+        assert_eq!(encode_save().framed(), [0x00, 0x59, 0x00]);
+        assert_eq!(encode_firmware_query().framed(), [0x00, 0x90, 0x00]);
+    }
+
+    #[test]
+    fn firmware_reply_parses_as_bcd_matching_bcd_device() {
+        let version = FirmwareVersion::parse(&[0x24, 0x01, 0x00, 0x00]).unwrap();
+        assert_eq!(version.raw, [0x24, 0x01]);
+        assert!(version.bcd_valid);
+        assert_eq!(version.display(), "1.24");
+        assert_eq!(FirmwareVersion::parse(&[0x24]), None);
+    }
+
+    #[test]
+    fn out_of_range_mouse_button_is_rejected() {
+        assert!(
+            ButtonMap::default_map()
+                .with(0, ButtonAction::MouseButton(0))
+                .unwrap()
+                .encode()
+                .is_err()
+        );
+        assert!(
+            ButtonMap::default_map()
+                .with(8, ButtonAction::Disabled)
+                .is_err()
+        );
+    }
+}

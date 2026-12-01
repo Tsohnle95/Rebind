@@ -1,34 +1,48 @@
-Active card / last completed card: 01 (in progress — code, inventory and CI workflow done; waiting for the first three-OS CI run)
+Active card / last completed card: 03 (in progress: both firmware queries pass; visible colour checks need the owner) — card 01 complete, card 02 pass box awaiting a physical replug
 Project paths and exact build/test commands:
-  Repo: /Users/tdawg/code-repositories/periferal-ui (public: github.com/Tsohnle95/periferal-ui)
-  Local (sandboxed): `source scripts/env.sh && cargo test --workspace --locked` and `cargo build --workspace --release --locked`
-  CI: `.github/workflows/ci.yml`, jobs macos-14/aarch64-apple-darwin, windows-2022/x86_64-pc-windows-msvc, ubuntu-24.04/x86_64-unknown-linux-gnu; each runs fmt, clippy -D warnings, `cargo test --workspace --locked`, `cargo build --workspace --release --locked` and prints `rustc -vV`/host triple.
+  Repo: /Users/tdawg/code-repositories/periferal-ui (github.com/Tsohnle95/periferal-ui)
+  Local sandbox: `source scripts/env.sh && cargo test --workspace --locked` / `cargo build --workspace --release --locked` / `cargo clippy --workspace --all-targets -- -D warnings`
+  Hardware: `cargo run -p periferal-cli -- inventory --probe` · `... -- fw` · `... -- sensei-logo --color '#00ff00' --hold 20 --yes` · `... -- k95-color --color '#0000ff' --hold 20 --yes`
+  CI: `.github/workflows/ci.yml`; last run 46566629729 (commit a1a3ad5) green on macos-26/aarch64-apple-darwin, windows-2022/x86_64-pc-windows-msvc, ubuntu-24.04/x86_64-unknown-linux-gnu.
 Accepted decisions and invariants relevant to this card:
-  - Crates: peripheral-core (pure), peripheral-host (HIDAPI/OS), periferal-cli (read-only tools), configurator (Slint). No hardware/window needed for core tests.
-  - `Report.payload` never contains HIDAPI's leading report-ID byte; `Report::framed()` adds it, so the zero-report-ID rule is tested separately from model payloads.
-  - One physical device -> one row; roles from measured usage page/usage (Sensei vendor ffc0:0001 iface 0; K95 vendor ffc2:0004 iface 1); ambiguous/missing vendor collection => read-only.
-  - Evidence never contains serials or host paths: serial is reduced to a non-reversible FNV token, path is `serde(skip)`.
-  - Slint: GPLv3 option, `configurator` crate is GPL-3.0-only; other crates MIT OR Apache-2.0 (see evidence/sources.md).
-  - hidapi 2.6.7 with `macos-shared-device`; Linux static hidraw; Windows HID backend.
+  - `Report.payload` excludes HIDAPI's leading report-ID byte; fixtures assert both payload and framed bytes.
+  - One physical device -> one row; control collection by measured usage (Sensei ffc0:0001 if0, K95 ffc2:0004 if1); ambiguous/missing vendor collection => read-only.
+  - Session: one writer, generation-fenced, bounded queue, coalesced previews, FIFO Apply/Save, 8 unit tests.
+  - No persistent writes without a safe, documented path: K95 onboard save is not implemented; Sensei save (0x59) exists in the codec but has not been sent.
+  - Slint GPLv3 option; `configurator` = GPL-3.0-only, other crates MIT/Apache-2.0.
 Platform milestone / OS build / target triple / UI renderer: macOS 27.0.1 (26A434) arm64, aarch64-apple-darwin, Slint 1.19.1 Winit + software renderer
-Device / VID:PID / transport / firmware / HID backend: both attached; Sensei 310 1038:1722 (vendor iface 0, 64B in/out, 262B feature, unnumbered); K95 Platinum 1b1c:1b2d (vendor iface 1, unnumbered 64B in/out/feature); HIDAPI 2.6.7. Firmware not yet re-confirmed with our transport (research read-only query: Sensei raw 24 01 = BCD 1.24; K95 reply reports 0x0308 = 3.08).
+Device / VID:PID / transport / firmware / HID backend:
+  Sensei 310 1038:1722, vendor iface 0 (OUT 64, FEATURE 262, IN 64, unnumbered), firmware 1.24 (BCD 0x0124), HIDAPI 2.6.7 shared open. Firmware query answers on the input pipe.
+  K95 Platinum 1b1c:1b2d, vendor iface 1 (OUT/FEATURE/IN 64, unnumbered), firmware 3.41 (0x0329, bootloader 0x0303), HIDAPI 2.6.7. Output write reaches the board; the identity reply is latched in the FEATURE report (3/3 identical), the input pipe stayed silent for 4 s.
 Feature state: planned | fixture passed | hardware pending | hardware passed | blocked
-  - Discovery/classification: fixture passed (44 hardware-free tests, incl. captured Mac fixture). Hardware: rows observed in `periferal inventory --probe`.
-  - Device codecs: planned (card 03/04).
-  - UI: builds and launches (window shown); no writes yet.
+  - Inventory/classification, row grouping, descriptors: fixture passed + real hardware observed.
+  - Sensei lighting/DPI/buttons/save codecs: fixture passed. USB transfer: firmware query hardware passed; colour/buttons writes not yet sent by this app.
+  - K95 firmware query: fixture passed + hardware passed (read-only). K95 static colour: fixture passed; USB transfer not yet attempted (needs owner).
+  - K95 key remap: blocked (no hardware remap on this PID; host-only path is card 05).
+  - K95 onboard save: blocked (no safe documented save/read-back); not offered.
 Files and symbols changed:
-  Workspace Cargo.toml/Cargo.lock, rust-toolchain.toml; crates/peripheral-core/src/{lib,ids,codec,transport,fake,hid_report,profile,util}.rs;
-  crates/peripheral-host/src/{lib,discover,hid,store}.rs; crates/periferal-cli/src/main.rs;
-  crates/configurator/{build.rs,src/main.rs,ui/app.slint}; evidence/inventory/*; evidence/sources.md; .github/workflows/ci.yml; README.md.
+  crates/peripheral-core/src/{sensei,k95,session,ids,transport,fake,hid_report,profile}.rs
+  crates/peripheral-host/src/{discover,hid,notify,store}.rs
+  crates/periferal-cli/src/{main,hw}.rs
+  crates/configurator/{src/main.rs,ui/app.slint}
+  evidence/inventory/*, evidence/hardware/{firmware-query-macos-aarch64.json,k95-transport.md}, evidence/capability-transport-table.md, evidence/sources.md
 Last verified command, result, and evidence path:
-  `cargo test --workspace --locked` (local): 44 tests passed. `cargo build --workspace --release --locked`: success. `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-  `./target/debug/periferal inventory --probe --evidence evidence/inventory` => 2 device rows, 5 collections for the mouse (pointer/keyboard/2 consumer/vendor), 7 for the keyboard (keyboard + 5 sibling top-level collections on iface 0, vendor ffc2:0004 on iface 1), all opened read-only; evidence/inventory/{collections,inventory}-macos-aarch64.json + descriptors/.
+  `cargo test --workspace --locked`: 68 tests (54 core + 14 host), all passing. `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+  `periferal fw` on hardware: Sensei read `24 01…` → 1.24; K95 feature read `00 0e01000001010001290303031c1b2d1b…` → 3.41, id 1b1c:1b2d, ANSI, 1 ms poll. Evidence: evidence/hardware/firmware-query-macos-aarch64.json, evidence/hardware/k95-transport.md.
+  CI run 46566629729: all three OS jobs success (fmt, clippy, tests, release build, macOS inventory smoke test).
 Physical result and recovery/restore status:
-  No permanent change made by this session. Research probing sent one volatile Sensei DPI preset-1 write (value 0x07 = 800 DPI, the profile default; no 0x59 save), so it reverts on unplug/power cycle; nothing was flashed. Firmware queries were read-only.
+  No persistent change made by this session. Research probes (earlier) sent one volatile Sensei DPI preset-1 = 800 DPI write with no save. The K95 has only received read-only identity queries; it has never been put into software lighting mode by this app.
+  Restore rules: Sensei colour/DPI without 0x59 revert on replug; K95 software mode exits with `k95-leave` or replug if the process is killed.
 Outstanding uncertainty or blocker:
-  - First three-OS CI run not yet observed (workflow just pushed). Windows/Linux runners have no devices: inventory smoke test is macOS-only.
-  - K95 vendor collection has both an output report and feature reports; which pipe actually accepts our writes is card 03's risk.
-  - Sensei lighting needs a physical observation (owner) to claim "hardware passed"; a silent no-op looks like success (no acks).
+  - Owner-observed checks: Sensei logo colour, K95 static colour + typing during software mode, unplug/replug row refresh, and permission-denial behaviour. Exact commands are in the Next action block.
+  - Whether the K95 acts on mode/colour output packets (transport proven, effect not).
+  - Card 05 macOS host-only key remap (hidutil/TN2450) is unimplemented; the UI does not offer bindings yet.
 Next concrete action, expected observation, and fallback if it fails:
-  Push, watch the three CI jobs go green (build+fixtures on macOS/Windows/Linux), tick card 01, then implement card 02 (native IOKit matching/removal notifications, one-writer session with bounded queue/generation checks, diagnostics in the window and `periferal diagnose`).
-  Expected: three green jobs with the same 44 tests; the Mac smoke test prints the two device rows. If a runner fails on a missing system library, add only that package to the Linux step (or feature) and rerun; do not weaken the test suite.
+  1) Ask the owner to run the two visible checks while watching the devices:
+     a. Sensei: `cargo run -p periferal-cli -- sensei-logo --color '#00ff00' --hold 20 --yes`
+        Expected: logo turns solid green within ~1 s, pointer/clicking unaffected; after 20 s the tool prints that nothing was saved. Restore: unplug/replug the mouse; if it stays green, rerun with the previous colour via `--color`.
+     b. K95: `cargo run -p periferal-cli -- k95-color --color '#0000ff' --hold 20 --yes`
+        Expected: all keys blue, ordinary typing works, then onboard lighting returns after the automatic exit sequence. Restore if interrupted: `cargo run -p periferal-cli -- k95-leave --yes`, or unplug/replug.
+     c. While the app is open, unplug/replug each device; expect the row to disappear/reappear without affecting typing/clicking.
+  2) If (a) or (b) shows no effect, keep the transport result, record the failure, and fall back to read-only features plus the Sensei save-free controls; do not claim the feature.
+  3) Continue independent work: card 04 Sensei DPI/lighting apply flow, card 05 host-only remap investigation, card 07 Slint controls and profiles.

@@ -4,10 +4,14 @@
 //! open each collection in shared mode to read its report descriptor, and
 //! write sanitized evidence. No report is ever sent to a device here.
 
+mod hw;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use peripheral_core::Rgb;
 
 use peripheral_core::to_hex;
 use peripheral_host::discover::{AccessState, CollectionView, Inventory};
@@ -20,6 +24,11 @@ periferal — read-only inventory and diagnostics for the peripheral configurato
 USAGE:
     periferal inventory [--probe] [--json] [--evidence <dir>]
     periferal diagnose [--json]
+    periferal fw [--json]
+    periferal sensei-logo --color <#rrggbb> [--then <#rrggbb>] [--hold <secs>] [--dry-run] [--yes]
+    periferal k95-color --color <#rrggbb> [--hold <secs>] [--dry-run] [--yes]
+    periferal k95-leave [--dry-run] [--yes]
+    periferal k95-debug [--timeout-ms <n>] [--feature-write] [--feature-read] [--repeat <n>]
     periferal version
     periferal help
 
@@ -28,6 +37,15 @@ OPTIONS:
                         report descriptor (no writes).
     --json              Machine-readable output.
     --evidence <dir>    Write sanitized inventory + descriptor evidence files.
+    --color <#rrggbb>   Colour for a hardware colour command.
+    --then <#rrggbb>    Restore the Sensei logo to this colour after the hold.
+    --hold <secs>       How long to keep a temporary hardware effect (default 20).
+    --timeout-ms <n>    Read timeout for k95-debug (default 5000).
+    --feature-write     Send the K95 identity query as a FEATURE report.
+    --feature-read      After writing, try a FEATURE report read.
+    --repeat <n>        Repeat the k95-debug exchange n times (default 1).
+    --dry-run           Print the exact reports without sending anything.
+    --yes               Required for any command that writes to a device.
 ";
 
 #[derive(Default)]
@@ -35,6 +53,15 @@ struct Options {
     json: bool,
     probe: bool,
     evidence: Option<PathBuf>,
+    color: Option<Rgb>,
+    then: Option<Rgb>,
+    hold: Option<u64>,
+    dry_run: bool,
+    yes: bool,
+    timeout_ms: Option<u64>,
+    feature_write: bool,
+    feature_read: bool,
+    repeat: Option<u32>,
 }
 
 impl Options {
@@ -50,6 +77,51 @@ impl Options {
                         .next()
                         .ok_or_else(|| "--evidence requires a directory".to_string())?;
                     options.evidence = Some(PathBuf::from(value));
+                }
+                "--color" | "--then" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| format!("{arg} requires a #rrggbb colour"))?;
+                    let color = Rgb::parse_hex(value).map_err(|error| error.to_string())?;
+                    if arg == "--color" {
+                        options.color = Some(color);
+                    } else {
+                        options.then = Some(color);
+                    }
+                }
+                "--hold" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--hold requires a number of seconds".to_string())?;
+                    options.hold = Some(
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --hold value {value:?}"))?,
+                    );
+                }
+                "--dry-run" => options.dry_run = true,
+                "--yes" => options.yes = true,
+                "--feature-write" => options.feature_write = true,
+                "--feature-read" => options.feature_read = true,
+                "--timeout-ms" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--timeout-ms requires a number".to_string())?;
+                    options.timeout_ms = Some(
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --timeout-ms value {value:?}"))?,
+                    );
+                }
+                "--repeat" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--repeat requires a number".to_string())?;
+                    options.repeat = Some(
+                        value
+                            .parse::<u32>()
+                            .map_err(|_| format!("invalid --repeat value {value:?}"))?,
+                    );
                 }
                 other => return Err(format!("unknown option {other:?}")),
             }
@@ -79,6 +151,33 @@ fn main() -> ExitCode {
             probe: true,
             ..options
         }),
+        "fw" => hw::firmware(options.json),
+        "sensei-logo" => match options.color {
+            Some(color) => hw::sensei_logo(
+                color,
+                options.then,
+                Duration::from_secs(options.hold.unwrap_or(20)),
+                options.dry_run,
+                options.yes,
+            ),
+            None => Err("sensei-logo requires --color <#rrggbb>".into()),
+        },
+        "k95-color" => match options.color {
+            Some(color) => hw::k95_color(
+                color,
+                Duration::from_secs(options.hold.unwrap_or(20)),
+                options.dry_run,
+                options.yes,
+            ),
+            None => Err("k95-color requires --color <#rrggbb>".into()),
+        },
+        "k95-leave" => hw::k95_leave(options.dry_run, options.yes),
+        "k95-debug" => hw::k95_debug(
+            Duration::from_millis(options.timeout_ms.unwrap_or(5000)),
+            options.feature_write,
+            options.feature_read,
+            options.repeat.unwrap_or(1),
+        ),
         "version" => {
             println!("periferal {}", env!("CARGO_PKG_VERSION"));
             println!(
