@@ -91,3 +91,24 @@ the K95 exposes several top-level keyboard collections and the matched service
 may not be the one delivering keystrokes; `hidutil` canonicalised the usage
 (0x700000004 -> 4); or the OS now requires a different permission/API path.
 This capability is therefore **not released** and the window does not offer it.
+
+## 7. Window, profiles and reconnect (owner-driven UI session)
+
+The packaged app was launched on the AOC panel (`24G1WG4`) with the saved
+profile loaded.
+
+* The device list showed both rows and both were selectable (click or Tab +
+  arrow keys). This exposed a regression: the list model had stopped being
+  populated during the UI refactor; it is fixed and the rows are back.
+* With the mouse selected, the controls showed the stored colours: logo and
+  wheel **R 0 / G 255 / B 0**, DPI 800 and 1600. With the keyboard selected,
+  **R 0 / G 0 / B 255**.
+* Unplugging the mouse and replugging it: the row returned **within about five
+  seconds** (native notification or the 4 s backstop poll).
+* Closing the window with the red button left **no product process** running
+  (`pgrep` empty) and no new crash report.
+
+UI notes fixed after the session: dark/light theme colours now come from the
+Slint palette (the first build drew dark-theme text on hard-coded white panels,
+so controls looked invisible), and the Apply button no longer requires editing
+a field before it can apply the loaded profile.

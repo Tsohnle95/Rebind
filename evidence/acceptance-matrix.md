@@ -25,6 +25,9 @@ effect; **n/a** = not applicable.
 | G-key binding | K95 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | **unavailable** in this release |
 | Per-key lighting / LightEdge | K95 | not implemented | n/a | n/a | n/a | n/a | n/a | n/a | **not offered** (no validated key/zone addressing yet) |
 | Second identical device | any | pass (ambiguous-row unit test) | n/a | pending owner | n/a | n/a | n/a | n/a | owner must select target; never auto-writes |
+| Device list / selection | both | n/a | n/a | **pass** (two rows, selectable, 2026-11-30) | n/a | n/a | n/a | none | released |
+| Replug row refresh | both | n/a | n/a | **pass** (mouse row returned in ~5 s, 2026-11-30) | n/a | n/a | n/a | none | released |
+| Clean window close | both | n/a | n/a | **pass** (no product process remains, 2026-11-30) | settings end as documented | n/a | n/a | none | released |
 | Unknown device | any | pass (discovery-only) | n/a | n/a | n/a | n/a | n/a | n/a | discovery only |
 | Vendor apps closed | both | n/a | read/query verified with iCUE/GG not running | pending owner with vendor services inactive | n/a | n/a | n/a | n/a | awaiting hardware |
 

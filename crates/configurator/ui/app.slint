@@ -3,7 +3,7 @@
 // controls. Every control is a standard Slint widget so keyboard navigation
 // and screen readers work without custom hit targets.
 
-import { Button, CheckBox, HorizontalBox, LineEdit, ListView, ScrollView, SpinBox, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, HorizontalBox, LineEdit, ListView, Palette, ScrollView, SpinBox, VerticalBox } from "std-widgets.slint";
 
 export struct DeviceEntry {
     title: string,
@@ -61,7 +61,7 @@ component RgbRow inherits HorizontalBox {
     Text {
         text: "R \{root.red}  G \{root.green}  B \{root.blue}";
         vertical-alignment: center;
-        color: #5c5f6b;
+        color: Palette.alternate-foreground;
         font-size: 11px;
     }
 }
@@ -130,7 +130,7 @@ export component AppWindow inherits Window {
             }
             Text {
                 text: root.platform-label;
-                color: #6b6b78;
+                color: Palette.alternate-foreground;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -156,9 +156,9 @@ export component AppWindow inherits Window {
             Rectangle {
                 width: 300px;
                 border-radius: 8px;
-                background: #f2f3f7;
+                background: Palette.alternate-background;
                 border-width: 1px;
-                border-color: #dfe1e8;
+                border-color: Palette.border;
 
                 ListView {
                     for entry[i] in root.devices : Rectangle {
@@ -170,6 +170,7 @@ export component AppWindow inherits Window {
                             y: 8px;
                             text: entry.title;
                             font-weight: 600;
+                            color: root.selected-index == i ? Palette.selection-foreground : Palette.foreground;
                             accessible-role: text;
                         }
                         Text {
@@ -177,7 +178,7 @@ export component AppWindow inherits Window {
                             y: 28px;
                             text: entry.subtitle;
                             font-size: 11px;
-                            color: #5c5f6b;
+                            color: root.selected-index == i ? Palette.selection-foreground : Palette.alternate-foreground;
                         }
                         TouchArea {
                             accessible-role: button;
@@ -192,9 +193,9 @@ export component AppWindow inherits Window {
 
             Rectangle {
                 border-radius: 8px;
-                background: #ffffff;
+                background: Palette.background;
                 border-width: 1px;
-                border-color: #dfe1e8;
+                border-color: Palette.border;
 
                 ScrollView {
                     VerticalBox {
@@ -205,13 +206,13 @@ export component AppWindow inherits Window {
                             text: root.details;
                             wrap: word-wrap;
                             font-size: 12px;
-                            color: #33343a;
+                            color: Palette.foreground;
                             accessible-role: text;
                         }
 
                         Rectangle {
                             height: 1px;
-                            background: #e4e6ec;
+                            background: Palette.border;
                         }
 
                         if root.is-sensei : VerticalBox {
@@ -282,10 +283,10 @@ export component AppWindow inherits Window {
                             }
 
                             Text {
-                                text: "Button remapping is not offered yet: the eight-button table is implemented and fixture-tested, but the physical side-button acceptance check is still pending.";
+                                text: "Button remapping is not in this window yet. The eight-button map is implemented, fixture-tested and physically verified through the CLI; a firmware save and a modifier byte are not supported by this model.";
                                 wrap: word-wrap;
                                 font-size: 11px;
-                                color: #6b4e16;
+                                color: Palette.alternate-foreground;
                             }
                         }
 
@@ -309,7 +310,7 @@ export component AppWindow inherits Window {
                                 text: "Software lighting mode: the colour is shown while this app is running and is removed when it quits. Onboard save is not offered because this model has no documented, restorable save format.";
                                 wrap: word-wrap;
                                 font-size: 11px;
-                                color: #6b4e16;
+                                color: Palette.alternate-foreground;
                             }
                             HorizontalBox {
                                 spacing: 8px;
@@ -324,7 +325,7 @@ export component AppWindow inherits Window {
                                     text: root.k95-lighting-active ? "software lighting active" : "onboard lighting";
                                     vertical-alignment: center;
                                     font-size: 11px;
-                                    color: #5c5f6b;
+                                    color: Palette.alternate-foreground;
                                 }
                             }
                         }
@@ -332,12 +333,12 @@ export component AppWindow inherits Window {
                         if !root.has-selection : Text {
                             text: "Select a supported device. Unknown or ambiguous devices are discovery-only and never written.";
                             wrap: word-wrap;
-                            color: #5c5f6b;
+                            color: Palette.alternate-foreground;
                         }
 
                         Rectangle {
                             height: 1px;
-                            background: #e4e6ec;
+                            background: Palette.border;
                         }
 
                         HorizontalBox {
@@ -351,7 +352,7 @@ export component AppWindow inherits Window {
                             }
                             Button {
                                 text: "Apply";
-                                enabled: root.has-selection && !root.busy && root.dirty;
+                                enabled: root.has-selection && !root.busy;
                                 clicked => {
                                     root.apply();
                                 }
@@ -405,7 +406,7 @@ export component AppWindow inherits Window {
                             text: root.last-applied;
                             wrap: word-wrap;
                             font-size: 12px;
-                            color: #2c5b2c;
+                            color: Palette.accent-background;
                         }
                     }
                 }
@@ -414,7 +415,7 @@ export component AppWindow inherits Window {
 
         Text {
             text: root.status;
-            color: #4a4d57;
+            color: Palette.alternate-foreground;
             font-size: 12px;
             wrap: word-wrap;
             accessible-role: text;

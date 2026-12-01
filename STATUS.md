@@ -20,12 +20,12 @@ Device / VID:PID / transport / firmware / HID backend:
   Sensei 310 1038:1722, vendor iface 0 (OUT 64, FEATURE 262, IN 64, unnumbered), firmware 1.24, HIDAPI 2.6.7 shared open.
   K95 Platinum 1b1c:1b2d, vendor iface 1 (OUT/FEATURE/IN 64, unnumbered), firmware 3.41 (bootloader 0x0303), HIDAPI 2.6.7. Output write reaches the board; identity reply is latched in the FEATURE report.
 Feature state: planned | fixture passed | hardware pending | hardware passed | blocked
-  - Inventory/discovery/descriptors: fixture + real hardware observed; unplug/replug refresh pending owner.
+  - Inventory/discovery/descriptors: fixture + real hardware observed; device list + selection and mouse replug row refresh passed physically (2026-11-30).
   - Sensei firmware query: fixture + hardware passed. Sensei logo/wheel/DPI: fixture + USB + **hardware passed** (green logo + blue wheel simultaneous, DPI toggle changed speed, 2026-11-30). Buttons: fixture + USB + **hardware passed** (side button typed 'b', other buttons/click fine), restored to default; Save: fixture passed, not sent (flash).
   - K95 firmware query: fixture + hardware passed. K95 static colour + mode exit: fixture + USB + **hardware passed** (all keys blue, typing worked in software mode, onboard lighting returned; 2026-11-30).
   - K95 hardware remap: blocked (absent in firmware). Host-only remap: implemented + merge/restore tests, but the property had **no typing effect** on macOS 27 -> not released, window does not offer it.
   - G-keys, per-key/LightEdge, K95 onboard save: unavailable/blocked by design.
-  - UI/profiles: implemented (worker, profiles, partial-step reporting, corruption-tolerant load); physical acceptance pending.
+  - UI/profiles: implemented and owner-verified (two selectable rows, stored green/blue values shown, mouse replug row returned, clean window close left zero processes). Theme palette + Apply-enabled fixes applied after the session; rebuilt and repackaged. Remaining: corrupted-profile/denied-permission/fresh-profile/VoiceOver rows.
 Files and symbols changed (this session):
   crates/peripheral-core/src/{sensei,k95,session,ids,codec,transport,fake,hid_report,profile,util}.rs
   crates/peripheral-host/src/{discover,hid,notify,store,hostkeymap}.rs
@@ -39,7 +39,7 @@ Last verified command, result, and evidence path:
   Bench: 10 launches, first window median ~280 ms (243-668), physical footprint median 35.8 MiB (34.7-69.3), resident ~109 MiB, event-loop p95 ~0.018 ms, 0 idle worker commands. Five-minute idle on the AOC panel: 35.14 MiB, 952 ms CPU (0.32% of one core), 0 worker commands, +288 KiB, UI p95 0.017 ms. evidence/performance.md + runs/ + bench-idle-300s.json.
   Stability: `periferal soak --seconds 90 --threads 4` = 20,782 enumerations + 20,782 descriptor opens, 0 failures; self-check 5/5 exit 0; window placement on the AOC (`24G1WG4`) confirmed.
   Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.
-  Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
+  Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; side button typed 'b'; device list/profile/replug/clean-close verified; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
 Physical result and recovery/restore status:
   Owner-observed on 2026-11-30 (evidence/hardware/owner-checks-2026-11-30.md): Sensei logo green, wheel blue simultaneously, pointer unaffected; DPI button changed pointer speed (800/1600); K95 all keys blue, typing worked in software mode, onboard lighting returned after the automatic exit; side button typed 'b' (default map restored, nothing saved). K95 A->B host remap had no typing effect and was removed.
   Final mouse state: logo+wheel green, DPI 800/1600, **volatile** (no 0x59 save). Profile "Daily" stored in ~/Library/Application Support/dev.periferal.configurator/profiles.json (green mouse incl. wheel, blue keyboard). Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.

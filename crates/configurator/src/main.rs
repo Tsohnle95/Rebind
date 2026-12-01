@@ -11,6 +11,7 @@ mod worker;
 slint::include_modules!();
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -29,7 +30,7 @@ use peripheral_host::{HidapiTransport, classify, collect};
 use worker::{Command, Event, spawn_worker};
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
-const POLL_BACKSTOP: Duration = Duration::from_secs(10);
+const POLL_BACKSTOP: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 enum Applied {
@@ -243,6 +244,7 @@ fn parse_bench_args() -> BenchArgs {
 
 fn main() -> Result<(), slint::PlatformError> {
     let bench_args = parse_bench_args();
+    let place_on_secondary = std::env::args().any(|arg| arg == "--place-on-aoc");
     if std::env::args().any(|arg| arg == "--list-displays") {
         for (name, x, y, width, height) in list_screens() {
             println!("{name}: origin ({x}, {y}) size {width}x{height}");
@@ -382,8 +384,9 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
 
-    if bench_args.json.is_some() || bench_args.self_check {
-        // Automated runs must not steal the owner's main display.
+    if bench_args.json.is_some() || bench_args.self_check || place_on_secondary {
+        // Automated runs and explicitly placed launches must not steal the
+        // owner's main display.
         match automated_display_origin() {
             Some((x, y, name)) => {
                 eprintln!("automated window placed on display: {name}");
@@ -904,11 +907,16 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                     if model_changed && let Some(model) = guard.selected_model() {
                         guard.load_profile(model);
                     }
+                    let entries: Vec<DeviceEntry> =
+                        inventory.devices.iter().map(device_entry).collect();
                     guard.inventory = inventory;
                     if guard.first_inventory_at.is_none() {
                         guard.first_inventory_at = Some(Instant::now());
                     }
                     drop(guard);
+                    ui.set_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                        entries,
+                    ))));
                     sync_ui(&ui, &state);
                     ui.set_status(
                         format!(
@@ -1098,6 +1106,20 @@ fn describe_device(device: &DeviceRow) -> String {
         text.push_str("\nNo single control collection was selected, so this row is read-only.\n");
     }
     text
+}
+
+fn device_entry(device: &DeviceRow) -> DeviceEntry {
+    DeviceEntry {
+        title: device.name.clone().into(),
+        subtitle: format!(
+            "{} · {} · {} collection(s)",
+            device.usb_id,
+            state_label(device),
+            device.collections.len()
+        )
+        .into(),
+        ready: device.state == DeviceState::Ready,
+    }
 }
 
 fn state_label(device: &DeviceRow) -> &'static str {
