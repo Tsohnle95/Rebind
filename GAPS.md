@@ -36,8 +36,11 @@ removed.
   offered.
 * **K95 G-keys**: no verified hardware assignment path and no per-device host
   isolation; not offered.
-* **K95 host-only key remap**: `UserKeyMapping` was accepted by `hidutil` but
-  typing was unchanged on macOS 27, so it is experimental and not released.
+* **K95 host-only key remap**: the earlier no-effect result was a bug in this
+  CLI (it wrote bare usage `4/5` instead of Apple's `0x700000000 | usage`).
+  Fixed; the property now reads back `0x700000004 -> 0x700000005`. One physical
+  keypress (A→B on the K95, built-in keyboard unaffected) is still required
+  before release. See evidence/k95-host-remap.md.
 * **K95 hardware key remap**: this PID has no key→key firmware field.
 
 ## Distribution and measurement

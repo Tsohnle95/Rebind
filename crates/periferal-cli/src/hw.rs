@@ -752,7 +752,14 @@ pub fn k95_keymap(options: &crate::Options) -> Result<(), String> {
         (Some(src), Some(dst)) => (src, dst),
         _ => return Err("k95-keymap needs --list, --restore or --set <src> <dst>".into()),
     };
-    let mapping = peripheral_host::KeyMapping { src, dst };
+    // Apple's documented form is 0x700000000 | usage; bare usages are accepted
+    // by the CLI for convenience. Writing raw 4/5 stores a value the HID system
+    // does not treat as a keyboard-page mapping.
+    let mapping = if src > 0xffff || dst > 0xffff {
+        peripheral_host::KeyMapping { src, dst }
+    } else {
+        peripheral_host::KeyMapping::new(src as u32, dst as u32)
+    };
     if options.dry_run {
         println!(
             "dry run: would map src {src:#x} (usage {:#x}) to dst {dst:#x} (usage {:#x})",
