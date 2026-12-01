@@ -26,9 +26,16 @@ USAGE:
     periferal diagnose [--json]
     periferal fw [--json]
     periferal sensei-logo --color <#rrggbb> [--then <#rrggbb>] [--hold <secs>] [--dry-run] [--yes]
+    periferal sensei-apply [--logo <#rrggbb>] [--wheel <#rrggbb>] [--dpi1 <n>] [--dpi2 <n>]
+                           [--save] [--dry-run] [--yes]
     periferal k95-color --color <#rrggbb> [--hold <secs>] [--dry-run] [--yes]
     periferal k95-leave [--dry-run] [--yes]
     periferal k95-debug [--timeout-ms <n>] [--feature-write] [--feature-read] [--repeat <n>]
+    periferal enumerate-stress [--repeat <n>]
+    periferal soak [--seconds <n>] [--threads <n>]
+    periferal k95-keymap --list | --set <src-usage> <dst-usage> | --restore [--yes]
+    periferal sensei-button --index <1-8> (--keyboard <usage> | --mouse <1-8> | --dpi | --disabled)
+                            [--save] [--dry-run] [--yes]
     periferal version
     periferal help
 
@@ -44,6 +51,15 @@ OPTIONS:
     --feature-write     Send the K95 identity query as a FEATURE report.
     --feature-read      After writing, try a FEATURE report read.
     --repeat <n>        Repeat the k95-debug exchange n times (default 1).
+    --list              List the current macOS user key mappings.
+    --restore           Remove only the mappings this app created.
+    --src <usage>       Source usage for --set (hex or decimal).
+    --dst <usage>       Destination usage for --set (hex or decimal).
+    --index <1-8>       Mouse button to remap.
+    --keyboard <usage>  Map the mouse button to a keyboard usage.
+    --mouse <1-8>       Map the mouse button to another mouse button.
+    --dpi               Map the mouse button to the DPI switch.
+    --disabled          Disable the mouse button.
     --dry-run           Print the exact reports without sending anything.
     --yes               Required for any command that writes to a device.
 ";
@@ -55,13 +71,29 @@ struct Options {
     evidence: Option<PathBuf>,
     color: Option<Rgb>,
     then: Option<Rgb>,
+    logo: Option<Rgb>,
+    wheel: Option<Rgb>,
+    dpi1: Option<u16>,
+    dpi2: Option<u16>,
+    save: bool,
     hold: Option<u64>,
     dry_run: bool,
     yes: bool,
     timeout_ms: Option<u64>,
+    seconds: Option<u64>,
+    threads: Option<u32>,
     feature_write: bool,
     feature_read: bool,
     repeat: Option<u32>,
+    list: bool,
+    restore: bool,
+    src: Option<u64>,
+    dst: Option<u64>,
+    index: Option<usize>,
+    keyboard: Option<u8>,
+    mouse: Option<u8>,
+    dpi: bool,
+    disabled: bool,
 }
 
 impl Options {
@@ -78,6 +110,31 @@ impl Options {
                         .ok_or_else(|| "--evidence requires a directory".to_string())?;
                     options.evidence = Some(PathBuf::from(value));
                 }
+                "--logo" | "--wheel" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| format!("{arg} requires a #rrggbb colour"))?;
+                    let color = Rgb::parse_hex(value).map_err(|error| error.to_string())?;
+                    if arg == "--logo" {
+                        options.logo = Some(color);
+                    } else {
+                        options.wheel = Some(color);
+                    }
+                }
+                "--dpi1" | "--dpi2" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| format!("{arg} requires a DPI value"))?;
+                    let dpi = value
+                        .parse::<u16>()
+                        .map_err(|_| format!("invalid DPI value {value:?}"))?;
+                    if arg == "--dpi1" {
+                        options.dpi1 = Some(dpi);
+                    } else {
+                        options.dpi2 = Some(dpi);
+                    }
+                }
+                "--save" => options.save = true,
                 "--color" | "--then" => {
                     let value = iter
                         .next()
@@ -99,6 +156,44 @@ impl Options {
                             .map_err(|_| format!("invalid --hold value {value:?}"))?,
                     );
                 }
+                "--list" => options.list = true,
+                "--restore" => options.restore = true,
+                "--src" | "--dst" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| format!("{arg} requires a usage value"))?;
+                    let parsed = parse_usage(value)?;
+                    if arg == "--src" {
+                        options.src = Some(parsed);
+                    } else {
+                        options.dst = Some(parsed);
+                    }
+                }
+                "--index" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--index requires 1-8".to_string())?;
+                    options.index = Some(
+                        value
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid --index value {value:?}"))?,
+                    );
+                }
+                "--keyboard" | "--mouse" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| format!("{arg} requires a usage value"))?;
+                    let parsed: u8 = parse_usage(value)?
+                        .try_into()
+                        .map_err(|_| format!("{arg} value {value:?} does not fit a byte"))?;
+                    if arg == "--keyboard" {
+                        options.keyboard = Some(parsed);
+                    } else {
+                        options.mouse = Some(parsed);
+                    }
+                }
+                "--dpi" => options.dpi = true,
+                "--disabled" => options.disabled = true,
                 "--dry-run" => options.dry_run = true,
                 "--yes" => options.yes = true,
                 "--feature-write" => options.feature_write = true,
@@ -111,6 +206,26 @@ impl Options {
                         value
                             .parse::<u64>()
                             .map_err(|_| format!("invalid --timeout-ms value {value:?}"))?,
+                    );
+                }
+                "--seconds" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--seconds requires a number".to_string())?;
+                    options.seconds = Some(
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --seconds value {value:?}"))?,
+                    );
+                }
+                "--threads" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--threads requires a number".to_string())?;
+                    options.threads = Some(
+                        value
+                            .parse::<u32>()
+                            .map_err(|_| format!("invalid --threads value {value:?}"))?,
                     );
                 }
                 "--repeat" => {
@@ -162,6 +277,22 @@ fn main() -> ExitCode {
             ),
             None => Err("sensei-logo requires --color <#rrggbb>".into()),
         },
+        "sensei-apply" => {
+            let mut settings = peripheral_core::sensei::Settings::default();
+            if let Some(logo) = options.logo {
+                settings.logo = logo;
+            }
+            if let Some(wheel) = options.wheel {
+                settings.wheel = wheel;
+            }
+            if let Some(dpi) = options.dpi1 {
+                settings.dpi_preset_1 = dpi;
+            }
+            if let Some(dpi) = options.dpi2 {
+                settings.dpi_preset_2 = dpi;
+            }
+            hw::sensei_apply(settings, options.save, options.dry_run, options.yes)
+        }
         "k95-color" => match options.color {
             Some(color) => hw::k95_color(
                 color,
@@ -172,6 +303,10 @@ fn main() -> ExitCode {
             None => Err("k95-color requires --color <#rrggbb>".into()),
         },
         "k95-leave" => hw::k95_leave(options.dry_run, options.yes),
+        "k95-keymap" => hw::k95_keymap(&options),
+        "sensei-button" => hw::sensei_button(&options),
+        "enumerate-stress" => hw::enumerate_stress(options.repeat.unwrap_or(20)),
+        "soak" => hw::soak(options.seconds.unwrap_or(60), options.threads.unwrap_or(4)),
         "k95-debug" => hw::k95_debug(
             Duration::from_millis(options.timeout_ms.unwrap_or(5000)),
             options.feature_write,
@@ -207,11 +342,26 @@ fn main() -> ExitCode {
     }
 }
 
+fn parse_usage(value: &str) -> Result<u64, String> {
+    let trimmed = value.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).map_err(|_| format!("invalid usage {value:?}"))
+    } else {
+        trimmed
+            .parse::<u64>()
+            .map_err(|_| format!("invalid usage {value:?}"))
+    }
+}
+
 fn platform_label() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn run_inventory(options: Options) -> Result<(), String> {
+    peripheral_host::hid::initialize().map_err(|error| error.to_string())?;
     let raw = collect().map_err(|err| err.to_string())?;
     let mut inventory = classify(&raw);
 

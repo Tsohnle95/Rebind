@@ -56,4 +56,6 @@ recorded as an open distribution decision, not a technical blocker.
 | K95 collections (macOS) | keyboard `0001:0006` and five sibling top-level collections on interface 0 sharing a 192-byte descriptor; vendor `ffc2:0004` (if 1, unnumbered 64-byte in/out/feature) | `periferal inventory --probe` |
 | K95 vendor descriptor | `06c2ff0904a101150026ff00954075080902b1020902810209049102c0` | captured read-only, `evidence/inventory/descriptors/` |
 | Sensei vendor descriptor | `06c0ff0901a10106c1ff150026ff00750809f09540810209f19540910209f2960601b102c0` | captured read-only |
-| Firmware version | Unknown: neither model exposes firmware through a documented metadata read; card 03's read-only query will record it | — |
+| Sensei firmware | 1.24 (reply bytes `24 01`, BCD `0x0124`, matches the USB `bcdDevice`) | read-only `0x90 00` query over the output pipe; answer on the 64-byte input pipe |
+| K95 firmware | 3.41 (`0x0329`), bootloader `0x0303`, layout ANSI, poll-rate code 1 ms | read-only `0e 01 00 00` query on the vendor collection; reply latched in the 64-byte feature report |
+| K95 transport | HIDAPI output write reaches the board; 3/3 identical identity replies via the feature report; interrupt IN stayed silent for 4 s | `periferal k95-debug`, recorded in `evidence/hardware/k95-transport.md` |

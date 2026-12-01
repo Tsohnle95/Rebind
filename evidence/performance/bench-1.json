@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "kind": "configurator-bench",
+  "version": "0.1.0",
+  "os": "27.0.1 26A434",
+  "arch": "aarch64",
+  "started_unix": 1796096549,
+  "first_inventory_ms": 291,
+  "devices": 2,
+  "unknown_devices": 5,
+  "footprint_mib": 33.93852996826172,
+  "resident_mib": 106.671875,
+  "resident_peak_mib": 109.25,
+  "ui_roundtrip": {
+    "n": 100,
+    "p50_ms": 0.0295,
+    "p95_ms": 0.0425,
+    "max_ms": 0.054167
+  },
+  "simulated_sessions": 50,
+  "simulated_session_failures": 0,
+  "simulated_session_ms": 0,
+  "footprint_delta_kib": -95.9765625,
+  "idle_seconds": 5,
+  "idle_cpu_ms": 181,
+  "idle_worker_commands": 0,
+  "note": "Self-reported. UI latency is an event-loop round trip, not compositor time. Simulated sessions use the fake transport; no hardware write occurs. Idle worker commands must stay 0 for a static configuration."
+}

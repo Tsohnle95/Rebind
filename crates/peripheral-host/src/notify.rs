@@ -115,7 +115,6 @@ mod macos {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::dictionary::CFMutableDictionary;
     use core_foundation::string::CFString;
-    use core_foundation_sys::base::CFRelease;
     use core_foundation_sys::runloop::{
         CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRun, kCFRunLoopDefaultMode,
     };
@@ -191,11 +190,11 @@ mod macos {
             // consumes the reference.
             for (notification_type, callback) in [
                 (
-                    c"IOFirstMatchNotification".as_ptr(),
+                    c"IOServiceFirstMatch".as_ptr(),
                     on_device_arrived as IOServiceMatchingCallback,
                 ),
                 (
-                    c"IOTerminatedNotification".as_ptr(),
+                    c"IOServiceTerminate".as_ptr(),
                     on_device_removed as IOServiceMatchingCallback,
                 ),
             ] {
@@ -209,10 +208,17 @@ mod macos {
                     context,
                     &mut iterator,
                 );
+                // The call consumes the matching dictionary reference whether
+                // it succeeds or fails; Rust must not release it again.
+                std::mem::forget(matching);
                 if status != KERN_SUCCESS {
-                    // Consume the dictionary reference we passed in; the
-                    // call only takes ownership on success.
-                    CFRelease(matching.as_CFTypeRef());
+                    // IOServiceAddMatchingNotification consumes the matching
+                    // dictionary reference in all cases; releasing it here
+                    // would over-release it. Record and try the next one.
+                    eprintln!(
+                        "warning: IOServiceAddMatchingNotification failed with {status:#x}; \
+                         falling back to the safety poll"
+                    );
                     continue;
                 }
                 drain_iterator(iterator);

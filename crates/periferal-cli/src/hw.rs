@@ -12,6 +12,7 @@ use peripheral_core::Rgb;
 use peripheral_core::ids::Model;
 use peripheral_core::k95;
 use peripheral_core::sensei::{self, FirmwareVersion, LedZone};
+use peripheral_core::session::{Purpose, Session};
 use peripheral_core::to_hex;
 use peripheral_core::transport::{Report, ReportKind, Transport};
 use peripheral_host::discover::{DeviceRow, Inventory};
@@ -595,5 +596,337 @@ pub fn k95_debug(
         }
         sleep(k95::MODE_GAP);
     }
+    Ok(())
+}
+
+/// Apply the Sensei's DPI presets and both lighting zones in one ordered
+/// transaction, optionally followed by the global Save.
+pub fn sensei_apply(
+    settings: sensei::Settings,
+    save: bool,
+    dry_run: bool,
+    confirmed: bool,
+) -> Result<(), String> {
+    let reports = settings.encode_apply().map_err(|error| error.to_string())?;
+    println!(
+        "Sensei apply plan: logo {}, wheel {}, DPI {} / {}{}",
+        settings.logo.to_hex(),
+        settings.wheel.to_hex(),
+        settings.dpi_preset_1,
+        settings.dpi_preset_2,
+        if save {
+            " + SAVE"
+        } else {
+            " (volatile; no save)"
+        }
+    );
+    for (index, report) in reports.iter().enumerate() {
+        println!(
+            "  {index}: {:>7} {} B  {}",
+            report.kind.as_str(),
+            report.payload.len(),
+            report.hex()
+        );
+    }
+    if dry_run {
+        println!("dry run: nothing sent");
+        return Ok(());
+    }
+    if !confirmed {
+        return Err(
+            "refusing without --yes: this writes volatile DPI/lighting state to the mouse".into(),
+        );
+    }
+    if save {
+        println!(
+            "WARNING: --save writes the staged state to the mouse's flash. The previous \
+             onboard values cannot be read back, so they cannot be restored afterwards."
+        );
+    }
+
+    let inventory = load_inventory()?;
+    let row = inventory
+        .device(Model::Sensei310)
+        .ok_or("SteelSeries Sensei 310 is not attached")?;
+    let transport = open_control(row)?;
+
+    let mut session = Session::new(Box::new(transport), reports.len() + 2, sensei::COMMAND_GAP);
+    let generation = session.generation();
+    let labels = ["dpi 1", "dpi 2", "logo", "wheel", "buttons", "save"];
+    for (index, report) in reports.into_iter().enumerate() {
+        session
+            .queue(
+                generation,
+                Purpose::Apply,
+                report,
+                labels.get(index).copied().unwrap_or("apply"),
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    if save {
+        session
+            .queue(generation, Purpose::Save, sensei::encode_save(), "save")
+            .map_err(|error| error.to_string())?;
+    }
+
+    let mut failures = 0usize;
+    while session.pending() > 0 {
+        let outcomes = session.run_pending(Instant::now());
+        if outcomes.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        for outcome in outcomes {
+            match &outcome.result {
+                Ok(()) => println!("  wrote {}: ok", outcome.label),
+                Err(error) => {
+                    failures += 1;
+                    println!("  wrote {}: FAILED: {error}", outcome.label);
+                }
+            }
+        }
+    }
+    if failures > 0 {
+        return Err(format!("{failures} step(s) failed"));
+    }
+    println!(
+        "Applied. Pointer movement and clicking should be unaffected.{}",
+        if save {
+            " Settings were saved to the device."
+        } else {
+            " Nothing was saved: a replug restores the stored values."
+        }
+    );
+    Ok(())
+}
+
+/// `k95-keymap`: list, apply, or restore the macOS host-only key mappings.
+/// This is a host mapping, not a firmware binding, and only the entries this
+/// app created are ever removed.
+pub fn k95_keymap(options: &crate::Options) -> Result<(), String> {
+    use peripheral_host::hostkeymap;
+
+    if options.list {
+        let mappings = hostkeymap::read_mappings()?;
+        let owned = hostkeymap::load_owned()?;
+        if mappings.is_empty() {
+            println!("No UserKeyMapping entries for the K95 keyboard service.");
+        } else {
+            println!("Current UserKeyMapping entries (owned by this app marked *):");
+            for mapping in &mappings {
+                let mine = if owned.mappings.contains(mapping) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!(
+                    " {mine} src {:#x} (usage {:#x}) -> dst {:#x} (usage {:#x})",
+                    mapping.src,
+                    mapping.src_usage(),
+                    mapping.dst,
+                    mapping.dst_usage()
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if options.restore {
+        if !options.yes && !options.dry_run {
+            return Err("refusing without --yes: this changes the active keyboard mapping".into());
+        }
+        if options.dry_run {
+            let owned = hostkeymap::load_owned()?;
+            println!(
+                "dry run: would remove {} owned mapping(s)",
+                owned.mappings.len()
+            );
+            return Ok(());
+        }
+        let removed = hostkeymap::restore()?;
+        println!("Removed {removed} mapping(s) created by this app; other entries were preserved.");
+        return Ok(());
+    }
+
+    let (src, dst) = match (options.src, options.dst) {
+        (Some(src), Some(dst)) => (src, dst),
+        _ => return Err("k95-keymap needs --list, --restore or --set <src> <dst>".into()),
+    };
+    let mapping = peripheral_host::KeyMapping { src, dst };
+    if options.dry_run {
+        println!(
+            "dry run: would map src {src:#x} (usage {:#x}) to dst {dst:#x} (usage {:#x})",
+            mapping.src_usage(),
+            mapping.dst_usage()
+        );
+        return Ok(());
+    }
+    if !options.yes {
+        return Err(
+            "refusing without --yes: this sets a host-only keyboard mapping that lasts until the \
+             keyboard reconnects or the session ends"
+                .into(),
+        );
+    }
+    let active = hostkeymap::apply(&[mapping])?;
+    println!(
+        "Applied. The keyboard service now has {} mapping(s); this app owns 1 and will only \
+         remove that one on restore. The mapping is host-only and does not survive reconnect.",
+        active.len()
+    );
+    Ok(())
+}
+
+/// `sensei-button`: remap one of the mouse's eight buttons while keeping the
+/// other seven at their known defaults (the firmware resets omitted buttons).
+pub fn sensei_button(options: &crate::Options) -> Result<(), String> {
+    use peripheral_core::sensei::{ButtonAction, ButtonMap};
+
+    let index = options
+        .index
+        .ok_or("sensei-button requires --index <1-8>")?;
+    if !(1..=8).contains(&index) {
+        return Err("--index must be 1..=8".into());
+    }
+    let action = match (
+        options.keyboard,
+        options.mouse,
+        options.dpi,
+        options.disabled,
+    ) {
+        (Some(usage), None, false, false) => ButtonAction::Keyboard { usage },
+        (None, Some(button), false, false) => ButtonAction::MouseButton(button),
+        (None, None, true, false) => ButtonAction::DpiSwitch,
+        (None, None, false, true) => ButtonAction::Disabled,
+        _ => {
+            return Err(
+                "choose exactly one of --keyboard <usage>, --mouse <1-8>, --dpi, --disabled".into(),
+            );
+        }
+    };
+    let map = ButtonMap::default_map()
+        .with(index - 1, action)
+        .map_err(|error| error.to_string())?;
+    let report = map.encode().map_err(|error| error.to_string())?;
+    println!(
+        "Sensei button map: button {index} -> {} (full 8-button map, {} payload bytes)",
+        action.label(),
+        report.payload.len()
+    );
+    println!("  payload {}", report.hex());
+    if options.dry_run {
+        println!("dry run: nothing sent");
+        return Ok(());
+    }
+    if !options.yes {
+        return Err(
+            "refusing without --yes: this replaces the eight-button map on the mouse".into(),
+        );
+    }
+    let inventory = load_inventory()?;
+    let row = inventory
+        .device(Model::Sensei310)
+        .ok_or("SteelSeries Sensei 310 is not attached")?;
+    let mut transport = open_control(row)?;
+    transport
+        .write(&report)
+        .map_err(|error| format!("writing the button map: {error}"))?;
+    if options.save {
+        println!(
+            "WARNING: --save writes the map to flash; the previous onboard map cannot be read back."
+        );
+        transport
+            .write(&sensei::encode_save())
+            .map_err(|error| format!("saving: {error}"))?;
+    }
+    println!(
+        "Sent. The mouse does not acknowledge button writes; verify the side button physically.{}",
+        if options.save {
+            " Saved to the device."
+        } else {
+            " Nothing was saved: a replug restores the stored map."
+        }
+    );
+    Ok(())
+}
+
+/// Diagnostic: repeat HIDAPI enumeration in one process to expose backend
+/// lifetime bugs. Read-only; opens nothing.
+pub fn enumerate_stress(iterations: u32) -> Result<(), String> {
+    use std::time::Instant;
+    let started = Instant::now();
+    for index in 0..iterations {
+        let rows = collect().map_err(|error| error.to_string())?;
+        if index % 10 == 0 {
+            println!("iteration {index}: {} collections", rows.len());
+        }
+    }
+    println!("{iterations} enumerations in {:?}", started.elapsed());
+    Ok(())
+}
+
+/// Concurrent, read-only HIDAPI soak: several threads enumerate and open
+/// descriptor handles at once. This is the stress case that used to corrupt
+/// hidapi's global macOS IOHIDManager; all access now goes through one locked
+/// context. No report is ever written.
+pub fn soak(seconds: u64, threads: u32) -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let enumerations = Arc::new(AtomicUsize::new(0));
+    let opens = Arc::new(AtomicUsize::new(0));
+    let failures = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::new();
+
+    for _ in 0..threads.max(1) {
+        let stop = Arc::clone(&stop);
+        let enumerations = Arc::clone(&enumerations);
+        let opens = Arc::clone(&opens);
+        let failures = Arc::clone(&failures);
+        handles.push(std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                match collect() {
+                    Ok(raw) => {
+                        let inventory = classify(&raw);
+                        enumerations.fetch_add(1, Ordering::Relaxed);
+                        if let Some(path) = inventory
+                            .devices
+                            .iter()
+                            .find_map(|row| row.control_collection().map(|c| c.raw.path.clone()))
+                        {
+                            match HidapiTransport::probe_descriptor(&path) {
+                                Ok(_) => {
+                                    opens.fetch_add(1, Ordering::Relaxed);
+                                }
+                                Err(_) => {
+                                    failures.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    stop.store(true, Ordering::Relaxed);
+    for handle in handles {
+        let _ = handle.join();
+    }
+    println!(
+        "soak: {seconds}s, {threads} threads, {} enumerations, {} descriptor opens, {} failures",
+        enumerations.load(Ordering::Relaxed),
+        opens.load(Ordering::Relaxed),
+        failures.load(Ordering::Relaxed)
+    );
     Ok(())
 }

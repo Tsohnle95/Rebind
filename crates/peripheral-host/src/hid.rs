@@ -5,6 +5,7 @@
 //! testable without hardware and separates it from the model payload.
 
 use std::ffi::CString;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice};
@@ -20,6 +21,42 @@ pub struct DescriptorProbe {
     pub fingerprint: String,
 }
 
+/// HIDAPI's macOS backend keeps shared IOKit/CF state per enumeration pass.
+/// Concurrent `HidApi` instances (for example a background refresh racing a
+/// device open) can corrupt that state, so every enumeration, refresh and open
+/// in this process goes through one context guarded by this lock.
+static API: Mutex<Option<HidApi>> = Mutex::new(None);
+
+fn with_api<T>(
+    action: impl FnOnce(&mut HidApi) -> Result<T, hidapi::HidError>,
+) -> Result<T, TransportError> {
+    let mut guard = API
+        .lock()
+        .map_err(|_| TransportError::Io("HIDAPI context lock was poisoned".into()))?;
+    if guard.is_none() {
+        *guard = Some(HidApi::new().map_err(|error| TransportError::Io(error.to_string()))?);
+    }
+    let api = guard.as_mut().expect("context initialized above");
+    action(api).map_err(|error| map_error(error, Duration::ZERO))
+}
+
+/// Initialize HIDAPI on the calling thread. Must be called on the long-lived
+/// main thread before any worker enumerates: hidapi's macOS backend keeps one
+/// global IOHIDManager scheduled on the run loop of the initializing thread, so
+/// initializing from a short-lived thread leaves it bound to a dead run loop
+/// and later enumerations corrupt CoreFoundation state.
+pub fn initialize() -> Result<(), TransportError> {
+    with_api(|_| Ok::<(), hidapi::HidError>(()))
+}
+
+/// Refresh and return every HID collection. Serialized with device opens.
+pub fn enumerate_devices() -> Result<Vec<hidapi::DeviceInfo>, TransportError> {
+    with_api(|api| {
+        api.refresh_devices()?;
+        Ok(api.device_list().cloned().collect())
+    })
+}
+
 pub struct HidapiTransport {
     device: HidDevice,
     path: String,
@@ -27,12 +64,9 @@ pub struct HidapiTransport {
 
 impl HidapiTransport {
     pub fn open(path: &str) -> Result<Self, TransportError> {
-        let api = HidApi::new().map_err(|err| TransportError::Io(err.to_string()))?;
         let c_path = CString::new(path.as_bytes())
             .map_err(|_| TransportError::Malformed("device path contains a NUL byte".into()))?;
-        let device = api
-            .open_path(c_path.as_c_str())
-            .map_err(|err| map_error(err, Duration::ZERO))?;
+        let device = with_api(|api| api.open_path(c_path.as_c_str()))?;
         Ok(Self {
             device,
             path: path.to_owned(),

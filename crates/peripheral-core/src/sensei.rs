@@ -258,6 +258,54 @@ pub fn encode_save() -> Report {
     Report::new(ReportKind::Output, 0, [0x59, 0x00])
 }
 
+/// Portable Sensei settings that can be applied in one ordered transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub logo: Rgb,
+    pub wheel: Rgb,
+    pub dpi_preset_1: u16,
+    pub dpi_preset_2: u16,
+    pub buttons: Option<ButtonMap>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            logo: Rgb::BLACK,
+            wheel: Rgb::BLACK,
+            dpi_preset_1: 800,
+            dpi_preset_2: 1600,
+            buttons: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Ordered Apply transaction: both DPI presets, both lighting zones, then
+    /// the complete button map if one is managed. A Save is deliberately not
+    /// included; persistence is a separate, explicit action.
+    pub fn encode_apply(&self) -> Result<Vec<Report>, CodecError> {
+        let mut reports = vec![
+            encode_dpi_preset(DpiPreset::One, self.dpi_preset_1)?,
+            encode_dpi_preset(DpiPreset::Two, self.dpi_preset_2)?,
+            encode_static_lighting(LedZone::Logo, self.logo),
+            encode_static_lighting(LedZone::Wheel, self.wheel),
+        ];
+        if let Some(buttons) = &self.buttons {
+            reports.push(buttons.encode()?);
+        }
+        Ok(reports)
+    }
+
+    /// Preview only the lighting zones; a preview never touches DPI or buttons.
+    pub fn encode_preview(&self) -> Vec<Report> {
+        vec![
+            encode_static_lighting(LedZone::Logo, self.logo),
+            encode_static_lighting(LedZone::Wheel, self.wheel),
+        ]
+    }
+}
+
 /// Read-only firmware query.
 pub fn encode_firmware_query() -> Report {
     Report::new(ReportKind::Output, 0, [0x90, 0x00])
@@ -397,6 +445,42 @@ mod tests {
         assert!(version.bcd_valid);
         assert_eq!(version.display(), "1.24");
         assert_eq!(FirmwareVersion::parse(&[0x24]), None);
+    }
+
+    #[test]
+    fn apply_plan_is_ordered_and_preview_is_lighting_only() {
+        let settings = Settings {
+            logo: Rgb::RED,
+            wheel: Rgb::BLUE,
+            dpi_preset_1: 800,
+            dpi_preset_2: 1600,
+            buttons: None,
+        };
+        let apply = settings.encode_apply().unwrap();
+        assert_eq!(apply.len(), 4);
+        assert_eq!(apply[0].payload, [0x53, 0x00, 0x01, 0x07, 0x00, 0x42]);
+        assert_eq!(apply[1].payload, [0x53, 0x00, 0x02, 0x0f, 0x00, 0x42]);
+        assert_eq!(apply[2].payload[..3], [0x5b, 0x00, 0x00]);
+        assert_eq!(apply[3].payload[..3], [0x5b, 0x00, 0x01]);
+
+        let preview = settings.encode_preview();
+        assert_eq!(preview.len(), 2);
+        assert!(preview.iter().all(|r| r.kind == ReportKind::Feature));
+
+        let with_buttons = Settings {
+            buttons: Some(ButtonMap::default_map()),
+            ..settings.clone()
+        };
+        assert_eq!(with_buttons.encode_apply().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn apply_plan_rejects_invalid_dpi_before_sending_anything() {
+        let settings = Settings {
+            dpi_preset_1: 850,
+            ..Settings::default()
+        };
+        assert!(settings.encode_apply().is_err());
     }
 
     #[test]

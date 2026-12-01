@@ -15,6 +15,14 @@ path = "src/main.rs"
 peripheral-core = { workspace = true }
 peripheral-host = { path = "../peripheral-host" }
 slint = { workspace = true }
+libc = "0.2"
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSScreen"] }

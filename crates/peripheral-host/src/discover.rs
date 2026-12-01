@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, thiserror::Error)]
 pub enum DiscoverError {
     #[error("HIDAPI enumeration failed: {0}")]
-    Hid(#[from] hidapi::HidError),
+    Hid(#[from] peripheral_core::TransportError),
     #[error(transparent)]
     Descriptor(#[from] DescriptorError),
 }
@@ -70,9 +70,9 @@ impl RawCollection {
 
 /// Collect every HID collection visible to the OS. Read-only.
 pub fn collect() -> Result<Vec<RawCollection>, DiscoverError> {
-    let api = hidapi::HidApi::new()?;
-    Ok(api
-        .device_list()
+    let devices = crate::hid::enumerate_devices()?;
+    Ok(devices
+        .iter()
         .map(|info| {
             let serial = info.serial_number();
             RawCollection {

@@ -1,7 +1,9 @@
-// Single-window configurator. Card 01/02: read-only device list and
-// diagnostics. Controls appear as each capability passes hardware acceptance.
+// Single-window configurator. The device list shows only discovered
+// hardware; the right panel shows only the selected model's verified
+// controls. Every control is a standard Slint widget so keyboard navigation
+// and screen readers work without custom hit targets.
 
-import { Button, HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, HorizontalBox, LineEdit, ListView, ScrollView, SpinBox, VerticalBox } from "std-widgets.slint";
 
 export struct DeviceEntry {
     title: string,
@@ -9,12 +11,67 @@ export struct DeviceEntry {
     ready: bool,
 }
 
+component RgbRow inherits HorizontalBox {
+    in property <string> label;
+    in-out property <int> red;
+    in-out property <int> green;
+    in-out property <int> blue;
+    callback changed;
+
+    spacing: 6px;
+    Text {
+        text: root.label;
+        width: 92px;
+        vertical-alignment: center;
+        accessible-role: text;
+    }
+    SpinBox {
+        width: 70px;
+        minimum: 0;
+        maximum: 255;
+        step-size: 1;
+        value: root.red;
+        edited(v) => {
+            root.red = v;
+            root.changed();
+        }
+    }
+    SpinBox {
+        width: 70px;
+        minimum: 0;
+        maximum: 255;
+        step-size: 1;
+        value: root.green;
+        edited(v) => {
+            root.green = v;
+            root.changed();
+        }
+    }
+    SpinBox {
+        width: 70px;
+        minimum: 0;
+        maximum: 255;
+        step-size: 1;
+        value: root.blue;
+        edited(v) => {
+            root.blue = v;
+            root.changed();
+        }
+    }
+    Text {
+        text: "R \{root.red}  G \{root.green}  B \{root.blue}";
+        vertical-alignment: center;
+        color: #5c5f6b;
+        font-size: 11px;
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
-    preferred-width: 960px;
-    preferred-height: 640px;
-    min-width: 720px;
-    min-height: 480px;
+    preferred-width: 1020px;
+    preferred-height: 700px;
+    min-width: 820px;
+    min-height: 540px;
 
     in property <[DeviceEntry]> devices;
     in-out property <int> selected-index: -1;
@@ -22,9 +79,38 @@ export component AppWindow inherits Window {
     in-out property <string> status;
     in property <string> platform-label;
 
+    in-out property <bool> has-selection: false;
+    in-out property <bool> is-sensei: false;
+    in-out property <bool> is-k95: false;
+    in property <bool> busy: false;
+
+    in-out property <int> logo-red: 0;
+    in-out property <int> logo-green: 0;
+    in-out property <int> logo-blue: 0;
+    in-out property <int> wheel-red: 0;
+    in-out property <int> wheel-green: 0;
+    in-out property <int> wheel-blue: 0;
+    in-out property <int> dpi1: 800;
+    in-out property <int> dpi2: 1600;
+    in-out property <int> kb-red: 0;
+    in-out property <int> kb-green: 0;
+    in-out property <int> kb-blue: 0;
+
+    in-out property <bool> k95-lighting-active: false;
+    in-out property <bool> save-ack: false;
+    in-out property <string> profile-name: "";
+    in-out property <string> last-applied: "Nothing applied yet.";
+    in-out property <bool> dirty: false;
+
     callback refresh();
     callback probe();
     callback select(int);
+    callback preview();
+    callback apply();
+    callback save-to-device();
+    callback undo();
+    callback save-profile();
+    callback stop-k95-lighting();
 
     VerticalBox {
         padding: 16px;
@@ -37,6 +123,7 @@ export component AppWindow inherits Window {
                 font-size: 20px;
                 font-weight: 700;
                 vertical-alignment: center;
+                accessible-role: text;
             }
             Rectangle {
                 horizontal-stretch: 1;
@@ -49,12 +136,14 @@ export component AppWindow inherits Window {
             }
             Button {
                 text: "Probe descriptors";
+                enabled: !root.busy;
                 clicked => {
                     root.probe();
                 }
             }
             Button {
                 text: "Refresh";
+                enabled: !root.busy;
                 clicked => {
                     root.refresh();
                 }
@@ -65,7 +154,7 @@ export component AppWindow inherits Window {
             spacing: 16px;
 
             Rectangle {
-                width: 320px;
+                width: 300px;
                 border-radius: 8px;
                 background: #f2f3f7;
                 border-width: 1px;
@@ -81,6 +170,7 @@ export component AppWindow inherits Window {
                             y: 8px;
                             text: entry.title;
                             font-weight: 600;
+                            accessible-role: text;
                         }
                         Text {
                             x: 10px;
@@ -90,6 +180,8 @@ export component AppWindow inherits Window {
                             color: #5c5f6b;
                         }
                         TouchArea {
+                            accessible-role: button;
+                            accessible-label: entry.title;
                             clicked => {
                                 root.select(i);
                             }
@@ -104,14 +196,218 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 border-color: #dfe1e8;
 
-                Text {
-                    x: 14px;
-                    y: 12px;
-                    width: parent.width - 28px;
-                    height: parent.height - 24px;
-                    text: root.details;
-                    wrap: word-wrap;
-                    font-size: 13px;
+                ScrollView {
+                    VerticalBox {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        Text {
+                            text: root.details;
+                            wrap: word-wrap;
+                            font-size: 12px;
+                            color: #33343a;
+                            accessible-role: text;
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: #e4e6ec;
+                        }
+
+                        if root.is-sensei : VerticalBox {
+                            spacing: 8px;
+                            Text {
+                                text: "Lighting";
+                                font-weight: 700;
+                                accessible-role: text;
+                            }
+                            RgbRow {
+                                label: "Logo";
+                                red <=> root.logo-red;
+                                green <=> root.logo-green;
+                                blue <=> root.logo-blue;
+                                changed => {
+                                    root.dirty = true;
+                                }
+                            }
+                            RgbRow {
+                                label: "Wheel";
+                                red <=> root.wheel-red;
+                                green <=> root.wheel-green;
+                                blue <=> root.wheel-blue;
+                                changed => {
+                                    root.dirty = true;
+                                }
+                            }
+
+                            Text {
+                                text: "Sensor DPI";
+                                font-weight: 700;
+                                accessible-role: text;
+                            }
+                            HorizontalBox {
+                                spacing: 10px;
+                                Text {
+                                    text: "Preset 1";
+                                    width: 92px;
+                                    vertical-alignment: center;
+                                }
+                                SpinBox {
+                                    width: 110px;
+                                    minimum: 100;
+                                    maximum: 12000;
+                                    step-size: 100;
+                                    value: root.dpi1;
+                                    edited(v) => {
+                                        root.dpi1 = v;
+                                        root.dirty = true;
+                                    }
+                                }
+                                Text {
+                                    text: "Preset 2";
+                                    width: 92px;
+                                    vertical-alignment: center;
+                                }
+                                SpinBox {
+                                    width: 110px;
+                                    minimum: 100;
+                                    maximum: 12000;
+                                    step-size: 100;
+                                    value: root.dpi2;
+                                    edited(v) => {
+                                        root.dpi2 = v;
+                                        root.dirty = true;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: "Button remapping is not offered yet: the eight-button table is implemented and fixture-tested, but the physical side-button acceptance check is still pending.";
+                                wrap: word-wrap;
+                                font-size: 11px;
+                                color: #6b4e16;
+                            }
+                        }
+
+                        if root.is-k95 : VerticalBox {
+                            spacing: 8px;
+                            Text {
+                                text: "Static keyboard colour";
+                                font-weight: 700;
+                                accessible-role: text;
+                            }
+                            RgbRow {
+                                label: "All keys";
+                                red <=> root.kb-red;
+                                green <=> root.kb-green;
+                                blue <=> root.kb-blue;
+                                changed => {
+                                    root.dirty = true;
+                                }
+                            }
+                            Text {
+                                text: "Software lighting mode: the colour is shown while this app is running and is removed when it quits. Onboard save is not offered because this model has no documented, restorable save format.";
+                                wrap: word-wrap;
+                                font-size: 11px;
+                                color: #6b4e16;
+                            }
+                            HorizontalBox {
+                                spacing: 8px;
+                                Button {
+                                    text: "Stop lighting now";
+                                    enabled: root.k95-lighting-active && !root.busy;
+                                    clicked => {
+                                        root.stop-k95-lighting();
+                                    }
+                                }
+                                Text {
+                                    text: root.k95-lighting-active ? "software lighting active" : "onboard lighting";
+                                    vertical-alignment: center;
+                                    font-size: 11px;
+                                    color: #5c5f6b;
+                                }
+                            }
+                        }
+
+                        if !root.has-selection : Text {
+                            text: "Select a supported device. Unknown or ambiguous devices are discovery-only and never written.";
+                            wrap: word-wrap;
+                            color: #5c5f6b;
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: #e4e6ec;
+                        }
+
+                        HorizontalBox {
+                            spacing: 8px;
+                            Button {
+                                text: "Preview colour";
+                                enabled: root.is-sensei && !root.busy;
+                                clicked => {
+                                    root.preview();
+                                }
+                            }
+                            Button {
+                                text: "Apply";
+                                enabled: root.has-selection && !root.busy && root.dirty;
+                                clicked => {
+                                    root.apply();
+                                }
+                            }
+                            Button {
+                                text: "Undo changes";
+                                enabled: root.dirty && !root.busy;
+                                clicked => {
+                                    root.undo();
+                                }
+                            }
+                        }
+
+                        if root.is-sensei : HorizontalBox {
+                            spacing: 8px;
+                            CheckBox {
+                                text: "I understand Save overwrites onboard settings";
+                                checked <=> root.save-ack;
+                            }
+                            Button {
+                                text: "Save to device";
+                                enabled: root.save-ack && !root.busy;
+                                clicked => {
+                                    root.save-to-device();
+                                }
+                            }
+                        }
+
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text {
+                                text: "Profile";
+                                width: 60px;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.profile-name;
+                                width: 180px;
+                                placeholder-text: "Default";
+                            }
+                            Button {
+                                text: "Save profile";
+                                enabled: root.has-selection && !root.busy;
+                                clicked => {
+                                    root.save-profile();
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.last-applied;
+                            wrap: word-wrap;
+                            font-size: 12px;
+                            color: #2c5b2c;
+                        }
+                    }
                 }
             }
         }
@@ -121,6 +417,7 @@ export component AppWindow inherits Window {
             color: #4a4d57;
             font-size: 12px;
             wrap: word-wrap;
+            accessible-role: text;
         }
     }
 }

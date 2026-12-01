@@ -14,44 +14,70 @@ Windows and Linux hardware releases are later milestones.
 The living checkpoint is [STATUS.md](STATUS.md); the plan is
 [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). Evidence lives in
 [evidence/](evidence/), with source pins and licence obligations in
-[evidence/sources.md](evidence/sources.md).
+[evidence/sources.md](evidence/sources.md), the capability/transport table in
+[evidence/capability-transport-table.md](evidence/capability-transport-table.md)
+and the release matrix in [evidence/acceptance-matrix.md](evidence/acceptance-matrix.md).
 
-Supported hardware (claimed only once physically verified):
+What the window offers today:
 
-| Device | USB ID | Features |
+| Device | Controls | Physical status |
 |---|---|---|
-| SteelSeries Sensei 310 | `1038:1722` | logo + wheel RGB, two DPI presets, eight-button remap, save |
-| Corsair K95 RGB Platinum | `1b1c:1b2d` | static whole-keyboard RGB |
+| SteelSeries Sensei 310 (`1038:1722`) | logo + wheel colour, DPI presets 1/2, preview, apply, undo, explicit Save to device, profile save/load | codecs and USB transfers tested; owner-observed colour/DPI check pending |
+| Corsair K95 RGB Platinum (`1b1c:1b2d`) | static whole-keyboard colour, stop lighting, profile save/load | codec and identity query tested; owner-observed lighting check pending |
+
+Deliberately **not** offered: K95 onboard save (no documented, restorable
+format), K95 hardware key remapping (the firmware has no key→key field), G-key
+bindings, per-key lighting/LightEdge zones, and Sensei button remapping in the
+window (the full eight-button codec exists and is fixture-tested but its physical
+check is pending). The CLI can apply a button map for that check.
+
+K95 software lighting is host-owned RAM state: it is shown only while the app
+runs, and the app sends the documented exit sequence when it quits. If the
+process is killed, unplug/replug the keyboard or run `periferal k95-leave --yes`.
 
 ## Build and test
 
 ```sh
-cargo test --workspace --locked        # hardware-free fixtures, all OSes
+cargo test --workspace --locked          # hardware-free fixtures, all OSes
 cargo build --workspace --release --locked
-cargo run -p configurator              # the window
+cargo run -p configurator                # the window
 ./target/release/periferal inventory --probe   # read-only diagnostics
+./scripts/package-macos.sh               # dist/Peripheral Configurator.app
 ```
 
-Toolchain: stable Rust 1.98.1 (`rust-toolchain.toml`); dependencies pinned in
+Toolchain: Rust 1.98.1 (`rust-toolchain.toml`); dependencies pinned in
 `Cargo.lock`. Native dependencies: none beyond the C hidapi bundled by the
-`hidapi` crate (built with `cc`); Linux uses the static hidraw backend, Windows
-uses the HIDAPI HID backend, macOS opens shared (non-seizing) devices.
+`hidapi` crate (built with `cc`). Linux uses the static hidraw backend, Windows
+the HIDAPI HID backend, and macOS opens shared (non-seizing) devices.
 
 In this sandboxed development environment `~/.cargo` and `~/.rustup` are not
 writable, so `source scripts/env.sh` selects the installed stable toolchain and
 caches crates inside `.cargo-home/`. CI and normal machines do not need it.
 
-## Layout
+## Command-line tools
 
-```
-crates/peripheral-core   pure: ids/capabilities, HID descriptor parser,
-                         Sensei/K95 codecs, transport trait + fake, profiles
-crates/peripheral-host   HIDAPI enumeration/transport, device notifications,
-                         one-writer session, per-user profile storage
-crates/periferal-cli     read-only inventory/diagnostics and hardware probes
-crates/configurator      Slint window (Winit backend, software renderer)
-evidence/                sanitized inventory, descriptors, measurements
-```
+| Command | What it does |
+|---|---|
+| `periferal inventory [--probe] [--evidence dir]` | read-only HID inventory; `--probe` opens each collection in shared mode and reads its report descriptor |
+| `periferal fw` | read-only firmware/identity queries for both devices |
+| `periferal sensei-apply --logo '#00ff00' --wheel '#0000ff' --dpi1 800 --dpi2 1600 [--save] [--yes]` | ordered DPI + lighting transaction; Save is separate and writes flash |
+| `periferal sensei-logo --color '#00ff00' --hold 20 [--then '#ff0000'] [--yes]` | temporary logo colour with replug/`--then` restore |
+| `periferal sensei-button --index 5 --keyboard 0x68 [--save] [--yes]` | full eight-button map with one change |
+| `periferal k95-color --color '#0000ff' --hold 20 [--yes]` | enter software lighting mode, show a colour, then always send the exit sequence |
+| `periferal k95-leave [--yes]` | send the exit sequence after an interrupted test |
+| `periferal k95-keymap --list \| --set <src> <dst> \| --restore [--yes]` | macOS host-only key remap via the documented `UserKeyMapping` service property; only this app's entries are removed |
+| `periferal k95-debug` | transport experiment for the vendor collection (read-only identity query) |
+
+Every write requires `--yes`; `--dry-run` prints the exact bytes and sends
+nothing.
+
+## Measurement
+
+`periferal-ui --bench-json <file> --bench-idle-seconds <s>` writes an on-machine
+measurement (first usable window, physical footprint, event-loop latency,
+simulated sessions, idle CPU/worker commands) and exits. `--self-check` opens,
+applies inventory, joins the device worker and exits 0. Automated runs place the
+window on a secondary display so they do not take over the main one.
 
 ## Privacy and evidence rules
 

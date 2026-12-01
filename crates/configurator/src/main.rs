@@ -1,42 +1,261 @@
 //! Single-window configurator (Slint, Winit backend, software renderer).
 //!
-//! Card 02 scope: enumerate in the background, refresh on IOKit device
-//! notifications, and probe report descriptors lazily on a worker thread.
-//! Nothing in this binary writes to a device yet; controls are added as each
-//! capability passes physical acceptance.
+//! Discovery and descriptor probing run on worker threads; every HID write
+//! goes through one device worker so only one handle writes at a time. The
+//! window shows only controls whose protocol path exists; physical acceptance
+//! status is stated in the UI and tracked in STATUS.md.
+
+mod bench;
+mod worker;
 
 slint::include_modules!();
 
-use std::rc::Rc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use peripheral_core::hid_report::ReportDescriptor;
-use peripheral_host::HidapiTransport;
+use peripheral_core::profile::{
+    K95Settings, Profile, ProfileStore, SenseiSettings as SenseiProfileSettings, Settings,
+};
+use peripheral_core::sensei::Settings as SenseiSettings;
+use peripheral_core::{Model, Rgb};
 use peripheral_host::discover::{AccessState, DeviceRow, DeviceState, Inventory};
 use peripheral_host::notify::{DeviceEvent, DeviceWatcher};
-use peripheral_host::{classify, collect};
+use peripheral_host::store::{config_root, load_json_opt, write_atomic};
+use peripheral_host::{HidapiTransport, classify, collect};
+
+use worker::{Command, Event, spawn_worker};
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 const POLL_BACKSTOP: Duration = Duration::from_secs(10);
 
-struct ProbeResult {
-    key: String,
-    access: AccessState,
-    reports: Option<ReportDescriptor>,
-    raw: Option<Vec<u8>>,
-    error: Option<String>,
+#[derive(Clone)]
+enum Applied {
+    Sensei(SenseiSettings),
+    K95(Rgb),
 }
 
-#[derive(Default)]
 struct AppState {
     inventory: Inventory,
     selected: Option<usize>,
     busy: bool,
     last_refresh: Option<Instant>,
+    profiles: ProfileStore,
+    profile_path: PathBuf,
+    logo: Rgb,
+    wheel: Rgb,
+    dpi1: u16,
+    dpi2: u16,
+    keyboard: Rgb,
+    dirty: bool,
+    k95_active: bool,
+    last_applied: Option<Applied>,
+    profile_name: String,
+    profile_warning: String,
+    first_inventory_at: Option<Instant>,
+    shutting_down: Arc<AtomicBool>,
+    active_jobs: Arc<AtomicUsize>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        let profile_path = config_root().join("profiles.json");
+        let mut warnings = Vec::new();
+        let profiles = match load_json_opt::<ProfileStore>(&profile_path) {
+            Ok(Some(store)) => store,
+            Ok(None) => ProfileStore::new(),
+            Err(error) => {
+                warnings.push(format!(
+                    "profiles.json could not be read ({error}); starting with an empty profile set \
+                     and leaving the old file untouched"
+                ));
+                ProfileStore::new()
+            }
+        };
+        let issues = profiles.validate();
+        if !issues.is_empty() {
+            warnings.push(format!(
+                "{} stored profile(s) failed validation",
+                issues.len()
+            ));
+        }
+        Self {
+            inventory: Inventory::default(),
+            selected: None,
+            busy: false,
+            last_refresh: None,
+            profiles,
+            profile_path,
+            logo: Rgb::BLACK,
+            wheel: Rgb::BLACK,
+            dpi1: 800,
+            dpi2: 1600,
+            keyboard: Rgb::BLACK,
+            dirty: false,
+            k95_active: false,
+            last_applied: None,
+            profile_name: "Default".to_string(),
+            profile_warning: warnings.join(" "),
+            first_inventory_at: None,
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            active_jobs: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn selected_model(&self) -> Option<Model> {
+        self.selected
+            .and_then(|index| self.inventory.devices.get(index))
+            .map(|row| row.model)
+    }
+
+    fn selected_row(&self) -> Option<&DeviceRow> {
+        self.selected
+            .and_then(|index| self.inventory.devices.get(index))
+    }
+
+    fn control_path(&self) -> Option<String> {
+        self.selected_row()
+            .and_then(|row| row.control_collection())
+            .map(|collection| collection.raw.path.clone())
+    }
+
+    fn sensei_settings(&self) -> SenseiSettings {
+        SenseiSettings {
+            logo: self.logo,
+            wheel: self.wheel,
+            dpi_preset_1: self.dpi1,
+            dpi_preset_2: self.dpi2,
+            buttons: None,
+        }
+    }
+
+    fn load_profile(&mut self, model: Model) {
+        let id = format!("default-{}", model.slug());
+        let profile = self
+            .profiles
+            .get(&id)
+            .cloned()
+            .or_else(|| self.profiles.profiles_for(model).next().cloned());
+        if let Some(profile) = profile {
+            match profile.settings {
+                Settings::Sensei310(settings) => {
+                    self.logo = settings.logo;
+                    self.wheel = settings.wheel;
+                    self.dpi1 = settings.dpi_preset_1;
+                    self.dpi2 = settings.dpi_preset_2;
+                }
+                Settings::K95Platinum(settings) => {
+                    self.keyboard = settings.static_color;
+                }
+            }
+            self.profile_name = profile.name;
+        } else {
+            self.logo = Rgb::BLACK;
+            self.wheel = Rgb::BLACK;
+            self.dpi1 = 800;
+            self.dpi2 = 1600;
+            self.keyboard = Rgb::BLACK;
+            self.profile_name = "Default".to_string();
+        }
+        self.dirty = false;
+        self.last_applied = None;
+    }
+
+    fn save_profile(&mut self) -> Result<String, String> {
+        let model = self
+            .selected_model()
+            .ok_or("select a device before saving a profile")?;
+        let name = if self.profile_name.trim().is_empty() {
+            "Default".to_string()
+        } else {
+            self.profile_name.trim().to_string()
+        };
+        let settings = match model {
+            Model::Sensei310 => Settings::Sensei310(SenseiProfileSettings {
+                logo: self.logo,
+                wheel: self.wheel,
+                dpi_preset_1: self.dpi1,
+                dpi_preset_2: self.dpi2,
+            }),
+            Model::K95Platinum => Settings::K95Platinum(K95Settings {
+                static_color: self.keyboard,
+            }),
+        };
+        let profile = Profile::new(format!("default-{}", model.slug()), name, settings);
+        self.profiles
+            .upsert(profile)
+            .map_err(|error| error.to_string())?;
+        let json = self.profiles.to_json().map_err(|error| error.to_string())?;
+        write_atomic(&self.profile_path, json.as_bytes())
+            .map_err(|error| format!("writing {}: {error}", self.profile_path.display()))?;
+        Ok(format!(
+            "Profile saved to {} (schema {}).",
+            self.profile_path.display(),
+            self.profiles.schema_version
+        ))
+    }
+
+    fn undo(&mut self) {
+        if let Some(applied) = &self.last_applied {
+            match applied {
+                Applied::Sensei(settings) => {
+                    self.logo = settings.logo;
+                    self.wheel = settings.wheel;
+                    self.dpi1 = settings.dpi_preset_1;
+                    self.dpi2 = settings.dpi_preset_2;
+                }
+                Applied::K95(color) => self.keyboard = *color,
+            }
+        }
+        self.dirty = false;
+    }
+}
+
+#[derive(Default)]
+struct BenchArgs {
+    json: Option<String>,
+    idle_seconds: u64,
+    self_check: bool,
+}
+
+fn parse_bench_args() -> BenchArgs {
+    let mut args = BenchArgs {
+        idle_seconds: 5,
+        ..BenchArgs::default()
+    };
+    let mut iter = std::env::args().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--bench-json" => args.json = iter.next(),
+            "--bench-idle-seconds" => {
+                if let Some(value) = iter.next() {
+                    args.idle_seconds = value.parse().unwrap_or(5);
+                }
+            }
+            "--self-check" => args.self_check = true,
+            _ => {}
+        }
+    }
+    args
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let bench_args = parse_bench_args();
+    if std::env::args().any(|arg| arg == "--list-displays") {
+        for (name, x, y, width, height) in list_screens() {
+            println!("{name}: origin ({x}, {y}) size {width}x{height}");
+        }
+        return Ok(());
+    }
+    let started = Instant::now();
+    // HIDAPI must be initialized on this long-lived thread before any worker
+    // enumeration; its macOS backend binds a global IOHIDManager to this run
+    // loop.
+    if let Err(error) = peripheral_host::hid::initialize() {
+        eprintln!("warning: HIDAPI initialization failed: {error}");
+    }
     let ui = AppWindow::new()?;
     ui.set_platform_label(
         format!(
@@ -48,46 +267,28 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
 
-    let state: Arc<Mutex<AppState>> = Arc::new(Mutex::new(AppState::default()));
-
-    let refresh_ui = ui.as_weak();
-    let refresh_state = Arc::clone(&state);
-    ui.on_refresh(move || {
-        if let Some(ui) = refresh_ui.upgrade() {
-            start_refresh(&ui, &refresh_state);
+    let state = Arc::new(Mutex::new(AppState::new()));
+    let (mut worker, events) = match spawn_worker() {
+        Ok((worker, events)) => (worker, events),
+        Err(error) => {
+            eprintln!("error: {error}");
+            return Ok(());
         }
-    });
+    };
+    let command_tx = worker.sender();
+    let worker_commands = Arc::new(AtomicU64::new(0));
 
-    let probe_ui = ui.as_weak();
-    let probe_state = Arc::clone(&state);
-    ui.on_probe(move || {
-        if let Some(ui) = probe_ui.upgrade() {
-            start_probe(&ui, &probe_state);
-        }
-    });
-
-    let select_ui = ui.as_weak();
-    let select_state = Arc::clone(&state);
-    ui.on_select(move |index| {
-        if let Some(ui) = select_ui.upgrade() {
-            let mut state = select_state.lock().unwrap();
-            state.selected = usize::try_from(index).ok();
-            let details = state
-                .selected
-                .and_then(|i| state.inventory.devices.get(i))
-                .map(describe_device)
-                .unwrap_or_else(|| "Select a device to see its matched collections.".to_string());
-            let selected = state.selected.map(|i| i as i32).unwrap_or(-1);
-            drop(state);
-            ui.set_selected_index(selected);
-            ui.set_details(details.into());
-        }
-    });
-
+    install_callbacks(&ui, &state, &command_tx, &worker_commands);
     start_refresh(&ui, &state);
 
-    // Native attach/detach notifications. A timer drains them because Slint's
-    // event loop owns the main thread.
+    let initial_warning = {
+        let state = state.lock().unwrap();
+        state.profile_warning.clone()
+    };
+    if !initial_warning.is_empty() {
+        ui.set_status(initial_warning.into());
+    }
+
     let watcher = DeviceWatcher::spawn();
     let timer_ui = ui.as_weak();
     let timer_state = Arc::clone(&state);
@@ -95,11 +296,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(250),
+        Duration::from_millis(200),
         move || {
             let Some(ui) = timer_ui.upgrade() else {
                 return;
             };
+            drain_events(&ui, &timer_state, &events);
+
             match watcher.drain() {
                 Some(DeviceEvent::Changed) => changed_at = Some(Instant::now()),
                 Some(DeviceEvent::Poll) => {
@@ -122,29 +325,552 @@ fn main() -> Result<(), slint::PlatformError> {
         },
     );
 
+    // Measurement self-check: wait for the first inventory, then measure and
+    // quit through the normal window-close path so shutdown is exercised.
+    let bench_timer = slint::Timer::default();
+    if bench_args.json.is_some() || bench_args.self_check {
+        let bench_ui = ui.as_weak();
+        let bench_state = Arc::clone(&state);
+        let fired = Arc::new(AtomicBool::new(false));
+        let json = bench_args.json.clone();
+        let idle_seconds = bench_args.idle_seconds;
+        let commands = Arc::clone(&worker_commands);
+        bench_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(250),
+            move || {
+                let (ready, first_ms, devices, unknown) = {
+                    let guard = bench_state.lock().unwrap();
+                    (
+                        guard.first_inventory_at.is_some(),
+                        guard
+                            .first_inventory_at
+                            .map(|at| at.saturating_duration_since(started).as_millis()),
+                        guard.inventory.devices.len(),
+                        guard.inventory.unknown.len(),
+                    )
+                };
+                if !ready || started.elapsed() < Duration::from_secs(1) {
+                    return;
+                }
+                if fired.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let weak = bench_ui.clone();
+                let commands = Arc::clone(&commands);
+                let json = json.clone();
+                std::thread::spawn(move || match json {
+                    Some(path) => bench::run(
+                        &bench::Config {
+                            json_path: path,
+                            idle_seconds,
+                        },
+                        weak,
+                        started,
+                        first_ms,
+                        devices,
+                        unknown,
+                        commands,
+                    ),
+                    None => {
+                        let _ = slint::invoke_from_event_loop(|| {
+                            let _ = slint::quit_event_loop();
+                        });
+                    }
+                });
+            },
+        );
+    }
+
+    if bench_args.json.is_some() || bench_args.self_check {
+        // Automated runs must not steal the owner's main display.
+        match automated_display_origin() {
+            Some((x, y, name)) => {
+                eprintln!("automated window placed on display: {name}");
+                ui.window().set_position(slint::WindowPosition::Physical(
+                    slint::PhysicalPosition::new(x + 80, y + 80),
+                ));
+            }
+            None => eprintln!(
+                "warning: no non-main display found; automated window will use the main display"
+            ),
+        }
+    }
+
     let result = ui.run();
+    state
+        .lock()
+        .unwrap()
+        .shutting_down
+        .store(true, Ordering::SeqCst);
+    // Let any in-flight HIDAPI enumeration finish before the process tears
+    // down the backend's IOKit objects.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while state.lock().unwrap().active_jobs.load(Ordering::SeqCst) > 0 && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(bench_timer);
     drop(timer);
+    worker.shutdown();
+    if bench_args.self_check {
+        println!("self-check: window shown, inventory applied, worker joined");
+    }
     result
+}
+
+fn install_callbacks(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+    worker_commands: &Arc<AtomicU64>,
+) {
+    let select_ui = ui.as_weak();
+    let select_state = Arc::clone(state);
+    ui.on_select(move |index| {
+        let Some(ui) = select_ui.upgrade() else {
+            return;
+        };
+        let mut state = select_state.lock().unwrap();
+        state.selected = usize::try_from(index).ok();
+        if let Some(model) = state.selected_model() {
+            state.load_profile(model);
+        }
+        state.dirty = false;
+        state.k95_active = false;
+        let status = match state.selected_model() {
+            Some(model) => format!(
+                "Selected {} ({}). Configure-and-apply; nothing is sent until you press Apply.",
+                model.display_name(),
+                model.usb_id()
+            ),
+            None => "Select a device.".to_string(),
+        };
+        drop(state);
+        sync_ui(&ui, &select_state);
+        ui.set_status(status.into());
+    });
+
+    let refresh_ui = ui.as_weak();
+    let refresh_state = Arc::clone(state);
+    ui.on_refresh(move || {
+        if let Some(ui) = refresh_ui.upgrade() {
+            start_refresh(&ui, &refresh_state);
+        }
+    });
+
+    let probe_ui = ui.as_weak();
+    let probe_state = Arc::clone(state);
+    ui.on_probe(move || {
+        if let Some(ui) = probe_ui.upgrade() {
+            start_probe(&ui, &probe_state);
+        }
+    });
+
+    let preview_ui = ui.as_weak();
+    let preview_state = Arc::clone(state);
+    let preview_tx = commands.clone();
+    let preview_counter = Arc::clone(worker_commands);
+    ui.on_preview(move || {
+        let Some(ui) = preview_ui.upgrade() else {
+            return;
+        };
+        sync_from_ui(&ui, &preview_state);
+        let mut state = preview_state.lock().unwrap();
+        let Some(path) = state.control_path() else {
+            ui.set_status("No writable control collection for the selected device.".into());
+            return;
+        };
+        if state.busy {
+            return;
+        }
+        let settings = state.sensei_settings();
+        if settings.encode_preview().len() != 2 {
+            ui.set_status("Preview construction failed.".into());
+            return;
+        }
+        match preview_tx.try_send(Command::SenseiPreview {
+            path,
+            settings: settings.clone(),
+        }) {
+            Ok(()) => {
+                preview_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status("Preview queued on the device worker…".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; preview not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let apply_ui = ui.as_weak();
+    let apply_state = Arc::clone(state);
+    let apply_tx = commands.clone();
+    let apply_counter = Arc::clone(worker_commands);
+    ui.on_apply(move || {
+        let Some(ui) = apply_ui.upgrade() else {
+            return;
+        };
+        sync_from_ui(&ui, &apply_state);
+        let mut state = apply_state.lock().unwrap();
+        if state.busy {
+            return;
+        }
+        let Some(model) = state.selected_model() else {
+            ui.set_status("Select a device before applying.".into());
+            return;
+        };
+        let Some(path) = state.control_path() else {
+            ui.set_status(
+                "No single writable control collection; this device stays read-only.".into(),
+            );
+            return;
+        };
+        let command = match model {
+            Model::Sensei310 => {
+                let settings = state.sensei_settings();
+                if let Err(error) = settings.encode_apply() {
+                    ui.set_status(format!("Value rejected: {error}").into());
+                    return;
+                }
+                Command::SenseiApply { path, settings }
+            }
+            Model::K95Platinum => Command::K95Color {
+                path,
+                color: state.keyboard,
+            },
+        };
+        match apply_tx.try_send(command) {
+            Ok(()) => {
+                apply_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status(
+                    "Apply queued. The worker will report transport results; the devices do not \
+                     acknowledge these writes."
+                        .into(),
+                );
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; apply not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let save_ui = ui.as_weak();
+    let save_state = Arc::clone(state);
+    let save_tx = commands.clone();
+    let save_counter = Arc::clone(worker_commands);
+    ui.on_save_to_device(move || {
+        let Some(ui) = save_ui.upgrade() else {
+            return;
+        };
+        let mut state = save_state.lock().unwrap();
+        if !ui.get_save_ack() {
+            ui.set_status("Tick the overwrite acknowledgement before saving to the device.".into());
+            return;
+        }
+        let Some(path) = state.control_path() else {
+            ui.set_status("No writable control collection.".into());
+            return;
+        };
+        match save_tx.try_send(Command::SenseiSave { path }) {
+            Ok(()) => {
+                save_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status("Save queued: this writes flash and cannot be undone.".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; save not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let undo_ui = ui.as_weak();
+    let undo_state = Arc::clone(state);
+    ui.on_undo(move || {
+        let mut state = undo_state.lock().unwrap();
+        state.undo();
+        drop(state);
+        if let Some(ui) = undo_ui.upgrade() {
+            sync_ui(&ui, &undo_state);
+            ui.set_status("Reverted to the last applied (or loaded) values.".into());
+        }
+    });
+
+    let profile_ui = ui.as_weak();
+    let profile_state = Arc::clone(state);
+    ui.on_save_profile(move || {
+        if let Some(ui) = profile_ui.upgrade() {
+            sync_from_ui(&ui, &profile_state);
+        }
+        let mut state = profile_state.lock().unwrap();
+        let result = state.save_profile();
+        drop(state);
+        if let Some(ui) = profile_ui.upgrade() {
+            match result {
+                Ok(message) => ui.set_status(message.into()),
+                Err(error) => ui.set_status(format!("Profile not saved: {error}").into()),
+            }
+        }
+    });
+
+    let stop_ui = ui.as_weak();
+    let stop_state = Arc::clone(state);
+    let stop_tx = commands.clone();
+    let stop_counter = Arc::clone(worker_commands);
+    ui.on_stop_k95_lighting(move || {
+        let mut state = stop_state.lock().unwrap();
+        match stop_tx.try_send(Command::K95Stop) {
+            Ok(()) => {
+                stop_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                if let Some(ui) = stop_ui.upgrade() {
+                    ui.set_status("Exit sequence queued.".into());
+                }
+            }
+            Err(error) => {
+                if let Some(ui) = stop_ui.upgrade() {
+                    ui.set_status(format!("Could not queue the exit sequence: {error}").into());
+                }
+            }
+        }
+    });
+}
+
+/// Copy the editable UI values into the Rust state before acting on them.
+/// Slint owns the control values while the user edits; Rust only reads them at
+/// the moment of an action, so a stale state can never be applied.
+fn sync_from_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
+    let channel = |value: i32| value.clamp(0, 255) as u8;
+    let dpi = |value: i32| (value.clamp(100, 12_000) as u16 / 100 * 100).clamp(100, 12_000);
+    let mut state = state.lock().unwrap();
+    state.logo = Rgb::new(
+        channel(ui.get_logo_red()),
+        channel(ui.get_logo_green()),
+        channel(ui.get_logo_blue()),
+    );
+    state.wheel = Rgb::new(
+        channel(ui.get_wheel_red()),
+        channel(ui.get_wheel_green()),
+        channel(ui.get_wheel_blue()),
+    );
+    state.keyboard = Rgb::new(
+        channel(ui.get_kb_red()),
+        channel(ui.get_kb_green()),
+        channel(ui.get_kb_blue()),
+    );
+    state.dpi1 = dpi(ui.get_dpi1());
+    state.dpi2 = dpi(ui.get_dpi2());
+    let name = ui.get_profile_name().to_string();
+    if !name.trim().is_empty() {
+        state.profile_name = name;
+    }
+}
+
+fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) {
+    let mut changed = false;
+    while let Ok(event) = events.try_recv() {
+        let mut guard = state.lock().unwrap();
+        guard.busy = false;
+        changed = true;
+        if event.ok {
+            if let Some(settings) = event.applied {
+                guard.logo = settings.logo;
+                guard.wheel = settings.wheel;
+                guard.dpi1 = settings.dpi_preset_1;
+                guard.dpi2 = settings.dpi_preset_2;
+                guard.last_applied = Some(Applied::Sensei(settings));
+                guard.dirty = false;
+            }
+            if event.k95_active == Some(true) {
+                guard.last_applied = Some(Applied::K95(guard.keyboard));
+                guard.k95_active = true;
+                guard.dirty = false;
+            }
+            if event.k95_active == Some(false) {
+                guard.k95_active = false;
+            }
+        }
+        drop(guard);
+        ui.set_status(format!("{}: {}", event.model.display_name(), event.message).into());
+    }
+    if changed {
+        sync_ui(ui, state);
+    }
+}
+
+fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
+    let state = state.lock().unwrap();
+    let model = state.selected_model();
+    ui.set_has_selection(model.is_some());
+    ui.set_is_sensei(model == Some(Model::Sensei310));
+    ui.set_is_k95(model == Some(Model::K95Platinum));
+    ui.set_busy(state.busy);
+    ui.set_selected_index(state.selected.map(|index| index as i32).unwrap_or(-1));
+    ui.set_logo_red(i32::from(state.logo.r));
+    ui.set_logo_green(i32::from(state.logo.g));
+    ui.set_logo_blue(i32::from(state.logo.b));
+    ui.set_wheel_red(i32::from(state.wheel.r));
+    ui.set_wheel_green(i32::from(state.wheel.g));
+    ui.set_wheel_blue(i32::from(state.wheel.b));
+    ui.set_dpi1(i32::from(state.dpi1));
+    ui.set_dpi2(i32::from(state.dpi2));
+    ui.set_kb_red(i32::from(state.keyboard.r));
+    ui.set_kb_green(i32::from(state.keyboard.g));
+    ui.set_kb_blue(i32::from(state.keyboard.b));
+    ui.set_k95_lighting_active(state.k95_active);
+    ui.set_dirty(state.dirty);
+    ui.set_profile_name(state.profile_name.clone().into());
+    ui.set_last_applied(last_applied_text(&state).into());
+    ui.set_details(
+        state
+            .selected_row()
+            .map(describe_device)
+            .unwrap_or_else(|| "Select a device to see its matched collections.".to_string())
+            .into(),
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn list_screens() -> Vec<(String, f64, f64, f64, f64)> {
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::MainThreadMarker;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    NSScreen::screens(mtm)
+        .iter()
+        .map(|screen| {
+            let frame = screen.frame();
+            (
+                screen.localizedName().to_string(),
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height,
+            )
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn list_screens() -> Vec<(String, f64, f64, f64, f64)> {
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+fn automated_display_origin() -> Option<(i32, i32, String)> {
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::MainThreadMarker;
+
+    let mtm = MainThreadMarker::new()?;
+    let main_height = NSScreen::mainScreen(mtm)
+        .map(|screen| screen.frame().size.height)
+        .unwrap_or(0.0);
+    let candidates = list_screens();
+
+    // The owner's AOC panel is the preferred surface for automated runs; fall
+    // back to any external, non-BenQ display, and never pick the built-in.
+    let chosen = candidates
+        .iter()
+        .find(|(name, ..)| {
+            let upper = name.to_uppercase();
+            upper.contains("AOC") || upper.contains("24G1")
+        })
+        .or_else(|| {
+            candidates.iter().find(|(name, ..)| {
+                let upper = name.to_uppercase();
+                !upper.contains("BENQ")
+                    && !upper.contains("COLOR LCD")
+                    && !upper.contains("BUILT-IN")
+                    && !upper.contains("LIQUID RETINA")
+            })
+        })?;
+
+    let (name, x, y, _, height) = chosen;
+    // Cocoa frames are bottom-left based; winit window positions are top-left
+    // based with the main screen's top edge at zero.
+    let top = main_height - (y + height);
+    Some((*x as i32, top as i32, name.clone()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn automated_display_origin() -> Option<(i32, i32, String)> {
+    None
+}
+
+fn last_applied_text(state: &AppState) -> String {
+    match &state.last_applied {
+        None => "Nothing applied in this session.".to_string(),
+        Some(Applied::Sensei(settings)) => format!(
+            "Last applied: logo {}, wheel {}, DPI {} / {}. Submission only; no hardware readback.",
+            settings.logo.to_hex(),
+            settings.wheel.to_hex(),
+            settings.dpi_preset_1,
+            settings.dpi_preset_2
+        ),
+        Some(Applied::K95(color)) => format!(
+            "Last applied: static keyboard colour {}. Removed when the app quits.",
+            color.to_hex()
+        ),
+    }
+}
+
+/// Keeps the process alive during an in-flight HIDAPI enumeration so the
+/// backend's IOKit manager is never torn down mid-scan.
+struct JobGuard(Arc<AtomicUsize>);
+
+impl JobGuard {
+    fn begin(jobs: &Arc<AtomicUsize>) -> Self {
+        jobs.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(jobs))
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     if state.lock().unwrap().busy {
         return;
     }
-    state.lock().unwrap().busy = true;
+    {
+        let mut guard = state.lock().unwrap();
+        if guard.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        guard.busy = true;
+    }
     ui.set_status("Enumerating HID collections…".into());
 
     let weak = ui.as_weak();
     let state = Arc::clone(state);
+    let jobs = Arc::clone(&state.lock().unwrap().active_jobs);
     std::thread::spawn(move || {
+        let job = JobGuard::begin(&jobs);
         let result = collect().map(|raw| classify(&raw));
+        drop(job);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let mut state = state.lock().unwrap();
-            state.busy = false;
-            state.last_refresh = Some(Instant::now());
+            let mut guard = state.lock().unwrap();
+            guard.busy = false;
+            guard.last_refresh = Some(Instant::now());
             match result {
                 Ok(inventory) => {
                     let count = inventory.devices.len();
@@ -154,44 +880,45 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         .iter()
                         .filter(|device| device.state == DeviceState::Ready)
                         .count();
-                    state.selected = state
-                        .selected
-                        .filter(|index| *index < inventory.devices.len());
-                    let selected = state.selected;
-                    let details = selected
+                    // Preserve the selection by stable identity when possible.
+                    let previous_identity = guard.selected.and_then(|index| {
+                        guard
+                            .inventory
+                            .devices
+                            .get(index)
+                            .map(|row| row.identity.clone())
+                    });
+                    let next_selected = previous_identity
+                        .and_then(|identity| {
+                            inventory
+                                .devices
+                                .iter()
+                                .position(|row| row.identity == identity)
+                        })
+                        .or_else(|| (inventory.devices.len() == 1).then_some(0));
+                    let model_changed = next_selected
                         .and_then(|index| inventory.devices.get(index))
-                        .map(describe_device)
-                        .unwrap_or_else(|| {
-                            if count == 0 {
-                                "No supported device is attached. Ordinary input is unaffected."
-                                    .to_string()
-                            } else {
-                                "Select a device to see its matched collections.".to_string()
-                            }
-                        });
-                    let entries: Vec<DeviceEntry> =
-                        inventory.devices.iter().map(device_entry).collect();
-                    state.inventory = inventory;
-                    drop(state);
-
-                    ui.set_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(
-                        entries,
-                    ))));
-                    ui.set_selected_index(selected.map(|i| i as i32).unwrap_or(-1));
-                    ui.set_details(details.into());
+                        .map(|row| row.model)
+                        != guard.selected_model();
+                    guard.selected = next_selected;
+                    if model_changed && let Some(model) = guard.selected_model() {
+                        guard.load_profile(model);
+                    }
+                    guard.inventory = inventory;
+                    if guard.first_inventory_at.is_none() {
+                        guard.first_inventory_at = Some(Instant::now());
+                    }
+                    drop(guard);
+                    sync_ui(&ui, &state);
                     ui.set_status(
                         format!(
-                            "Read-only inventory: {count} supported ({ready} ready), {unknown} unknown HID \
-                             device(s). Descriptors are read only when you probe."
+                            "Read-only inventory: {count} supported ({ready} ready), {unknown} unknown \
+                             HID device(s). Descriptors are read only when you probe."
                         )
                         .into(),
                     );
                 }
                 Err(error) => {
-                    ui.set_devices(slint::ModelRc::from(Rc::new(
-                        slint::VecModel::<DeviceEntry>::default(),
-                    )));
-                    ui.set_selected_index(-1);
                     ui.set_status(format!("Inventory failed: {error}").into());
                 }
             }
@@ -226,10 +953,13 @@ fn start_probe(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
         ui.set_status("Nothing to probe: no supported device is attached.".into());
         return;
     }
-    if state.lock().unwrap().busy {
-        return;
+    {
+        let mut guard = state.lock().unwrap();
+        if guard.busy || guard.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        guard.busy = true;
     }
-    state.lock().unwrap().busy = true;
     ui.set_status(
         format!(
             "Probing {} collection(s) read-only on a worker thread…",
@@ -240,7 +970,9 @@ fn start_probe(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
 
     let weak = ui.as_weak();
     let state = Arc::clone(state);
+    let jobs = Arc::clone(&state.lock().unwrap().active_jobs);
     std::thread::spawn(move || {
+        let job = JobGuard::begin(&jobs);
         let results: Vec<ProbeResult> = targets
             .into_iter()
             .map(
@@ -274,13 +1006,14 @@ fn start_probe(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                 },
             )
             .collect();
+        drop(job);
 
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let mut state = state.lock().unwrap();
-            state.busy = false;
+            let mut guard = state.lock().unwrap();
+            guard.busy = false;
             let mut opened = 0usize;
             let mut failed = 0usize;
             for ProbeResult {
@@ -291,7 +1024,7 @@ fn start_probe(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                 error,
             } in results
             {
-                for device in &mut state.inventory.devices {
+                for device in &mut guard.inventory.devices {
                     for collection in &mut device.collections {
                         let collection_key = format!(
                             "{}|{:04x}|{:04x}|{}",
@@ -314,36 +1047,57 @@ fn start_probe(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                     }
                 }
             }
-            let details = state
-                .selected
-                .and_then(|index| state.inventory.devices.get(index))
-                .map(describe_device)
-                .unwrap_or_else(|| "Select a device to see its matched collections.".to_string());
-            drop(state);
-            ui.set_details(details.into());
+            drop(guard);
+            sync_ui(&ui, &state);
             ui.set_status(
-                format!(
-                    "Descriptor probe finished: {opened} opened read-only, {failed} failed. \
-                     Feature/output/input sizes are shown per collection."
-                )
-                .into(),
+                format!("Descriptor probe finished: {opened} opened read-only, {failed} failed.")
+                    .into(),
             );
         });
     });
 }
 
-fn device_entry(device: &DeviceRow) -> DeviceEntry {
-    DeviceEntry {
-        title: device.name.clone().into(),
-        subtitle: format!(
-            "{} · {} · {} collection(s)",
-            device.usb_id,
-            state_label(device),
-            device.collections.len()
-        )
-        .into(),
-        ready: device.state == DeviceState::Ready,
+struct ProbeResult {
+    key: String,
+    access: AccessState,
+    reports: Option<peripheral_core::hid_report::ReportDescriptor>,
+    raw: Option<Vec<u8>>,
+    error: Option<String>,
+}
+
+fn describe_device(device: &DeviceRow) -> String {
+    let mut text = String::new();
+    text.push_str(&format!("{}\n", device.name));
+    text.push_str(&format!(
+        "USB {:04x}:{:04x} · identity {}\n",
+        device.usb_id.vendor, device.usb_id.product, device.identity
+    ));
+    text.push_str(&format!("State: {}\n\n", state_label(device)));
+    for (index, collection) in device.collections.iter().enumerate() {
+        let marker = if device.control == Some(index) {
+            "control"
+        } else {
+            "       "
+        };
+        text.push_str(&format!(
+            "  {marker}  {:<8}  {:04x}:{:04x}  if {}\n            {}\n",
+            collection.role.label(),
+            collection.usage_page,
+            collection.usage,
+            collection.interface_number,
+            collection.report_summary()
+        ));
+        if !matches!(collection.access, AccessState::Unprobed) {
+            text.push_str(&format!(
+                "            access: {}\n",
+                access_text(&collection.access)
+            ));
+        }
     }
+    if device.control.is_none() {
+        text.push_str("\nNo single control collection was selected, so this row is read-only.\n");
+    }
+    text
 }
 
 fn state_label(device: &DeviceRow) -> &'static str {
@@ -354,46 +1108,9 @@ fn state_label(device: &DeviceRow) -> &'static str {
     }
 }
 
-fn describe_device(device: &DeviceRow) -> String {
-    let mut text = String::new();
-    text.push_str(&format!("{}\n", device.name));
-    text.push_str(&format!(
-        "USB {:04x}:{:04x}\n",
-        device.usb_id.vendor, device.usb_id.product
-    ));
-    text.push_str(&format!("Stable identity: {}\n", device.identity));
-    text.push_str(&format!("Serial exposed: {}\n", device.serial_present));
-    text.push_str(&format!("State: {}\n\n", state_label(device)));
-
-    text.push_str("Collections\n");
-    for (index, collection) in device.collections.iter().enumerate() {
-        let marker = if device.control == Some(index) {
-            "control"
-        } else {
-            "       "
-        };
-        text.push_str(&format!(
-            "  {marker}  {:<8}  usage {:04x}:{:04x}  interface {}\n",
-            collection.role.label(),
-            collection.usage_page,
-            collection.usage,
-            collection.interface_number
-        ));
-        text.push_str(&format!(
-            "            access: {}\n            reports: {}\n",
-            access_text(&collection.access),
-            collection.report_summary()
-        ));
-    }
-    if device.control.is_none() {
-        text.push_str("\nNo single control collection was selected, so this row is read-only.\n");
-    }
-    text
-}
-
 fn access_text(access: &AccessState) -> String {
     match access {
-        AccessState::Unprobed => "not probed (metadata only)".into(),
+        AccessState::Unprobed => "not probed".into(),
         AccessState::Opened => "opened in shared mode".into(),
         AccessState::Denied(reason) => format!("denied: {reason}"),
         AccessState::Busy(reason) => format!("busy: {reason}"),
