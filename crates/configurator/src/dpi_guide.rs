@@ -244,12 +244,19 @@ fn measure_window(
                     break;
                 }
                 if Instant::now() > deadline {
+                    if let Some(acceleration) = state.lock().unwrap().acceleration.take() {
+                        acceleration.restore();
+                    }
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui.upgrade() {
                             ui.set_status(
-                                "Pass timed out: guide the pointer all the way to END.".into(),
+                                "Pass timed out: guide the pointer all the way to END. Pointer \
+                                 acceleration was restored; click Measure again."
+                                    .into(),
                             );
-                            ui.set_can_start_1(true);
+                            ui.set_can_start_1(false);
+                            ui.set_can_start_2(false);
+                            ui.set_done(true);
                         }
                     });
                     return;
@@ -268,10 +275,15 @@ fn measure_window(
                         std::thread::sleep(Duration::from_millis(1));
                     }
                     Err(error) => {
+                        if let Some(acceleration) = state.lock().unwrap().acceleration.take() {
+                            acceleration.restore();
+                        }
                         let message = format!("pointer read failed: {error}");
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui.upgrade() {
-                                ui.set_status(message.into());
+                                ui.set_status(
+                                    format!("{message}. Pointer acceleration was restored.").into(),
+                                );
                             }
                         });
                         return;
