@@ -23,7 +23,7 @@ cargo build --workspace --release --locked
 
 | Device | Controls |
 |---|---|
-| SteelSeries Sensei 310 (`1038:1722`) | logo RGB, wheel RGB, DPI presets 1/2, preview, apply, undo, explicit Save to device (overwrite acknowledgement), profile save/load |
+| SteelSeries Sensei 310 (`1038:1722`) | logo RGB, wheel RGB, DPI presets 1/2, **Set current DPI verified by device readback**, preview, apply, undo, explicit Save to device (overwrite acknowledgement), profile save/load |
 | Corsair K95 RGB Platinum (`1b1c:1b2d`) | static whole-keyboard RGB, exit software lighting (always available), profile save/load |
 
 Defaults stored in the “Daily” profile: mouse logo + wheel `#00ff00`, DPI
@@ -31,6 +31,7 @@ Defaults stored in the “Daily” profile: mouse logo + wheel `#00ff00`, DPI
 
 ## Behaviour to know
 
+* DPI changes are written to the active preset and verified with the device's `0x92` readback; the window reports the active preset and both stored values. The active preset itself is chosen by the mouse's hardware button.
 * Sensei lighting/DPI/buttons are volatile unless **Save to device** is used;
   a replug restores the device's stored state. Save cannot be undone because
   the previous onboard values cannot be read back.
@@ -47,11 +48,12 @@ Defaults stored in the “Daily” profile: mouse logo + wheel `#00ff00`, DPI
 
 * K95 onboard save, per-key/LightEdge lighting, G-key bindings.
 * K95 hardware key remapping (absent in firmware). The macOS host-only
-  `UserKeyMapping` path was accepted by the firmware but had no typing effect on
-  macOS 27 and is **not released**.
+  `UserKeyMapping` path is now proven in a CLI test (`a`→`b`, Shift+A→B,
+  built-in keyboard unaffected, auto-restore) but remains **CLI-only and
+  experimental**, not offered in the window.
 * Sensei Save requires an explicit owner decision; not exercised for acceptance.
-* DPI raw-count doubling is **not measured or claimed** (needs a mechanical
-  motion fixture); the toggle's visible speed change is owner-observed.
+* Raw-count doubling is **not measured**; it is no longer used. DPI accuracy is
+  proved by exact readback, and the DPI button's speed change is owner-observed.
 * Remaining acceptance rows (permissions, vendor-inactive, physical replug
   batch, sleep/wake, VoiceOver, fresh-profile UI) are listed in
   [GAPS.md](GAPS.md).
