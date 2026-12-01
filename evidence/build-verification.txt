@@ -9,11 +9,10 @@ LLVM version: 22.1.8
 cargo 1.98.1 (797e8a9bc 2026-08-05)
 == format ==
 == clippy (workspace, all targets) ==
-   Compiling configurator v0.1.0 (/Users/tdawg/code-repositories/periferal-ui/crates/configurator)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.07s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.85s
 == hardware-free tests ==
    Compiling configurator v0.1.0 (/Users/tdawg/code-repositories/periferal-ui/crates/configurator)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.75s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.98s
      Running unittests src/main.rs (target/debug/deps/periferal_ui-8259803500110709)
 
 running 8 tests
@@ -23,8 +22,8 @@ test tests::undo_reverts_to_the_last_applied_values ... ok
 test tests::corrupt_profile_file_is_reported_and_left_alone ... ok
 test tests::profile_survives_a_fresh_app_state ... ok
 test worker::tests::sensei_apply_writes_dpi_then_lighting_in_order ... ok
-test worker::tests::k95_colour_writes_the_plan_and_shutdown_sends_the_exit ... ok
 test worker::tests::k95_stop_sends_the_exit_once_and_shutdown_does_not_repeat_it ... ok
+test worker::tests::k95_colour_writes_the_plan_and_shutdown_sends_the_exit ... ok
 
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
 
@@ -36,84 +35,89 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
      Running unittests src/lib.rs (target/debug/deps/peripheral_core-570f8ca68050f4a5)
 
-running 56 tests
+running 61 tests
 test codec::tests::rgb_round_trips_through_hex ... ok
-test fake::tests::disconnect_blocks_writes_and_counts_them ... ok
+test fake::tests::read_only_returns_what_fits_in_the_buffer ... ok
 test hid_report::tests::accumulates_fields_that_share_a_report_id ... ok
-test codec::tests::rgb_serializes_as_a_readable_string ... ok
-test codec::tests::hex_helpers_accept_common_separators ... ok
+test hid_report::tests::parses_numbered_vendor_reports ... ok
 test hid_report::captured_fixtures::captured_sensei_vendor_collection_has_a_large_feature_report ... ok
 test fake::tests::unscripted_read_times_out_and_failed_read_is_consumed_once ... ok
-test hid_report::tests::parses_numbered_vendor_reports ... ok
+test codec::tests::hex_helpers_accept_common_separators ... ok
 test hid_report::captured_fixtures::captured_k95_vendor_collection_declares_unnumbered_64_byte_reports ... ok
-test fake::tests::records_writes_and_answers_scripted_reads ... ok
-test fake::tests::read_only_returns_what_fits_in_the_buffer ... ok
 test hid_report::tests::parses_unnumbered_input_reports ... ok
+test fake::tests::records_writes_and_answers_scripted_reads ... ok
+test fake::tests::disconnect_blocks_writes_and_counts_them ... ok
+test codec::tests::rgb_serializes_as_a_readable_string ... ok
 test hid_report::tests::push_and_pop_restore_report_state ... ok
 test hid_report::tests::rejects_truncated_and_oversized_items ... ok
 test hid_report::tests::skips_long_items ... ok
-test hid_report::tests::zero_count_items_create_no_capacity ... ok
 test ids::tests::capability_sets_are_target_sets ... ok
 test ids::tests::models_never_share_a_vendor_collection_usage ... ok
-test ids::tests::usb_ids_match_the_measured_devices ... ok
+test hid_report::tests::zero_count_items_create_no_capacity ... ok
 test k95::tests::exit_sends_two_hardware_mode_packets ... ok
 test k95::tests::firmware_query_is_a_64_byte_get_ident ... ok
+test ids::tests::usb_ids_match_the_measured_devices ... ok
 test k95::tests::firmware_reply_is_accepted_with_a_feature_report_id_prefix ... ok
 test k95::tests::firmware_reply_parses_identity_and_layout ... ok
 test k95::tests::full_plan_enters_mode_before_colour ... ok
 test k95::tests::software_mode_entry_has_the_routing_commit ... ok
-test k95::tests::static_green_and_blue_put_their_channel_first ... ok
 test k95::tests::static_red_matches_the_reference_twelve_packets ... ok
-test profile::tests::corrupt_profiles_are_reported_per_entry ... ok
+test k95::tests::static_green_and_blue_put_their_channel_first ... ok
+test motion::tests::differing_pass_lengths_are_visible_in_the_cv ... ok
+test motion::tests::dpi_verdict_uses_the_ratio_and_only_labels_noise ... ok
+test motion::tests::equal_traversals_produce_equal_passes ... ok
+test motion::tests::jitter_below_the_threshold_does_not_create_passes ... ok
+test motion::tests::unfinished_traverse_is_not_counted ... ok
 test profile::tests::a_newer_schema_is_refused_instead_of_guessed ... ok
 test profile::tests::dpi_values_outside_the_sensor_range_are_rejected ... ok
+test profile::tests::corrupt_profiles_are_reported_per_entry ... ok
 test profile::tests::model_and_settings_must_agree ... ok
 test profile::tests::upsert_replaces_by_id_and_rejects_invalid_values ... ok
-test sensei::tests::apply_plan_is_ordered_and_preview_is_lighting_only ... ok
 test profile::tests::store_round_trips_with_readable_values ... ok
+test sensei::tests::apply_plan_is_ordered_and_preview_is_lighting_only ... ok
 test sensei::tests::apply_plan_rejects_invalid_dpi_before_sending_anything ... ok
 test sensei::tests::default_button_map_matches_the_reference_frame ... ok
 test sensei::tests::dpi_mapping_is_offset_by_one_hundred ... ok
 test sensei::tests::dpi_frames_match_the_reference_bytes ... ok
 test sensei::tests::firmware_reply_parses_as_bcd_matching_bcd_device ... ok
 test sensei::tests::out_of_range_mouse_button_is_rejected ... ok
-test sensei::tests::remapping_one_button_keeps_the_other_seven ... ok
 test sensei::tests::save_and_firmware_queries_have_their_documented_bytes ... ok
-test sensei::tests::static_logo_and_wheel_lighting_match_verified_frames ... ok
+test sensei::tests::remapping_one_button_keeps_the_other_seven ... ok
 test session::tests::a_disconnect_stops_execution_and_is_reported ... ok
+test sensei::tests::static_logo_and_wheel_lighting_match_verified_frames ... ok
 test session::tests::a_new_attachment_drops_stale_work ... ok
 test session::tests::a_queued_apply_discards_a_pending_preview ... ok
 test session::tests::apply_then_save_keeps_fifo_order ... ok
-test session::tests::inter_write_gap_is_enforced_without_wall_clock_sleeping ... ok
-test session::tests::preview_does_not_overtake_a_queued_apply ... ok
 test session::tests::previews_coalesce_to_the_newest ... ok
+test session::tests::preview_does_not_overtake_a_queued_apply ... ok
+test session::tests::inter_write_gap_is_enforced_without_wall_clock_sleeping ... ok
 test session::tests::the_queue_is_bounded_and_save_cannot_be_duplicated ... ok
-test transport::tests::framed_buffer_starts_with_the_report_id ... ok
 test transport::tests::pad_to_refuses_oversized_payloads ... ok
 test transport::tests::padding_only_extends ... ok
-test util::tests::fingerprint_length_is_bounded ... ok
+test transport::tests::framed_buffer_starts_with_the_report_id ... ok
 test util::tests::fnv_matches_reference_vectors ... ok
+test util::tests::fingerprint_length_is_bounded ... ok
 
-test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
      Running unittests src/lib.rs (target/debug/deps/peripheral_host-e507995c1a751514)
 
 running 21 tests
 test hostkeymap::tests::key_mapping_encodes_usage_into_the_hid_usage_space ... ok
 test hostkeymap::tests::canonical_and_full_encodings_compare_by_usage ... ok
-test hostkeymap::tests::merge_refuses_to_shadow_a_foreign_mapping ... ok
-test hid::tests::error_mapping_classifies_common_messages ... ok
 test hostkeymap::tests::merge_preserves_unrelated_entries_and_adds_new_ones ... ok
-test discover::tests::missing_vendor_collection_is_discovery_only ... ok
-test discover::tests::unknown_hardware_is_listed_but_never_opens ... ok
-test hostkeymap::tests::parses_decimal_canonical_output ... ok
-test discover::tests::two_devices_produce_two_ready_rows_with_distinct_roles ... ok
+test hostkeymap::tests::merge_refuses_to_shadow_a_foreign_mapping ... ok
 test discover::tests::serials_are_hashed_and_never_serialized ... ok
+test hostkeymap::tests::parses_decimal_canonical_output ... ok
+test discover::tests::unknown_hardware_is_listed_but_never_opens ... ok
+test discover::tests::identical_devices_without_serials_are_ambiguous_not_guessed ... ok
+test discover::tests::two_devices_produce_two_ready_rows_with_distinct_roles ... ok
+test discover::tests::identical_devices_with_distinct_serials_stay_separate ... ok
+test discover::tests::missing_vendor_collection_is_discovery_only ... ok
+test hid::tests::error_mapping_classifies_common_messages ... ok
+test hostkeymap::tests::restore_removes_only_owned_entries ... ok
 test hostkeymap::tests::parses_null_and_populated_hidutil_output ... ok
 test discover::tests::identity_is_stable_across_enumeration_order ... ok
-test discover::tests::identical_devices_without_serials_are_ambiguous_not_guessed ... ok
-test hostkeymap::tests::restore_removes_only_owned_entries ... ok
-test discover::tests::identical_devices_with_distinct_serials_stay_separate ... ok
 test discover::captured_fixtures::mac_fixture_has_both_physical_devices_with_distinct_collections ... ok
 test discover::captured_fixtures::captured_fixture_never_serializes_serials_or_paths ... ok
 test store::tests::config_override_is_honoured ... ok
@@ -121,7 +125,7 @@ test store::tests::corrupted_json_is_an_error_not_a_panic ... ok
 test store::tests::json_round_trip_and_missing_file ... ok
 test store::tests::overwrite_replaces_content_and_leaves_no_temp_files ... ok
 
-test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 
    Doc-tests peripheral_core
 
@@ -137,7 +141,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 == release build ==
    Compiling periferal-cli v0.1.0 (/Users/tdawg/code-repositories/periferal-ui/crates/periferal-cli)
-    Finished `release` profile [optimized] target(s) in 4.27s
+   Compiling configurator v0.1.0 (/Users/tdawg/code-repositories/periferal-ui/crates/configurator)
+    Finished `release` profile [optimized] target(s) in 47.56s
 == app bundle (ad-hoc signed) ==
 /Users/tdawg/code-repositories/periferal-ui/dist/Peripheral Configurator.app: replacing existing signature
 /Users/tdawg/code-repositories/periferal-ui/dist/Peripheral Configurator.app: valid on disk
