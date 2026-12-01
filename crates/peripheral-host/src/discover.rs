@@ -368,6 +368,11 @@ mod tests {
         let inventory = classify(&raw);
 
         assert_eq!(inventory.devices.len(), 2);
+        assert_eq!(
+            inventory.devices[0].model,
+            Model::Sensei310,
+            "the mouse is listed before the keyboard"
+        );
         let mouse = inventory.device(Model::Sensei310).unwrap();
         let keyboard = inventory.device(Model::K95Platinum).unwrap();
         assert!(mouse.is_ready());

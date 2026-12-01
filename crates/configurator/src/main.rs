@@ -383,6 +383,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let fired = Arc::new(AtomicBool::new(false));
         let json = bench_args.json.clone();
         let idle_seconds = bench_args.idle_seconds;
+        let self_check = bench_args.self_check;
         let commands = Arc::clone(&worker_commands);
         bench_timer.start(
             slint::TimerMode::Repeated,
@@ -404,6 +405,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 if fired.swap(true, Ordering::SeqCst) {
                     return;
+                }
+                if self_check {
+                    let guard = bench_state.lock().unwrap();
+                    eprintln!(
+                        "self-check: selected={:?} profile={:?} devices={} unknown={}",
+                        guard.selected_model().map(|model| model.display_name()),
+                        guard.profile_name,
+                        devices,
+                        unknown
+                    );
                 }
                 let weak = bench_ui.clone();
                 let commands = Arc::clone(&commands);
@@ -950,10 +961,6 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)
                         != guard.selected_model();
-                    guard.selected = next_selected;
-                    if model_changed && let Some(model) = guard.selected_model() {
-                        guard.load_profile(model);
-                    }
                     let entries: Vec<slint::language::StandardListViewItem> = inventory
                         .devices
                         .iter()
@@ -970,6 +977,10 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         })
                         .collect();
                     guard.inventory = inventory;
+                    guard.selected = next_selected;
+                    if model_changed && let Some(model) = guard.selected_model() {
+                        guard.load_profile(model);
+                    }
                     if guard.first_inventory_at.is_none() {
                         guard.first_inventory_at = Some(Instant::now());
                     }
