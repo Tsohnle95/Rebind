@@ -930,3 +930,90 @@ pub fn soak(seconds: u64, threads: u32) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// `profile-save`: persist portable values to the per-user profile store. No
+/// device is opened and nothing is applied; the window loads these profiles.
+pub fn profile_save(options: &crate::Options) -> Result<(), String> {
+    use peripheral_core::profile::{
+        K95Settings, Profile, ProfileStore, SenseiSettings, Settings,
+    };
+    use peripheral_host::store::{config_root, load_json_opt, write_atomic};
+
+    let path = config_root().join("profiles.json");
+    let mut store = match load_json_opt::<ProfileStore>(&path) {
+        Ok(Some(store)) => store,
+        Ok(None) => ProfileStore::new(),
+        Err(error) => {
+            return Err(format!(
+                "refusing to overwrite unreadable profiles at {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    let name = options
+        .name
+        .clone()
+        .unwrap_or_else(|| "Daily".to_string());
+    let mut saved = Vec::new();
+
+    if options.logo.is_some() || options.wheel.is_some() || options.dpi1.is_some() || options.dpi2.is_some() {
+        let settings = Settings::Sensei310(SenseiSettings {
+            logo: options.logo.unwrap_or(Rgb::BLACK),
+            wheel: options.wheel.unwrap_or(Rgb::BLACK),
+            dpi_preset_1: options.dpi1.unwrap_or(800),
+            dpi_preset_2: options.dpi2.unwrap_or(1600),
+        });
+        let profile = Profile::new("default-sensei-310", name.clone(), settings);
+        store.upsert(profile).map_err(|error| error.to_string())?;
+        saved.push("sensei-310");
+    }
+
+    if let Some(color) = options.keyboard_color {
+        let settings = Settings::K95Platinum(K95Settings {
+            static_color: color,
+        });
+        let profile = Profile::new("default-k95-platinum", name.clone(), settings);
+        store.upsert(profile).map_err(|error| error.to_string())?;
+        saved.push("k95-platinum");
+    }
+
+    if saved.is_empty() {
+        return Err(
+            "nothing to save: pass --logo/--wheel/--dpi1/--dpi2 and/or --keyboard".into(),
+        );
+    }
+
+    let json = store.to_json().map_err(|error| error.to_string())?;
+    write_atomic(&path, json.as_bytes())
+        .map_err(|error| format!("writing {}: {error}", path.display()))?;
+    println!(
+        "Saved profile \"{name}\" for {} at {}",
+        saved.join(", "),
+        path.display()
+    );
+    Ok(())
+}
+
+/// `profile-list`: print the profiles the window will load.
+pub fn profile_list() -> Result<(), String> {
+    use peripheral_core::profile::ProfileStore;
+    use peripheral_host::store::{config_root, load_json_opt};
+
+    let path = config_root().join("profiles.json");
+    match load_json_opt::<ProfileStore>(&path) {
+        Ok(Some(store)) => {
+            if store.profiles.is_empty() {
+                println!("No saved profiles at {}", path.display());
+            }
+            for profile in &store.profiles {
+                println!(
+                    "{} [{}] {:?}",
+                    profile.name, profile.id, profile.settings
+                );
+            }
+        }
+        Ok(None) => println!("No saved profiles at {}", path.display()),
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    }
+    Ok(())
+}

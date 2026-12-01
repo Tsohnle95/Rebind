@@ -12,13 +12,13 @@ effect; **n/a** = not applicable.
 |---|---|:--:|:--:|:--:|---|---|---|---|---|
 | Firmware read | Sensei `1038:1722` / `ffc0:0001` | pass | pass (`24 01` → 1.24) | n/a (read-only) | none | none | n/a | none needed | released |
 | Firmware read | K95 `1b1c:1b2d` / `ffc2:0004` | pass | pass (feature-latched `0e01...` → 3.41) | n/a | none | none | n/a | none needed | released |
-| Logo RGB | Sensei / `ffc0:0001` | pass | **not yet sent by this app** | **pending owner** | volatile: reverts on replug (unverified) | reverts unless saved (unverified) | re-apply / replug | none needed | awaiting hardware |
-| Wheel RGB | Sensei / `ffc0:0001` | pass | not yet sent | pending owner | as above | as above | re-apply / replug | none needed | awaiting hardware |
-| DPI preset 1/2 | Sensei / `ffc0:0001` | pass | pass (volatile 800 write during research, accepted) | **pending owner** | volatile without Save | reverts without Save (unverified) | re-apply | none needed | awaiting hardware |
+| Logo RGB | Sensei / `ffc0:0001` | pass | pass | **pass** (solid green, pointer fine; 2026-11-30) | volatile: revert on replug (unverified) | reverts unless saved (unverified) | re-apply / replug | none needed | released |
+| Wheel RGB | Sensei / `ffc0:0001` | pass | pass | **pass** (blue simultaneously with green logo; 2026-11-30) | as above | as above | re-apply / replug | none needed | released |
+| DPI preset 1/2 | Sensei / `ffc0:0001` | pass | pass | **pass** (DPI button changed pointer speed between 800/1600; 2026-11-30) | volatile without Save | reverts without Save (unverified) | re-apply | none needed | released (raw-count doubling not measured) |
 | Eight-button map | Sensei / `ffc0:0001` | pass | not yet sent | **pending owner** | volatile without Save | reverts without Save (unverified) | re-apply full map | none needed | awaiting hardware |
 | Save to device | Sensei / `ffc0:0001` | pass | not sent | n/a | persistent | persistent | **cannot restore old values** | none needed | **blocked on owner decision** (flash write; no read-back) |
-| Static keyboard RGB | K95 / `ffc2:0004` | pass | not yet sent | **pending owner** | ends when app quits (exit sequence sent) | onboard lighting returns after exit/replug | Stop lighting / quit | none needed | awaiting hardware |
-| K95 mode exit | K95 / `ffc2:0004` | pass | not yet sent | pending owner | sent on quit via worker shutdown | unplug also exits | `k95-leave` | none needed | awaiting hardware |
+| Static keyboard RGB | K95 / `ffc2:0004` | pass | pass | **pass** (all keys blue; typing worked in software mode; 2026-11-30) | ends when app quits (exit sequence sent) | onboard lighting returned after exit | Stop lighting / quit | none needed | released |
+| K95 mode exit | K95 / `ffc2:0004` | pass | pass | **pass** (onboard lighting returned after automatic exit; 2026-11-30) | sent on quit via worker shutdown | unplug also exits | `k95-leave` | none needed | released |
 | Onboard save (K95) | K95 / `ffc2:0004` | n/a | not attempted | n/a | n/a | n/a | n/a | n/a | **blocked**: no documented, restorable format; not offered |
 | Hardware key remap (K95) | K95 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | **blocked**: no key→key field on this PID |
 | Host-only key remap | K95 via `hidutil` | pass (merge/conflict tests) | not applied | **pending owner** | ends at logout/reboot/reconnect | lost on reconnect | `k95-keymap --restore` | may need Input Monitoring | awaiting hardware + permission row |
@@ -28,24 +28,27 @@ effect; **n/a** = not applicable.
 | Unknown device | any | pass (discovery-only) | n/a | n/a | n/a | n/a | n/a | n/a | discovery only |
 | Vendor apps closed | both | n/a | read/query verified with iCUE/GG not running | pending owner with vendor services inactive | n/a | n/a | n/a | n/a | awaiting hardware |
 
-## Owner checks that would promote rows
+## Owner checks already performed (2026-11-30)
 
-1. `sensei-logo --color '#00ff00' --hold 20 --yes`, observe the logo, then
-   replug to restore stored lighting (nothing was saved).
-2. `sensei-apply --logo '#00ff00' --wheel '#0000ff' --dpi1 800 --dpi2 1600 --yes`,
-   observe both zones and toggle DPI with the mouse's DPI button.
-3. `k95-color --color '#0000ff' --hold 20 --yes`, observe all keys blue, type in
-   a blank document, confirm onboard lighting returns after the automatic exit.
-4. `sensei-button --index 5 --keyboard 0x68 --yes`, press the side button in a
+See `evidence/hardware/owner-checks-2026-11-30.md`: Sensei logo green, wheel
+blue simultaneously, DPI toggle changed pointer speed, K95 all keys blue,
+typing during software mode, onboard lighting restored after exit. A profile
+with green mouse (logo+wheel) and blue keyboard was stored.
+
+## Owner checks that would promote remaining rows
+
+1. `sensei-button --index 5 --keyboard 0x68 --yes`, press the side button in a
    blank document, expect F13 (or the chosen key), confirm the other buttons and
-   primary click still work.
-5. With the app open, unplug and replug each device; confirm rows disappear and
+   primary click still work, then replug (nothing saved).
+2. With the app open, unplug and replug each device; confirm rows disappear and
    return and that typing/pointing never stops.
-6. `k95-keymap --set 0x04 0x05 --yes` (A→B) in a blank window, confirm B types,
+3. `k95-keymap --set 0x04 0x05 --yes` (A→B) in a blank window, confirm B types,
    then `k95-keymap --restore --yes`; note whether the mapping survives a
    reconnect.
-7. Run the same checks with iCUE and SteelSeries GG/Engine fully quit and their
-   services stopped.
+4. Quit iCUE's updater and SteelSeries services (or confirm they do not touch
+   the devices) and repeat one colour check each.
+5. 50 physical attach/detach cycles for the footprint/retained-object batch.
+6. Raw-count DPI doubling at 800 vs 1600 with a short ruler test.
 
 Every command prints exactly what it will send and requires `--yes`; dry runs
 (`--dry-run`) print the bytes without touching a device.

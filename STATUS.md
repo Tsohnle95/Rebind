@@ -1,4 +1,4 @@
-Active card / last completed card: 10 (in progress; cards 01 complete, 02-03 waiting on physical checks, 04-10 code/evidence in place)
+Active card / last completed card: 10 (in progress; card 01 complete, Sensei logo/wheel/DPI and K95 static colour passed physically on 2026-11-30, remaining rows awaiting owner)
 Project paths and exact build/test commands:
   Repo: /Users/tdawg/code-repositories/periferal-ui (github.com/Tsohnle95/periferal-ui)
   Build/test (sandbox): `source scripts/env.sh && cargo test --workspace --locked` and `cargo build --workspace --release --locked`
@@ -21,8 +21,8 @@ Device / VID:PID / transport / firmware / HID backend:
   K95 Platinum 1b1c:1b2d, vendor iface 1 (OUT/FEATURE/IN 64, unnumbered), firmware 3.41 (bootloader 0x0303), HIDAPI 2.6.7. Output write reaches the board; identity reply is latched in the FEATURE report.
 Feature state: planned | fixture passed | hardware pending | hardware passed | blocked
   - Inventory/discovery/descriptors: fixture + real hardware observed; unplug/replug refresh pending owner.
-  - Sensei firmware query: fixture + hardware passed. Sensei lighting/DPI/buttons/save: fixture passed; lighting/DPI writes not yet accepted by a physical observation. Save not sent (flash).
-  - K95 firmware query: fixture + hardware passed. K95 static colour + mode exit: fixture passed; USB transfer + physical pending owner.
+  - Sensei firmware query: fixture + hardware passed. Sensei logo/wheel/DPI: fixture + USB + **hardware passed** (green logo + blue wheel simultaneous, DPI toggle changed speed, 2026-11-30). Buttons/save: fixture passed; physical pending (save not sent - flash).
+  - K95 firmware query: fixture + hardware passed. K95 static colour + mode exit: fixture + USB + **hardware passed** (all keys blue, typing worked in software mode, onboard lighting returned; 2026-11-30).
   - K95 hardware remap: blocked (absent in firmware). Host-only remap: implemented + merge/restore tests; not applied/physical.
   - G-keys, per-key/LightEdge, K95 onboard save: unavailable/blocked by design.
   - UI/profiles: implemented (worker, profiles, partial-step reporting, corruption-tolerant load); physical acceptance pending.
@@ -39,21 +39,19 @@ Last verified command, result, and evidence path:
   Bench: 10 launches, first window median ~280 ms (243-668), physical footprint median 35.8 MiB (34.7-69.3), resident ~109 MiB, event-loop p95 ~0.018 ms, 0 idle worker commands. Five-minute idle on the AOC panel: 35.14 MiB, 952 ms CPU (0.32% of one core), 0 worker commands, +288 KiB, UI p95 0.017 ms. evidence/performance.md + runs/ + bench-idle-300s.json.
   Stability: `periferal soak --seconds 90 --threads 4` = 20,782 enumerations + 20,782 descriptor opens, 0 failures; self-check 5/5 exit 0; window placement on the AOC (`24G1WG4`) confirmed.
   Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.
+  Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
 Physical result and recovery/restore status:
-  No persistent change made. No Sensei colour/button write and no K95 mode entry has been performed by this app yet; only read-only firmware queries and inventory/descriptor reads. Earlier research wrote one volatile Sensei DPI preset-1=800 (no Save), reverted by replug.
-  Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.
+  Owner-observed on 2026-11-30 (evidence/hardware/owner-checks-2026-11-30.md): Sensei logo green, wheel blue simultaneously, pointer unaffected; DPI button changed pointer speed (800/1600); K95 all keys blue, typing worked in software mode, onboard lighting returned after the automatic exit.
+  Final mouse state: logo+wheel green, DPI 800/1600, **volatile** (no 0x59 save). Profile "Daily" stored in ~/Library/Application Support/dev.periferal.configurator/profiles.json (green mouse incl. wheel, blue keyboard). Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.
+  iCUE5's updater (`iCUEUpdateService`) was running; the iCUE app and SteelSeries services were not observed. No flash write was performed.
 Outstanding uncertainty or blocker:
-  - Owner-observed checks for every released control (matrix rows marked pending): Sensei logo/wheel/DPI, K95 static colour + typing, button map, unplug/replug rows, vendor apps closed, permission prompts.
+  - Remaining owner-observed checks: Sensei button map, unplug/replug rows, host key remap, vendor services explicitly inactive, permission prompts, 50x attach/detach, raw-count DPI doubling.
   - Whether the K95 acts on the 20-packet software-mode/colour plan (transport proven, effect not).
   - macOS host remap lifetime (reconnect/logout) and TCC behaviour must be recorded on the tested OS.
   - Minimal Slint window baseline for the footprint budget is not measured (full-window median is 35.8 MiB; budget proposed at 45 MiB).
   - Physical 50x attach/detach batch and first-launch-after-boot are not measured.
 Next concrete action, expected observation, and fallback if it fails:
   1) Measurement work for this session is recorded; remaining measurement gaps are the minimal-window baseline and physical reconnect/boot batches.
-  2) Ask the owner to run, in a blank document with iCUE/GG quit:
-     a. `periferal sensei-logo --color '#00ff00' --hold 20 --yes` -> logo turns green, pointer works; restore by unplug/replug (or `--then` with the prior colour).
-     b. `periferal sensei-apply --logo '#00ff00' --wheel '#0000ff' --dpi1 800 --dpi2 1600 --yes` -> both zones differ, DPI toggle changes speed.
-     c. `periferal k95-color --color '#0000ff' --hold 20 --yes` -> all keys blue, typing works, onboard lighting returns after the automatic exit.
-     d. While the app is open, unplug/replug each device -> rows disappear/reappear, input never stops.
-  3) Record each observation in evidence/acceptance-matrix.md and STATUS.md; only then tick the card 03/04/06/07 pass boxes.
-  4) If a colour has no visible effect, keep the transport evidence, mark the feature blocked, and leave the read-only/other capabilities released.
+  2) Remaining owner checks: `sensei-button --index 5 --keyboard 0x68 --yes` + press side button; unplug/replug each device with the app open; `k95-keymap --set 0x04 0x05 --yes` + type + restore; confirm vendor services inactive; 50x attach/detach; raw-count DPI doubling.
+  3) Record each observation in evidence/acceptance-matrix.md and STATUS.md; only then tick the corresponding pass boxes.
+  4) If a check fails, preserve the failing result and the last good profile; mark that capability blocked while keeping released capabilities.

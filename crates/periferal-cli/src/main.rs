@@ -33,6 +33,9 @@ USAGE:
     periferal k95-debug [--timeout-ms <n>] [--feature-write] [--feature-read] [--repeat <n>]
     periferal enumerate-stress [--repeat <n>]
     periferal soak [--seconds <n>] [--threads <n>]
+    periferal profile-save [--logo <#rrggbb>] [--wheel <#rrggbb>] [--dpi1 <n>] [--dpi2 <n>]
+                           [--keyboard-color <#rrggbb>] [--name <name>]
+    periferal profile-list
     periferal k95-keymap --list | --set <src-usage> <dst-usage> | --restore [--yes]
     periferal sensei-button --index <1-8> (--keyboard <usage> | --mouse <1-8> | --dpi | --disabled)
                             [--save] [--dry-run] [--yes]
@@ -91,6 +94,8 @@ struct Options {
     dst: Option<u64>,
     index: Option<usize>,
     keyboard: Option<u8>,
+    keyboard_color: Option<Rgb>,
+    name: Option<String>,
     mouse: Option<u8>,
     dpi: bool,
     disabled: bool,
@@ -178,6 +183,20 @@ impl Options {
                             .parse::<usize>()
                             .map_err(|_| format!("invalid --index value {value:?}"))?,
                     );
+                }
+                "--keyboard-color" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--keyboard-color requires a #rrggbb colour".to_string())?;
+                    options.keyboard_color = Some(
+                        Rgb::parse_hex(value).map_err(|error| error.to_string())?,
+                    );
+                }
+                "--name" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--name requires a value".to_string())?;
+                    options.name = Some(value.clone());
                 }
                 "--keyboard" | "--mouse" => {
                     let value = iter
@@ -306,6 +325,8 @@ fn main() -> ExitCode {
         "k95-keymap" => hw::k95_keymap(&options),
         "sensei-button" => hw::sensei_button(&options),
         "enumerate-stress" => hw::enumerate_stress(options.repeat.unwrap_or(20)),
+        "profile-save" => hw::profile_save(&options),
+        "profile-list" => hw::profile_list(),
         "soak" => hw::soak(options.seconds.unwrap_or(60), options.threads.unwrap_or(4)),
         "k95-debug" => hw::k95_debug(
             Duration::from_millis(options.timeout_ms.unwrap_or(5000)),
