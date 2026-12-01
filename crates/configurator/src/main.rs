@@ -954,8 +954,21 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                     if model_changed && let Some(model) = guard.selected_model() {
                         guard.load_profile(model);
                     }
-                    let entries: Vec<DeviceEntry> =
-                        inventory.devices.iter().map(device_entry).collect();
+                    let entries: Vec<slint::language::StandardListViewItem> = inventory
+                        .devices
+                        .iter()
+                        .map(|device| {
+                            let text: slint::SharedString = format!(
+                                "{} · {} · {} · {} collections",
+                                device.name,
+                                device.usb_id,
+                                state_label(device),
+                                device.collections.len()
+                            )
+                            .into();
+                            slint::language::StandardListViewItem::from(text)
+                        })
+                        .collect();
                     guard.inventory = inventory;
                     if guard.first_inventory_at.is_none() {
                         guard.first_inventory_at = Some(Instant::now());
@@ -1153,20 +1166,6 @@ fn describe_device(device: &DeviceRow) -> String {
         text.push_str("\nNo single control collection was selected, so this row is read-only.\n");
     }
     text
-}
-
-fn device_entry(device: &DeviceRow) -> DeviceEntry {
-    DeviceEntry {
-        title: device.name.clone().into(),
-        subtitle: format!(
-            "{} · {} · {} collection(s)",
-            device.usb_id,
-            state_label(device),
-            device.collections.len()
-        )
-        .into(),
-        ready: device.state == DeviceState::Ready,
-    }
 }
 
 fn state_label(device: &DeviceRow) -> &'static str {

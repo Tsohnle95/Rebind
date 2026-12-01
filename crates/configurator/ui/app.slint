@@ -3,13 +3,7 @@
 // controls. Every control is a standard Slint widget so keyboard navigation
 // and screen readers work without custom hit targets.
 
-import { Button, CheckBox, HorizontalBox, LineEdit, ListView, Palette, ScrollView, SpinBox, VerticalBox } from "std-widgets.slint";
-
-export struct DeviceEntry {
-    title: string,
-    subtitle: string,
-    ready: bool,
-}
+import { Button, CheckBox, HorizontalBox, LineEdit, Palette, ScrollView, SpinBox, StandardListView, VerticalBox } from "std-widgets.slint";
 
 component RgbRow inherits HorizontalBox {
     in property <string> label;
@@ -21,48 +15,60 @@ component RgbRow inherits HorizontalBox {
     spacing: 6px;
     Text {
         text: root.label;
-        width: 92px;
+        width: 84px;
         vertical-alignment: center;
         accessible-role: text;
     }
+    Text {
+        text: "R";
+        vertical-alignment: center;
+        color: Palette.alternate-foreground;
+    }
     SpinBox {
-        width: 70px;
+        width: 64px;
         minimum: 0;
         maximum: 255;
         step-size: 1;
         value: root.red;
+        accessible-label: root.label + " red";
         edited(v) => {
             root.red = v;
             root.changed();
         }
     }
+    Text {
+        text: "G";
+        vertical-alignment: center;
+        color: Palette.alternate-foreground;
+    }
     SpinBox {
-        width: 70px;
+        width: 64px;
         minimum: 0;
         maximum: 255;
         step-size: 1;
         value: root.green;
+        accessible-label: root.label + " green";
         edited(v) => {
             root.green = v;
             root.changed();
         }
     }
+    Text {
+        text: "B";
+        vertical-alignment: center;
+        color: Palette.alternate-foreground;
+    }
     SpinBox {
-        width: 70px;
+        width: 64px;
         minimum: 0;
         maximum: 255;
         step-size: 1;
         value: root.blue;
+        accessible-label: root.label + " blue";
         edited(v) => {
             root.blue = v;
             root.changed();
         }
-    }
-    Text {
-        text: "R \{root.red}  G \{root.green}  B \{root.blue}";
-        vertical-alignment: center;
-        color: Palette.alternate-foreground;
-        font-size: 11px;
     }
 }
 
@@ -73,7 +79,7 @@ export component AppWindow inherits Window {
     min-width: 820px;
     min-height: 540px;
 
-    in property <[DeviceEntry]> devices;
+    in-out property <[StandardListViewItem]> devices;
     in-out property <int> selected-index: -1;
     in-out property <string> details;
     in-out property <string> status;
@@ -161,33 +167,11 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 border-color: Palette.border;
 
-                ListView {
-                    for entry[i] in root.devices : Rectangle {
-                        height: 58px;
-                        background: root.selected-index == i ? #d9e6ff : transparent;
-
-                        Text {
-                            x: 10px;
-                            y: 8px;
-                            text: entry.title;
-                            font-weight: 600;
-                            color: root.selected-index == i ? Palette.selection-foreground : Palette.foreground;
-                            accessible-role: text;
-                        }
-                        Text {
-                            x: 10px;
-                            y: 28px;
-                            text: entry.subtitle;
-                            font-size: 11px;
-                            color: root.selected-index == i ? Palette.selection-foreground : Palette.alternate-foreground;
-                        }
-                        TouchArea {
-                            accessible-role: button;
-                            accessible-label: entry.title;
-                            clicked => {
-                                root.select(i);
-                            }
-                        }
+                StandardListView {
+                    model: root.devices;
+                    current-item <=> root.selected-index;
+                    current-item-changed(index) => {
+                        root.select(index);
                     }
                 }
             }
@@ -259,6 +243,7 @@ export component AppWindow inherits Window {
                                     minimum: 100;
                                     maximum: 12000;
                                     step-size: 100;
+                                    accessible-label: "DPI preset 1";
                                     value: root.dpi1;
                                     edited(v) => {
                                         root.dpi1 = v;
@@ -275,6 +260,7 @@ export component AppWindow inherits Window {
                                     minimum: 100;
                                     maximum: 12000;
                                     step-size: 100;
+                                    accessible-label: "DPI preset 2";
                                     value: root.dpi2;
                                     edited(v) => {
                                         root.dpi2 = v;
@@ -390,6 +376,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             LineEdit {
+                                accessible-label: "Profile name";
                                 text <=> root.profile-name;
                                 width: 180px;
                                 placeholder-text: "Default";
