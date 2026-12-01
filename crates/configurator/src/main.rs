@@ -14,6 +14,8 @@ mod dpi_guide {
         eprintln!("the DPI guide page is macOS-only");
         Ok(())
     }
+
+    pub fn recover_acceleration() {}
 }
 mod worker;
 
