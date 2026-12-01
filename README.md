@@ -44,6 +44,7 @@ cargo build --workspace --release --locked
 cargo run -p configurator                # the window
 ./target/release/periferal inventory --probe   # read-only diagnostics
 ./scripts/package-macos.sh               # dist/Peripheral Configurator.app
+HARDENED=1 ZIP=1 ./scripts/package-macos.sh   # hardened-runtime flag + zip
 ./scripts/verify.sh                      # fmt + clippy + tests + build + bundle
 ```
 
@@ -94,5 +95,8 @@ keymaps and existing device profiles stay local.
 
 `peripheral-core`, `peripheral-host` and `periferal-cli` are MIT OR
 Apache-2.0. The `configurator` binary links Slint under its GPLv3 option and is
-therefore GPL-3.0-only; see [evidence/sources.md](evidence/sources.md) for the
-recorded licence decision and the obligations of the protocol references.
+therefore GPL-3.0-only; see [LICENSE](LICENSE),
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and
+[evidence/sources.md](evidence/sources.md) for the licence texts, attribution
+and the obligations of the protocol references. The bundle carries these files
+in `Contents/Resources`.

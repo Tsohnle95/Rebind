@@ -33,6 +33,7 @@ Files and symbols changed (this session):
   crates/periferal-cli/src/{main,hw}.rs
   crates/configurator/{src/main.rs,src/worker.rs,src/bench.rs,ui/app.slint,build.rs}
   scripts/{env.sh,package-macos.sh,verify.sh}; .github/workflows/ci.yml; GAPS.md
+  LICENSE, LICENSES/{GPL-3.0-only,Apache-2.0,MIT}.txt, THIRD-PARTY-NOTICES.md
   evidence/{inventory,hardware,performance,runs}, evidence/{sources,capability-transport-table,acceptance-matrix,packaging,performance}.md
 Last verified command, result, and evidence path:
   `cargo test --workspace --locked`: 70 tests (56 core + 14 host), all pass; clippy -D warnings clean; release build succeeds.
@@ -43,7 +44,7 @@ Last verified command, result, and evidence path:
   `cargo test -p configurator`: 8/8 tests pass (4 app-state: profile round-trip, missing dir, corrupt file untouched, undo; 4 worker with injected transport: K95 20-packet plan + exactly two exit packets on shutdown, stop does not duplicate exit, Sensei apply order, open-failure event).
   `sensei-dpi-measure` smoke test: pointer reports read successfully (468/292 reports); the 1.078 ratio is meaningless without controlled travel and is not evidence of DPI scaling.
   UI owner session: list/selection restored, stored green/blue profile shown, mouse replug row returned in ~5 s, clean window close left zero processes.
-  Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.
+  Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0; hardened-runtime build (`HARDENED=1`, flags adhoc,runtime) also self-checks 0; `spctl --assess` rejects the unnotarized ad-hoc bundle as expected; 12 MB app / 6.1 MB zip; licence + notice resources embedded. evidence/packaging.md.
   Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; side button typed 'b'; device list/profile/replug/clean-close verified; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
   Measurements: minimal-window baseline 25.61 MiB physical (evidence/performance/minimal-window.json); 50 simulated reconnect cycles, 0 failures, 0.0 KiB footprint delta (bench-reconnect.json); fresh and corrupted profile startup both exit 0 with the corrupt file untouched.
 Physical result and recovery/restore status:

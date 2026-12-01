@@ -14,13 +14,18 @@ Built with `scripts/package-macos.sh` from `target/release/periferal-ui`
 | Minimum macOS | 14.0 (built and tested on macOS 27.0.1, 26A434) |
 | Signature (local) | ad-hoc (`codesign --sign -`) |
 | Signature identifier | `dev.periferal.configurator` |
-| Hardened runtime | Off for the local ad-hoc build |
-| Notarization | Not performed |
+| Hardened runtime | Tested with `HARDENED=1`: `flags=0x10002(adhoc,runtime)`; app launches, inventories both devices and exits 0 |
+| Notarization | Not performed; `spctl --assess` reports **rejected** (expected for ad-hoc/notarized-less builds) |
+| Bundle size | 12 MB; optional zip 6.1 MB (`ZIP=1`) |
+| Licence resources | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `LICENSES/{GPL-3.0-only,Apache-2.0,MIT}.txt` inside `Contents/Resources` |
 
 `codesign --verify --verbose=2` reports "valid on disk" and "satisfies its
 Designated Requirement". The bundle's executable ran from inside the bundle
-with `--self-check`: window created on a secondary display, inventory applied,
-device worker joined, exit code 0.
+with `--self-check`: window created on the AOC display, inventory applied,
+device worker joined, exit code 0. The same check passes with the hardened
+runtime flag enabled (`HARDENED=1`), so the runtime option itself does not
+break HIDAPI or the WindowServer path; notarization is still what Gatekeeper
+wants.
 
 ## Permissions
 

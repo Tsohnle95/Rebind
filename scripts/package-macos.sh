@@ -18,6 +18,9 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/periferal-ui"
+cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources/LICENSES"
+cp "$ROOT"/LICENSES/*.txt "$APP/Contents/Resources/LICENSES/"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,6 +44,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --sign - "$APP"
+SIGN_ARGS=(--force --sign -)
+if [[ "${HARDENED:-0}" == "1" ]]; then
+  SIGN_ARGS+=(--options runtime)
+fi
+codesign "${SIGN_ARGS[@]}" "$APP"
 codesign --verify --verbose=2 "$APP"
+if [[ "${ZIP:-0}" == "1" ]]; then
+  ditto -c -k --norsrc --keepParent "$APP" "$ROOT/dist/Peripheral-Configurator-0.1.0-arm64.zip"
+fi
 echo "packaged: $APP"

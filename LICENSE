@@ -1,0 +1,17 @@
+Peripheral Configurator is distributed under a component licence layout:
+
+* `crates/configurator` — the GUI binary, which links Slint under its GPLv3
+  option — is licensed **GPL-3.0-only**. The full licence text is in
+  `LICENSES/GPL-3.0-only.txt`. Distributing a binary of this crate requires
+  making the corresponding source available; this repository is public.
+
+* `crates/peripheral-core`, `crates/peripheral-host` and `crates/periferal-cli`
+  are licensed **MIT OR Apache-2.0**. The licence texts are in
+  `LICENSES/MIT.txt` and `LICENSES/Apache-2.0.txt`.
+
+Third-party components, protocol references and attribution are listed in
+`THIRD-PARTY-NOTICES.md`.
+
+If the owner later wants a proprietary distribution, the GPLv3 option for
+Slint must be replaced by a commercial or royalty-free Slint licence; the
+build otherwise carries no other copyleft dependency.
