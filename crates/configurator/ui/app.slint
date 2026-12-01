@@ -422,3 +422,17 @@ export component AppWindow inherits Window {
         }
     }
 }
+
+// Bare window used only by the minimal-window footprint baseline (card 09).
+export component MinimalWindow inherits Window {
+    title: "Minimal Slint window";
+    preferred-width: 640px;
+    preferred-height: 400px;
+    background: Palette.background;
+
+    Text {
+        text: "Minimal Slint window";
+        color: Palette.foreground;
+        font-size: 16px;
+    }
+}

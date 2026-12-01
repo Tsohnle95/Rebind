@@ -37,6 +37,7 @@ USAGE:
                            [--keyboard-color <#rrggbb>] [--name <name>]
     periferal profile-list
     periferal k95-keymap --list | --set <src-usage> <dst-usage> | --restore [--yes]
+    periferal sensei-dpi-measure [--seconds <n>] [--dpi1 <n>] [--dpi2 <n>] [--dry-run] [--yes]
     periferal sensei-button --index <1-8> (--keyboard <usage> | --mouse <1-8> | --dpi | --disabled)
                             [--save] [--dry-run] [--yes]
     periferal version
@@ -332,6 +333,13 @@ fn main() -> ExitCode {
         },
         "k95-leave" => hw::k95_leave(options.dry_run, options.yes),
         "k95-keymap" => hw::k95_keymap(&options),
+        "sensei-dpi-measure" => hw::sensei_dpi_measure(
+            options.seconds.unwrap_or(8),
+            options.dpi1.unwrap_or(800),
+            options.dpi2.unwrap_or(1600),
+            options.dry_run,
+            options.yes,
+        ),
         "sensei-button" => hw::sensei_button(&options),
         "enumerate-stress" => hw::enumerate_stress(options.repeat.unwrap_or(20)),
         "profile-save" => hw::profile_save(&options),

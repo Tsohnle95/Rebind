@@ -1011,3 +1011,122 @@ pub fn profile_list() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Raw-count DPI comparison (card 04). Sets each preset volatile, reads the
+/// mouse's raw input reports on the pointer collection, and counts |dx|+|dy|
+/// while the owner moves the same distance. Pointer acceleration is host-side,
+/// so raw HID counts are the honest comparison: at twice the DPI the same
+/// travel should produce approximately twice the counts.
+pub fn sensei_dpi_measure(
+    seconds: u64,
+    dpi_preset_1: u16,
+    dpi_preset_2: u16,
+    dry_run: bool,
+    confirmed: bool,
+) -> Result<(), String> {
+    use peripheral_core::ids::CollectionRole;
+    use peripheral_core::transport::ReportKind;
+
+    let settings = sensei::Settings {
+        dpi_preset_1,
+        dpi_preset_2,
+        ..sensei::Settings::default()
+    };
+    if let Err(error) = settings.encode_apply() {
+        return Err(format!("DPI value rejected: {error}"));
+    }
+    println!(
+        "DPI comparison: preset 1 = {dpi_preset_1}, preset 2 = {dpi_preset_2}, \
+         {seconds}s per preset"
+    );
+    if dry_run {
+        println!("dry run: nothing sent");
+        return Ok(());
+    }
+    if !confirmed {
+        return Err(
+            "refusing without --yes: this writes volatile DPI presets and reads raw mouse reports"
+                .into(),
+        );
+    }
+
+    let inventory = load_inventory()?;
+    let row = inventory
+        .device(Model::Sensei310)
+        .ok_or("SteelSeries Sensei 310 is not attached")?;
+    let pointer = row
+        .collections_for(CollectionRole::Pointer)
+        .next()
+        .ok_or("the mouse pointer collection is missing")?;
+    let control_path = row
+        .control_collection()
+        .ok_or("the mouse vendor collection is missing")?
+        .raw
+        .path
+        .clone();
+    let pointer_path = pointer.raw.path.clone();
+
+    let mut control = HidapiTransport::open(&control_path)
+        .map_err(|error| format!("opening the vendor collection: {error}"))?;
+    let mut pointer = HidapiTransport::open(&pointer_path)
+        .map_err(|error| format!("opening the pointer collection: {error}"))?;
+
+    let mut counts = Vec::new();
+    for (label, preset, dpi) in [
+        ("preset 1", sensei::DpiPreset::One, dpi_preset_1),
+        ("preset 2", sensei::DpiPreset::Two, dpi_preset_2),
+    ] {
+        let report = sensei::encode_dpi_preset(preset, dpi).map_err(|error| error.to_string())?;
+        control
+            .write(&report)
+            .map_err(|error| format!("setting {label}: {error}"))?;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+
+        println!(
+            "\n{label} ({dpi} DPI): move the mouse left and right over the same measured distance \
+             until the window ends."
+        );
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        let mut total = 0i64;
+        let mut reports = 0u64;
+        while Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let mut buffer = [0u8; 64];
+            match pointer.read(
+                ReportKind::Input,
+                &mut buffer,
+                remaining.min(Duration::from_millis(100)),
+            ) {
+                Ok(count) if count >= 3 => {
+                    let dx = buffer[1] as i8 as i32;
+                    let dy = buffer[2] as i8 as i32;
+                    total += i64::from(dx.abs() + dy.abs());
+                    reports += 1;
+                }
+                Ok(_) => {}
+                Err(peripheral_core::TransportError::Timeout(_)) => {}
+                Err(error) => return Err(format!("reading pointer reports: {error}")),
+            }
+        }
+        println!("  {reports} reports, {total} raw counts");
+        counts.push((label, dpi, total));
+    }
+
+    println!("\nSummary (raw HID counts, acceleration not involved):");
+    for (label, dpi, total) in &counts {
+        println!("  {label}: {dpi} DPI -> {total} counts");
+    }
+    if let (Some((_, _, low)), Some((_, _, high))) = (counts.first(), counts.get(1))
+        && *low > 0
+    {
+        println!(
+            "  ratio preset2/preset1 = {:.3} (expected about {:.2} for {} vs {} DPI)",
+            *high as f64 / *low as f64,
+            f64::from(dpi_preset_2) / f64::from(dpi_preset_1),
+            dpi_preset_2,
+            dpi_preset_1
+        );
+    }
+    println!("Nothing was saved; a replug restores the stored DPI.");
+    Ok(())
+}

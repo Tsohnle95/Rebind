@@ -72,6 +72,29 @@ state. Fix: initialize HIDAPI on the main thread and serialize every
 enumeration/open through one locked context. The soak plus the repeated
 self-check runs (5/5, exit 0) are the regression evidence.
 
+## Minimal-window baseline (same renderer, one Text element)
+
+`evidence/performance/minimal-window.json`, measured with
+`--bench-minimal-json`, window on the AOC panel:
+
+| Metric | Value |
+|---|---:|
+| Physical footprint | 25.61 MiB |
+| Resident (peak) | 93.95 MiB (94.05 MiB peak) |
+| Sample point | 323 ms after start |
+
+The full window measured 35.1-35.8 MiB, so the device list, controls, profile
+store, discovery state and worker add about **10 MiB** on top of the shell.
+Both numbers include the Winit window, fonts and the software renderer.
+
+## Simulated reconnect batches
+
+`evidence/performance/bench-reconnect.json`: 50 simulated attach/detach cycles
+(classify the two-device fixture into rows, create a fake session, run one
+apply, drop everything) with **0 failures** and **0.0 KiB** footprint delta
+across the batch. This covers retained objects in the discovery/session code,
+not kernel/HIDAPI handles; physical replug batches remain an owner check.
+
 ## Targets (provisional, from the plan)
 
 | Target | Result | Status |
@@ -80,12 +103,12 @@ self-check runs (5/5, exit 0) are the regression evidence.
 | Zero app-initiated periodic HID writes while idle | 0 worker commands in every idle window; no write timer exists | Pass (code + measurement) |
 | p95 UI feedback within one 60 Hz frame (16.7 ms) | Event-loop dispatch p95 0.0177 ms | Pass for dispatch; compositor time not measured |
 | No sustained footprint growth across reconnect batches | 50 simulated sessions: footprint delta 1200 KiB in the first run, no growth across launches | Partial: simulated only, physical replug batch pending |
-| Open-window budget | median 35.77 MiB physical; 35.14 MiB after 5 min / 89.7 MiB resident | Budget proposed at 45 MiB physical (see below) |
+| Open-window budget | median 35.77 MiB physical; 35.14 MiB after 5 min; minimal shell 25.61 MiB | Budget proposed at 40 MiB physical / 30 MiB minimal (see below) |
 
-Proposed ratchet: **open-window physical footprint <= 45 MiB** (median + ~25%)
-and **first usable window <= 1000 ms** p95 on this host. These are provisional
-until a minimal-window baseline with the same renderer is measured; the plan
-asks for that baseline first, and it is the next measurement gap.
+Proposed ratchet: **open-window physical footprint <= 40 MiB** (median + ~12%),
+**minimal shell <= 30 MiB**, and **first usable window <= 1000 ms** p95 on this
+host. The minimal baseline is 25.61 MiB, so the current controls add ~10 MiB;
+there is headroom before the 40 MiB budget.
 
 ## Five-minute idle sample
 
@@ -111,10 +134,7 @@ still needed to claim "no sustained growth".
 
 ## Gaps
 
-1. No minimal Slint-window baseline yet, so the 35.8 MiB figure cannot yet be
-   split into shell vs controls. Next action: build a one-widget window with the
-   same renderer and compare.
-2. Compositor/display latency and actual keystroke-to-pixels are not measured;
+1. Compositor/display latency and actual keystroke-to-pixels are not measured;
    only event-loop dispatch is.
 3. Physical attach/detach batches (50x) still need the owner; only simulated
    sessions ran.

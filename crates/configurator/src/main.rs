@@ -82,6 +82,9 @@ impl AppState {
                 issues.len()
             ));
         }
+        for warning in &warnings {
+            eprintln!("profile: {warning}");
+        }
         Self {
             inventory: Inventory::default(),
             selected: None,
@@ -245,6 +248,16 @@ fn parse_bench_args() -> BenchArgs {
 fn main() -> Result<(), slint::PlatformError> {
     let bench_args = parse_bench_args();
     let place_on_secondary = std::env::args().any(|arg| arg == "--place-on-aoc");
+    let minimal_json = {
+        let mut iter = std::env::args().skip(1);
+        let mut found = None;
+        while let Some(arg) = iter.next() {
+            if arg == "--bench-minimal-json" {
+                found = iter.next();
+            }
+        }
+        found
+    };
     if std::env::args().any(|arg| arg == "--list-displays") {
         for (name, x, y, width, height) in list_screens() {
             println!("{name}: origin ({x}, {y}) size {width}x{height}");
@@ -258,6 +271,32 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Err(error) = peripheral_host::hid::initialize() {
         eprintln!("warning: HIDAPI initialization failed: {error}");
     }
+    if let Some(path) = minimal_json {
+        // Bare-window baseline: no HIDAPI, worker, profiles or diagnostics.
+        let ui = MinimalWindow::new()?;
+        if let Some((x, y, name)) = automated_display_origin() {
+            eprintln!("minimal bench window placed on display: {name}");
+            ui.window().set_position(slint::WindowPosition::Physical(
+                slint::PhysicalPosition::new(x + 80, y + 80),
+            ));
+        }
+        let fired = Arc::new(AtomicBool::new(false));
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(250),
+            move || {
+                if fired.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                bench::run_minimal(&path, started, Some(started.elapsed().as_millis()));
+            },
+        );
+        let result = ui.run();
+        drop(timer);
+        return result;
+    }
+
     let ui = AppWindow::new()?;
     ui.set_platform_label(
         format!(

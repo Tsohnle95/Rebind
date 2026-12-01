@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "kind": "minimal-window-bench",
+  "version": "0.1.0",
+  "os": "27.0.1 26A434",
+  "arch": "aarch64",
+  "sample_at_ms": 323,
+  "footprint_mib": 25.610382080078125,
+  "resident_mib": 93.953125,
+  "resident_peak_mib": 94.046875,
+  "note": "Same Slint 1.19.1 Winit + software renderer stack with one Text element;                no device discovery, worker, profiles or measurements run in this process."
+}

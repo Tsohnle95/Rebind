@@ -45,6 +45,9 @@ struct Metrics {
     simulated_sessions: usize,
     simulated_session_failures: usize,
     simulated_session_ms: u128,
+    simulated_reconnects: usize,
+    simulated_reconnect_failures: usize,
+    reconnect_footprint_delta_kib: Option<f64>,
     footprint_delta_kib: Option<f64>,
     idle_seconds: u64,
     idle_cpu_ms: u128,
@@ -74,6 +77,9 @@ pub fn run(
 
     let ui_latency = measure_ui_roundtrips(&ui, 100);
     let (session_ms, session_failures) = measure_fake_sessions(50);
+    let reconnect_before = sample_memory().map(|m| m.footprint_bytes);
+    let reconnect_failures = measure_reconnect_cycles(50);
+    let reconnect_after = sample_memory().map(|m| m.footprint_bytes);
 
     let cpu_before = cpu_time();
     let commands_before = worker_commands.load(Ordering::Relaxed);
@@ -104,6 +110,12 @@ pub fn run(
         simulated_sessions: 50,
         simulated_session_failures: session_failures,
         simulated_session_ms: session_ms,
+        simulated_reconnects: 50,
+        simulated_reconnect_failures: reconnect_failures,
+        reconnect_footprint_delta_kib: match (reconnect_before, reconnect_after) {
+            (Some(a), Some(b)) => Some((b as f64 - a as f64) / 1024.0),
+            _ => None,
+        },
         footprint_delta_kib,
         idle_seconds: config.idle_seconds,
         idle_cpu_ms: cpu_after.saturating_sub(cpu_before).as_millis(),
@@ -166,6 +178,125 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     }
     let index = ((p / 100.0) * (sorted.len() as f64 - 1.0)).round() as usize;
     sorted[index.min(sorted.len() - 1)]
+}
+
+/// 50 simulated attach/detach cycles: classify the two-device fixture into
+/// rows, create a session against a fresh fake handle, run one apply, then drop
+/// everything. Retained objects from classification or session setup would show
+/// up as footprint growth across batches. Physical replug cycles are still a
+/// separate owner check.
+fn measure_reconnect_cycles(count: usize) -> usize {
+    use peripheral_core::Rgb;
+    use peripheral_core::fake::FakeTransport;
+    use peripheral_core::ids::CollectionRole;
+    use peripheral_core::sensei::{self, DpiPreset};
+    use peripheral_core::session::{Purpose, Session};
+    use peripheral_host::discover::{RawCollection, classify};
+
+    fn collection(usage_page: u16, usage: u16, iface: i32) -> RawCollection {
+        RawCollection {
+            vendor_id: 0x1038,
+            product_id: 0x1722,
+            product: Some("fixture".into()),
+            manufacturer: Some("fixture".into()),
+            release_number: 0,
+            usage_page,
+            usage,
+            interface_number: iface,
+            bus: "Usb".into(),
+            serial_present: true,
+            serial_token: Some("fixture".into()),
+            path: "fixture".into(),
+        }
+    }
+    let raw = vec![
+        collection(0x0001, 0x0002, 1),
+        collection(0x0001, 0x0006, 2),
+        collection(0xffc0, 0x0001, 0),
+    ];
+
+    let mut failures = 0usize;
+    for _ in 0..count {
+        let inventory = classify(&raw);
+        let row = match inventory.devices.first() {
+            Some(row) if row.control_collection().is_some() => row,
+            _ => {
+                failures += 1;
+                continue;
+            }
+        };
+        if row.collections_for(CollectionRole::Vendor).count() != 1 {
+            failures += 1;
+        }
+        let mut session = Session::new(Box::new(FakeTransport::new()), 8, Duration::ZERO);
+        let generation = session.generation();
+        let reports = [
+            sensei::encode_dpi_preset(DpiPreset::One, 800).unwrap(),
+            sensei::encode_static_lighting(sensei::LedZone::Logo, Rgb::GREEN),
+        ];
+        for report in reports {
+            if session
+                .queue(generation, Purpose::Apply, report, "reconnect")
+                .is_err()
+            {
+                failures += 1;
+                break;
+            }
+        }
+        failures += session
+            .run_pending(Instant::now())
+            .iter()
+            .filter(|outcome| outcome.result.is_err())
+            .count();
+    }
+    failures
+}
+
+/// Minimal-window baseline: same binary, renderer and event-loop stack, but
+/// only one Text element and no discovery/worker/profiles.
+pub fn run_minimal(json_path: &str, started: Instant, sample_at_ms: Option<u128>) {
+    let memory = sample_memory();
+    #[derive(Serialize)]
+    struct Minimal<'a> {
+        schema: u32,
+        kind: &'a str,
+        version: &'a str,
+        os: String,
+        arch: &'a str,
+        sample_at_ms: Option<u128>,
+        footprint_mib: Option<f64>,
+        resident_mib: Option<f64>,
+        resident_peak_mib: Option<f64>,
+        note: &'a str,
+    }
+    let minimal = Minimal {
+        schema: 1,
+        kind: "minimal-window-bench",
+        version: env!("CARGO_PKG_VERSION"),
+        os: os_version(),
+        arch: std::env::consts::ARCH,
+        sample_at_ms,
+        footprint_mib: memory.map(|m| bytes_to_mib(m.footprint_bytes)),
+        resident_mib: memory.map(|m| bytes_to_mib(m.resident_bytes)),
+        resident_peak_mib: memory.map(|m| bytes_to_mib(m.resident_peak_bytes)),
+        note: "Same Slint 1.19.1 Winit + software renderer stack with one Text element;                no device discovery, worker, profiles or measurements run in this process.",
+    };
+    match serde_json::to_string_pretty(&minimal) {
+        Ok(json) => {
+            if let Err(error) = std::fs::write(json_path, format!("{json}\n")) {
+                eprintln!("bench: could not write {json_path}: {error}");
+            } else {
+                println!(
+                    "bench: wrote {json_path} ({:?} after start)",
+                    started.elapsed()
+                );
+            }
+        }
+        Err(error) => eprintln!("bench: could not serialize minimal metrics: {error}"),
+    }
+    let _ = slint::invoke_from_event_loop(|| {
+        let _ = slint::quit_event_loop();
+    });
 }
 
 fn measure_fake_sessions(count: usize) -> (u128, usize) {

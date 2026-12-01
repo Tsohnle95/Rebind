@@ -4,7 +4,7 @@ Project paths and exact build/test commands:
   Build/test (sandbox): `source scripts/env.sh && cargo test --workspace --locked` and `cargo build --workspace --release --locked`
   Lint: `cargo clippy --workspace --all-targets -- -D warnings` (clean). Package: `./scripts/package-macos.sh`.
   Window: `cargo run -p configurator`; headless checks: `./target/release/periferal-ui --self-check`, `--bench-json <file> --bench-idle-seconds <s>`.
-  Hardware CLI: `periferal inventory --probe`, `fw`, `sensei-apply`, `sensei-logo`, `sensei-button`, `k95-color`, `k95-leave`, `k95-keymap`, `k95-debug`.
+  Hardware CLI: `periferal inventory --probe`, `fw`, `sensei-apply`, `sensei-logo`, `sensei-button`, `sensei-dpi-measure`, `k95-color`, `k95-leave`, `k95-keymap`, `k95-debug`.
   CI: `.github/workflows/ci.yml`; latest code run 46578796445 (commit 2764d20) green on macos-26/aarch64, windows-2022/x86_64, ubuntu-24.04/x86_64 (fmt, clippy -D warnings, tests, release build). Earlier green: 46566629729, 46574563041.
 Accepted decisions and invariants relevant to this card:
   - Report payload excludes HIDAPI's leading report-ID byte; fixtures assert payload and framed bytes.
@@ -42,18 +42,18 @@ Last verified command, result, and evidence path:
   UI owner session: list/selection restored, stored green/blue profile shown, mouse replug row returned in ~5 s, clean window close left zero processes.
   Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.
   Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; side button typed 'b'; device list/profile/replug/clean-close verified; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
+  Measurements: minimal-window baseline 25.61 MiB physical (evidence/performance/minimal-window.json); 50 simulated reconnect cycles, 0 failures, 0.0 KiB footprint delta (bench-reconnect.json); fresh and corrupted profile startup both exit 0 with the corrupt file untouched.
 Physical result and recovery/restore status:
   Owner-observed on 2026-11-30 (evidence/hardware/owner-checks-2026-11-30.md): Sensei logo green, wheel blue simultaneously, pointer unaffected; DPI button changed pointer speed (800/1600); K95 all keys blue, typing worked in software mode, onboard lighting returned after the automatic exit; side button typed 'b' (default map restored, nothing saved). K95 A->B host remap had no typing effect and was removed.
   Final mouse state: logo+wheel green, DPI 800/1600, **volatile** (no 0x59 save). Profile "Daily" stored in ~/Library/Application Support/dev.periferal.configurator/profiles.json (green mouse incl. wheel, blue keyboard). Restore rules: Sensei colour/DPI/buttons without `59` revert on replug; K95 software mode exits with `k95-leave` or replug if killed.
   iCUE5's updater (`iCUEUpdateService`) was running; the iCUE app and SteelSeries services were not observed. No flash write was performed.
 Outstanding uncertainty or blocker:
-  - Remaining owner-observed checks: vendor services explicitly inactive, permission prompts, 50x attach/detach, raw-count DPI doubling, fresh-user-profile launch, VoiceOver/keyboard navigation, sleep/wake.
+  - Remaining owner-observed checks: vendor services explicitly inactive, permission prompts, 50x physical attach/detach, raw-count DPI doubling (`periferal sensei-dpi-measure`), fresh-user-profile launch, VoiceOver/keyboard navigation, sleep/wake.
   - Host remap needs a service-targeted retry (all K95 keyboard services or IOKit setProperty) before it can be released.
   - The window's Apply path for K95 was not physically exercised (CLI path and shared codecs were); verify once in the window before final release sign-off.
   - Whether the K95 acts on the 20-packet software-mode/colour plan (transport proven, effect not).
   - macOS host remap lifetime (reconnect/logout) and TCC behaviour must be recorded on the tested OS.
-  - Minimal Slint window baseline for the footprint budget is not measured (full-window median is 35.8 MiB; budget proposed at 45 MiB).
-  - Physical 50x attach/detach batch and first-launch-after-boot are not measured.
+  - Minimal shell is 25.61 MiB; full window 35.8 MiB median; proposed budget 40 MiB. Physical 50x attach/detach and first-launch-after-boot are not measured.
 Next concrete action, expected observation, and fallback if it fails:
   1) Measurement work for this session is recorded; remaining measurement gaps are the minimal-window baseline and physical reconnect/boot batches.
   2) Remaining owner checks: `sensei-button --index 5 --keyboard 0x68 --yes` + press side button; unplug/replug each device with the app open; `k95-keymap --set 0x04 0x05 --yes` + type + restore; confirm vendor services inactive; 50x attach/detach; raw-count DPI doubling.

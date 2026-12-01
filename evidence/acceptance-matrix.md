@@ -28,6 +28,8 @@ effect; **n/a** = not applicable.
 | Device list / selection | both | n/a | n/a | **pass** (two rows, selectable, 2026-11-30) | n/a | n/a | n/a | none | released |
 | Replug row refresh | both | n/a | n/a | **pass** (mouse row returned in ~5 s, 2026-11-30) | n/a | n/a | n/a | none | released |
 | Clean window close | both | n/a | n/a | **pass** (no product process remains, 2026-11-30) | settings end as documented | n/a | n/a | none | released |
+| Fresh profile startup | n/a | n/a | n/a | **pass** (empty config dir, self-check exit 0) | n/a | n/a | n/a | none | released |
+| Corrupted profile startup | n/a | n/a | n/a | **pass** (invalid JSON warned, empty set, file untouched, exit 0) | n/a | n/a | n/a | none | released |
 | Unknown device | any | pass (discovery-only) | n/a | n/a | n/a | n/a | n/a | n/a | discovery only |
 | Vendor apps closed | both | n/a | read/query verified with iCUE/GG not running | pending owner with vendor services inactive | n/a | n/a | n/a | n/a | awaiting hardware |
 
