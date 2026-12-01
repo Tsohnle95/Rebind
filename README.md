@@ -11,9 +11,9 @@ Windows and Linux hardware releases are later milestones.
 
 ## Status
 
-The living checkpoint is [STATUS.md](STATUS.md); the plan is
-[IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md); the concise release gap list
-is [GAPS.md](GAPS.md). Evidence lives in
+Release notes are in [RELEASE-NOTES.md](RELEASE-NOTES.md); the living checkpoint
+is [STATUS.md](STATUS.md); the plan is [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md);
+the concise release gap list is [GAPS.md](GAPS.md). Evidence lives in
 [evidence/](evidence/), with source pins and licence obligations in
 [evidence/sources.md](evidence/sources.md), the capability/transport table in
 [evidence/capability-transport-table.md](evidence/capability-transport-table.md)
