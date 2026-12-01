@@ -226,6 +226,22 @@ impl Options {
                 }
                 "--dpi" => options.dpi = true,
                 "--disabled" => options.disabled = true,
+                "--passes" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--passes requires a number".to_string())?;
+                    options.passes = Some(
+                        value
+                            .parse::<u32>()
+                            .map_err(|_| format!("invalid --passes value {value:?}"))?,
+                    );
+                }
+                "--out" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--out requires a file path".to_string())?;
+                    options.out = Some(PathBuf::from(value));
+                }
                 "--dry-run" => options.dry_run = true,
                 "--yes" => options.yes = true,
                 "--feature-write" => options.feature_write = true,
