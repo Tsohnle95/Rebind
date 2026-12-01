@@ -945,7 +945,7 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                                 .iter()
                                 .position(|row| row.identity == identity)
                         })
-                        .or_else(|| (inventory.devices.len() == 1).then_some(0));
+                        .or_else(|| (!inventory.devices.is_empty()).then_some(0));
                     let model_changed = next_selected
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)

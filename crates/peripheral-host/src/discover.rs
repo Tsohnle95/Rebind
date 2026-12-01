@@ -289,7 +289,11 @@ pub fn classify(raw: &[RawCollection]) -> Inventory {
         });
     }
 
-    devices.sort_by_key(|row| row.model.slug());
+    // Stable display order: mouse first, keyboard second.
+    devices.sort_by_key(|row| match row.model {
+        Model::Sensei310 => 0,
+        Model::K95Platinum => 1,
+    });
 
     let unknown = unknown
         .into_iter()

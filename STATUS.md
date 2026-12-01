@@ -1,11 +1,11 @@
-Active card / last completed card: 10 (in progress; card 01 complete, Sensei logo/wheel/DPI and K95 static colour passed physically on 2026-11-30, remaining rows awaiting owner)
+Active card / last completed card: 10 (release usable; card 01 complete, Sensei logo/wheel/DPI and K95 static colour passed physically on 2026-11-30; hardware-dependent rows explicitly awaiting hardware, no further improvised owner procedures requested)
 Project paths and exact build/test commands:
   Repo: /Users/tdawg/code-repositories/periferal-ui (github.com/Tsohnle95/periferal-ui)
   Build/test (sandbox): `source scripts/env.sh && cargo test --workspace --locked` and `cargo build --workspace --release --locked`
   Lint: `cargo clippy --workspace --all-targets -- -D warnings` (clean). Package: `./scripts/package-macos.sh`.
   Window: `cargo run -p configurator`; headless checks: `./target/release/periferal-ui --self-check`, `--bench-json <file> --bench-idle-seconds <s>`.
   Hardware CLI: `periferal inventory --probe`, `fw`, `sensei-apply`, `sensei-logo`, `sensei-button`, `sensei-dpi-count` (read-only), `k95-color`, `k95-leave`, `k95-keymap`, `k95-debug`.
-  CI: `.github/workflows/ci.yml`; latest code run 46578796445 (commit 2764d20) green on macos-26/aarch64, windows-2022/x86_64, ubuntu-24.04/x86_64 (fmt, clippy -D warnings, tests, release build). Earlier green: 46566629729, 46574563041.
+  CI: `.github/workflows/ci.yml`; latest verified run 46601912456 (cee4cef) green on macos-26/aarch64, windows-2022/x86_64, ubuntu-24.04/x86_64 (fmt, clippy -D warnings, tests, release build, macOS package+signature).
 Accepted decisions and invariants relevant to this card:
   - Report payload excludes HIDAPI's leading report-ID byte; fixtures assert payload and framed bytes.
   - One physical device -> one row; control collection by measured usage (Sensei ffc0:0001 if0, K95 ffc2:0004 if1); ambiguous/missing => read-only.
@@ -25,7 +25,7 @@ Feature state: planned | fixture passed | hardware pending | hardware passed | b
   - K95 firmware query: fixture + hardware passed. K95 static colour + mode exit: fixture + USB + **hardware passed** (all keys blue, typing worked in software mode, onboard lighting returned; 2026-11-30). App shutdown path additionally unit-tested with an injected transport: exactly the 20-packet colour plan, then exactly two `07 04 01` exit packets on Shutdown; K95Stop does not duplicate them.
   - K95 hardware remap: blocked (absent in firmware). Host-only remap: implemented + merge/restore tests, but the property had **no typing effect** on macOS 27 -> not released, window does not offer it.
   - G-keys, per-key/LightEdge, K95 onboard save: unavailable/blocked by design.
-  - UI/profiles: implemented and owner-verified (two selectable rows, stored green/blue values shown, mouse replug row returned, clean window close left zero processes). Theme palette + Apply-enabled fixes applied after the session. Save is now gated on a completed Apply with no pending edits, so it cannot flush stale device state; K95 last-applied records the colour actually sent. The device list is a native StandardListView (keyboard/arrow navigation, accessible list roles) and colour/DPI/profile controls carry accessible labels. App tests cover profile round-trip, corrupt file, undo and the worker packet sequences.
+  - UI/profiles: implemented and owner-verified (two selectable rows, stored green/blue values shown, mouse replug row returned, clean window close left zero processes). The window auto-selects the first device on launch (mouse listed first) so the controls are visible immediately. Theme palette + Apply-enabled fixes applied after the session. Save is now gated on a completed Apply with no pending edits, so it cannot flush stale device state; K95 last-applied records the colour actually sent. The device list is a native StandardListView (keyboard/arrow navigation, accessible list roles) and colour/DPI/profile controls carry accessible labels. App tests cover profile round-trip, corrupt file, undo and the worker packet sequences.
   - App-state tests (4): profile round-trip through a fresh state, missing directory defaults, corrupt file warning with file untouched, undo.
 Files and symbols changed (this session):
   crates/peripheral-core/src/{sensei,k95,session,ids,codec,transport,fake,hid_report,profile,util}.rs
@@ -58,6 +58,7 @@ Outstanding uncertainty or blocker:
   - The window's Apply path for K95 was not physically exercised (CLI path and shared codecs were); verify once in the window before final release sign-off. (The CLI effect is proven.)
   - macOS host remap lifetime and TCC behaviour must be recorded on the tested OS; the first attempt had no typing effect.
   - Minimal shell is 25.61 MiB; full window 35.8 MiB median; proposed budget 40 MiB. Physical 50x attach/detach and first-launch-after-boot are not measured.
+Release state: the app and CLI are usable now. `open "dist/Peripheral Configurator.app"`; the saved "Daily" profile (green mouse, blue keyboard) loads on selection. Hardware rows that are not ticked are recorded as awaiting hardware in GAPS.md; they are not release blockers for the released controls.
 Next concrete action, expected observation, and fallback if it fails:
   1) Do not ask the owner to improvise physical movement again. Remaining rows are documented as awaiting hardware and can be revisited only with a proper fixture or when the owner chooses.
   2) Independent work: keep the evidence and release docs current, keep CI green, and leave the DPI raw-count check explicitly unmeasured.

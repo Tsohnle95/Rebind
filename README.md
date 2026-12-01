@@ -23,7 +23,7 @@ What the window offers today:
 
 | Device | Controls | Physical status |
 |---|---|---|
-| SteelSeries Sensei 310 (`1038:1722`) | logo + wheel colour, DPI presets 1/2, preview, apply, undo, explicit Save to device, profile save/load | codecs and USB transfers tested; owner-observed colour/DPI check pending |
+| SteelSeries Sensei 310 (`1038:1722`) | logo + wheel colour, DPI presets 1/2, preview, apply, undo, explicit Save to device, profile save/load | released; owner-observed colour/DPI toggle |
 | Corsair K95 RGB Platinum (`1b1c:1b2d`) | static whole-keyboard colour, stop lighting, profile save/load | codec and identity query tested; owner-observed lighting check pending |
 
 Deliberately **not** offered: K95 onboard save (no documented, restorable
