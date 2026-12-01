@@ -116,6 +116,7 @@ export component AppWindow inherits Window {
     callback preview();
     callback apply();
     callback set-current-dpi();
+    callback query-device-dpi();
     callback save-to-device();
     callback undo();
     callback save-profile();
@@ -294,6 +295,13 @@ export component AppWindow inherits Window {
                                     enabled: !root.busy;
                                     clicked => {
                                         root.set-current-dpi();
+                                    }
+                                }
+                                Button {
+                                    text: "Read device DPI";
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.query-device-dpi();
                                     }
                                 }
                             }

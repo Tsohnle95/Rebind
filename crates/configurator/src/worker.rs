@@ -22,6 +22,7 @@ pub enum Command {
     SenseiPreview { path: String, settings: Settings },
     SenseiSave { path: String },
     SenseiSetActiveDpi { path: String, dpi: u16 },
+    SenseiQuery { path: String },
     K95Color { path: String, color: Rgb },
     K95Stop,
     Shutdown,
@@ -117,6 +118,10 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             }
             Command::SenseiSetActiveDpi { path, dpi } => {
                 let event = sensei_set_active_dpi(&path, dpi, &factory);
+                let _ = tx.send(event);
+            }
+            Command::SenseiQuery { path } => {
+                let event = sensei_query(&path, &factory);
                 let _ = tx.send(event);
             }
             Command::K95Color { path, color } => {
@@ -318,6 +323,38 @@ const STEP_LABELS: [&str; 5] = [
     "wheel colour",
     "buttons",
 ];
+
+fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
+    let fail = |message: String| Event {
+        model: Model::Sensei310,
+        ok: false,
+        message,
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+    };
+    let mut transport = match factory(path) {
+        Ok(transport) => transport,
+        Err(error) => return fail(format!("could not open the mouse: {error}")),
+    };
+    match read_settings_with(&mut transport) {
+        Ok(settings) => Event {
+            model: Model::Sensei310,
+            ok: true,
+            message: format!(
+                "Device reports active preset {} at {} DPI; preset 1 {} DPI, preset 2 {} DPI.",
+                settings.active_preset + 1,
+                settings.dpi_presets[usize::from(settings.active_preset)],
+                settings.dpi_presets[0],
+                settings.dpi_presets[1]
+            ),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+        },
+        Err(error) => fail(format!("settings readback failed: {error}")),
+    }
+}
 
 fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Event {
     let fail = |message: String| Event {
@@ -697,6 +734,28 @@ mod tests {
             buf[..count].copy_from_slice(&frame[..count]);
             Ok(count)
         }
+    }
+
+    #[test]
+    fn querying_the_device_reports_active_preset_and_values() {
+        let fake = SenseiFake::new(true);
+        let factory: TransportFactory = Box::new(move |_path| Ok(Box::new(fake.clone())));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiQuery {
+                path: "test".into(),
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        assert!(
+            event.message.contains("active preset 2"),
+            "{}",
+            event.message
+        );
+        assert!(event.message.contains("1600 DPI"), "{}", event.message);
+        worker.shutdown();
     }
 
     #[test]

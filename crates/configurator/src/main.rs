@@ -659,6 +659,37 @@ fn install_callbacks(
         }
     });
 
+    let query_ui = ui.as_weak();
+    let query_state = Arc::clone(state);
+    let query_tx = commands.clone();
+    let query_counter = Arc::clone(worker_commands);
+    ui.on_query_device_dpi(move || {
+        let Some(ui) = query_ui.upgrade() else {
+            return;
+        };
+        let mut state = query_state.lock().unwrap();
+        if state.busy {
+            return;
+        }
+        let Some(path) = state.control_path() else {
+            ui.set_status("No writable control collection.".into());
+            return;
+        };
+        match query_tx.try_send(Command::SenseiQuery { path }) {
+            Ok(()) => {
+                query_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status("Reading DPI settings from the device...".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; query not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
     let save_ui = ui.as_weak();
     let save_state = Arc::clone(state);
     let save_tx = commands.clone();
