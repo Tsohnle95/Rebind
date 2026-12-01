@@ -294,7 +294,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: "Software lighting mode: the colour is shown while this app is running and is removed when it quits. Onboard save is not offered because this model has no documented, restorable save format.";
+                                text: "Software lighting mode: the colour is shown while this app is running and is removed when it quits. Onboard save is not offered because this model has no documented, restorable save format. Exit software lighting is always safe, including after a crash left the keyboard lit.";
                                 wrap: word-wrap;
                                 font-size: 11px;
                                 color: Palette.alternate-foreground;
@@ -302,8 +302,8 @@ export component AppWindow inherits Window {
                             HorizontalBox {
                                 spacing: 8px;
                                 Button {
-                                    text: "Stop lighting now";
-                                    enabled: root.k95-lighting-active && !root.busy;
+                                    text: "Exit software lighting";
+                                    enabled: !root.busy;
                                     clicked => {
                                         root.stop-k95-lighting();
                                     }
