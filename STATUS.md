@@ -1,4 +1,4 @@
-Active card / last completed card: 10 (release usable; card 01 complete, Sensei logo/wheel/DPI and K95 static colour passed physically on 2026-11-30; hardware-dependent rows explicitly awaiting hardware, no further improvised owner procedures requested)
+Active card / last completed card: 10 (release usable; cards 01, 03-requires, 06, 07-persist, 08-termination, 09-requires have their earned boxes ticked; hardware-dependent pass/measure rows remain explicitly awaiting hardware)
 Project paths and exact build/test commands:
   Repo: /Users/tdawg/code-repositories/periferal-ui (github.com/Tsohnle95/periferal-ui)
   Build/test (sandbox): `source scripts/env.sh && cargo test --workspace --locked` and `cargo build --workspace --release --locked`
@@ -58,6 +58,7 @@ Outstanding uncertainty or blocker:
   - The window's Apply path for K95 was not physically exercised (CLI path and shared codecs were); verify once in the window before final release sign-off. (The CLI effect is proven.)
   - macOS host remap lifetime and TCC behaviour must be recorded on the tested OS; the first attempt had no typing effect.
   - Minimal shell is 25.61 MiB; full window 35.8 MiB median; proposed budget 40 MiB. Physical 50x attach/detach and first-launch-after-boot are not measured.
+Checked this round (evidence already recorded): card 03 Requires (owner-agreed temporary colour, K95 harmless query, mode/exit identified), card 07 Persist (atomic versioned profiles, separation of portable/local state, partial/step reporting, no automatic flash retry; tests), card 08 termination (window close -> zero processes, persistence documented), card 09 Requires (release app + configure-and-quit/no-agent modes).
 Release state: the app and CLI are usable now. `open "dist/Peripheral Configurator.app"`; the saved "Daily" profile (green mouse, blue keyboard) loads on selection. Hardware rows that are not ticked are recorded as awaiting hardware in GAPS.md; they are not release blockers for the released controls.
 Next concrete action, expected observation, and fallback if it fails:
   1) Do not ask the owner to improvise physical movement again. Remaining rows are documented as awaiting hardware and can be revisited only with a proper fixture or when the owner chooses.
