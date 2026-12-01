@@ -33,6 +33,7 @@ pub struct Event {
     pub message: String,
     pub applied: Option<Settings>,
     pub k95_active: Option<bool>,
+    pub k95_color: Option<Rgb>,
 }
 
 /// Opens a transport for a host-local device path. Production uses HIDAPI;
@@ -124,6 +125,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                                 message: format!("could not open the keyboard: {error}"),
                                 applied: None,
                                 k95_active: Some(false),
+                                k95_color: None,
                             });
                             continue;
                         }
@@ -141,6 +143,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                         ),
                         applied: None,
                         k95_active: Some(true),
+                        k95_color: Some(color),
                     },
                     Err(error) => {
                         k95_transport = None;
@@ -150,6 +153,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                             message: format!("keyboard write failed: {error}"),
                             applied: None,
                             k95_active: Some(false),
+                            k95_color: None,
                         }
                     }
                 };
@@ -176,6 +180,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     message,
                     applied: None,
                     k95_active: Some(false),
+                    k95_color: None,
                 });
             }
             Command::Shutdown => {
@@ -202,6 +207,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 message: format!("settings rejected before sending: {error}"),
                 applied: None,
                 k95_active: None,
+                k95_color: None,
             };
         }
     };
@@ -214,6 +220,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 message: format!("could not open the mouse: {error}"),
                 applied: None,
                 k95_active: None,
+                k95_color: None,
             };
         }
     };
@@ -233,6 +240,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 message: format!("queue rejected: {error}"),
                 applied: None,
                 k95_active: None,
+                k95_color: None,
             };
         }
     }
@@ -264,6 +272,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             ),
             applied: Some(settings),
             k95_active: None,
+            k95_color: None,
         }
     } else {
         Event {
@@ -280,6 +289,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             ),
             applied: None,
             k95_active: None,
+            k95_color: None,
         }
     }
 }
@@ -303,6 +313,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 message: format!("could not open the mouse: {error}"),
                 applied: None,
                 k95_active: None,
+                k95_color: None,
             };
         }
     };
@@ -314,6 +325,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 message: format!("preview write failed: {error}"),
                 applied: None,
                 k95_active: None,
+                k95_color: None,
             };
         }
         std::thread::sleep(sensei::COMMAND_GAP);
@@ -324,6 +336,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
         message: "Preview sent (both zones, final colour only). Nothing was saved.".into(),
         applied: None,
         k95_active: None,
+        k95_color: None,
     }
 }
 
@@ -337,6 +350,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
                 message: format!("could not open the mouse: {error}"),
                 applied: None,
                 k95_active: None,
+                k95_color: None,
             };
         }
     };
@@ -350,6 +364,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
                 .into(),
             applied: None,
             k95_active: None,
+            k95_color: None,
         },
         Err(error) => Event {
             model: Model::Sensei310,
@@ -357,6 +372,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
             message: format!("save failed: {error}"),
             applied: None,
             k95_active: None,
+            k95_color: None,
         },
     }
 }

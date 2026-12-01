@@ -487,7 +487,6 @@ fn install_callbacks(
             state.load_profile(model);
         }
         state.dirty = false;
-        state.k95_active = false;
         let status = match state.selected_model() {
             Some(model) => format!(
                 "Selected {} ({}). Configure-and-apply; nothing is sent until you press Apply.",
@@ -743,7 +742,7 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                 guard.dirty = false;
             }
             if event.k95_active == Some(true) {
-                guard.last_applied = Some(Applied::K95(guard.keyboard));
+                guard.last_applied = Some(Applied::K95(event.k95_color.unwrap_or(guard.keyboard)));
                 guard.k95_active = true;
                 guard.dirty = false;
             }
@@ -779,6 +778,7 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
     ui.set_k95_lighting_active(state.k95_active);
+    ui.set_save_available(matches!(state.last_applied, Some(Applied::Sensei(_))));
     ui.set_dirty(state.dirty);
     ui.set_profile_name(state.profile_name.clone().into());
     ui.set_last_applied(last_applied_text(&state).into());

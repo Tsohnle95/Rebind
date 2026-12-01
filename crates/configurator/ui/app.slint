@@ -98,6 +98,7 @@ export component AppWindow inherits Window {
 
     in-out property <bool> k95-lighting-active: false;
     in-out property <bool> save-ack: false;
+    in-out property <bool> save-available: false;
     in-out property <string> profile-name: "";
     in-out property <string> last-applied: "Nothing applied yet.";
     in-out property <bool> dirty: false;
@@ -374,7 +375,7 @@ export component AppWindow inherits Window {
                             }
                             Button {
                                 text: "Save to device";
-                                enabled: root.save-ack && !root.busy;
+                                enabled: root.save-ack && root.save-available && !root.busy && !root.dirty;
                                 clicked => {
                                     root.save-to-device();
                                 }

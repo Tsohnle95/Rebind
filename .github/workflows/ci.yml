@@ -78,6 +78,13 @@ jobs:
       - name: Release build
         run: cargo build --workspace --release --locked
 
+      - name: Package macOS app (ad-hoc, local)
+        if: runner.os == 'macOS'
+        run: |
+          ./scripts/package-macos.sh
+          codesign --verify --verbose=2 "dist/Peripheral Configurator.app"
+          test -f "dist/Peripheral Configurator.app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+
       - name: Inventory binary smoke test (metadata only, no device writes)
         if: runner.os == 'macOS'
         run: ./target/release/periferal inventory --json | head -40
