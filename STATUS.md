@@ -41,6 +41,7 @@ Last verified command, result, and evidence path:
   Stability: `periferal soak --seconds 90 --threads 4` = 20,782 enumerations + 20,782 descriptor opens, 0 failures; self-check 5/5 exit 0; window placement on the AOC (`24G1WG4`) confirmed.
   Cross-target lint: `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu|x86_64-pc-windows-msvc -- -D warnings` on toolchain 1.98.1 passes (fake cc/ar/pkg-config, no linking).
   `cargo test -p configurator`: 4/4 app-state tests pass (profile round-trip, missing dir, corrupt file untouched, undo).
+  `sensei-dpi-measure` smoke test: pointer reports read successfully (468/292 reports); the 1.078 ratio is meaningless without controlled travel and is not evidence of DPI scaling.
   UI owner session: list/selection restored, stored green/blue profile shown, mouse replug row returned in ~5 s, clean window close left zero processes.
   Package: `codesign --verify` valid; identifier dev.periferal.configurator; bundle self-check exit 0. evidence/packaging.md.
   Owner checks 2026-11-30: Sensei logo/wheel/DPI and K95 colour/typing/restore observed working; side button typed 'b'; device list/profile/replug/clean-close verified; profile saved to Application Support. evidence/hardware/owner-checks-2026-11-30.md.
