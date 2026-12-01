@@ -442,6 +442,7 @@ export component DpiGuideWindow inherits Window {
 
     callback start1();
     callback start2();
+    callback reset();
     callback close-page();
 
     VerticalBox {
@@ -519,6 +520,13 @@ export component DpiGuideWindow inherits Window {
                 enabled: root.can-start-2;
                 clicked => {
                     root.start2();
+                }
+            }
+            Button {
+                text: "Measure again";
+                visible: root.done;
+                clicked => {
+                    root.reset();
                 }
             }
             Button {

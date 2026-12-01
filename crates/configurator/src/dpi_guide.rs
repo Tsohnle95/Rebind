@@ -344,7 +344,8 @@ fn finish(ui: &crate::DpiGuideWindow, state: &Arc<Mutex<GuideState>>) {
         return;
     };
     let ratio = if a.mean > 0.0 { b.mean / a.mean } else { 0.0 };
-    let verdict = match dpi_ratio_verdict(ratio, a.cv_percent, b.cv_percent) {
+    let verdict_enum = dpi_ratio_verdict(ratio, a.cv_percent, b.cv_percent);
+    let verdict = match verdict_enum {
         DpiVerdict::Pass { noisy: false } if ratio < 1.0 => {
             "PASS: about half the counts per fixed cursor span (double the DPI)."
         }
@@ -361,13 +362,50 @@ fn finish(ui: &crate::DpiGuideWindow, state: &Arc<Mutex<GuideState>>) {
             "INCONCLUSIVE: the ratio is neither ~2 nor ~1; check that five full passes crossed both markers."
         }
     };
-    ui.set_result(
-        format!(
-            "Window 1: mean {:.1} (CV {:.2}%) | Window 2: mean {:.1} (CV {:.2}%) | ratio {:.3}\n{}",
-            a.mean, a.cv_percent, b.mean, b.cv_percent, ratio, verdict
-        )
-        .into(),
+
+    // Persist the run next to the profiles so the evidence survives the window.
+    let verdict_tag = match verdict_enum {
+        DpiVerdict::Pass { noisy: false } => "pass",
+        DpiVerdict::Pass { noisy: true } => "pass-noisy",
+        DpiVerdict::NoDoubling => "no-doubling",
+        DpiVerdict::Inconclusive => "inconclusive",
+    };
+    let payload = serde_json::json!({
+        "schema": 1,
+        "kind": "dpi-guide",
+        "timestamp_unix": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        "passes_per_window": PASSES_PER_WINDOW,
+        "window1": {"per_pass": first, "mean": a.mean, "cv_percent": a.cv_percent},
+        "window2": {"per_pass": second, "mean": b.mean, "cv_percent": b.cv_percent},
+        "ratio": ratio,
+        "verdict": verdict_tag,
+        "note": "Fixed on-screen cursor span with pointer acceleration disabled during each window;                  the hardware DPI button was pressed between windows. Raw counts include the                  traversal only.",
+    });
+    let saved = match serde_json::to_string_pretty(&payload) {
+        Ok(text) => {
+            let path = peripheral_host::store::config_root().join("dpi-guide-last.json");
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::write(&path, format!("{text}\n")) {
+                Ok(()) => Some(path.display().to_string()),
+                Err(_) => None,
+            }
+        }
+        Err(_) => None,
+    };
+
+    let mut result = format!(
+        "Window 1: mean {:.1} (CV {:.2}%) | Window 2: mean {:.1} (CV {:.2}%) | ratio {:.3}\n{}",
+        a.mean, a.cv_percent, b.mean, b.cv_percent, ratio, verdict
     );
+    if let Some(path) = saved {
+        result.push_str(&format!("\nResult saved to {path}"));
+    }
+    ui.set_result(result.into());
     ui.set_done(true);
 }
 
@@ -435,6 +473,30 @@ pub fn run() -> Result<(), slint::PlatformError> {
             1,
             PASSES_PER_WINDOW,
         );
+    });
+
+    let reset_ui = ui.as_weak();
+    let reset_state = Arc::clone(&state);
+    let reset_started = Arc::clone(&started);
+    ui.on_reset(move || {
+        {
+            let mut guard = reset_state.lock().unwrap();
+            guard.window1 = None;
+            guard.window2 = None;
+        }
+        reset_started.store(false, Ordering::SeqCst);
+        if let Some(ui) = reset_ui.upgrade() {
+            ui.set_status(
+                "Window 1 of 2. Click Start window 1, then guide the pointer from START to END."
+                    .into(),
+            );
+            ui.set_pass_label("No passes yet".into());
+            ui.set_detail("".into());
+            ui.set_result("".into());
+            ui.set_done(false);
+            ui.set_can_start_1(true);
+            ui.set_can_start_2(false);
+        }
     });
 
     let close_ui = ui.as_weak();
