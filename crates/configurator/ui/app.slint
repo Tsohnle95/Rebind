@@ -5,6 +5,13 @@
 
 import { CheckBox, ComboBox, HorizontalBox, LineEdit, Palette, ScrollView, Slider, SpinBox, VerticalBox } from "std-widgets.slint";
 
+export struct DeviceEntry {
+    name: string,
+    detail: string,
+    ready: bool,
+    mouse: bool,
+}
+
 export global Theme {
     out property <color> bg: #070a10;
     out property <color> bg-2: #0b101a;
@@ -47,11 +54,12 @@ component GameButton inherits Rectangle {
     in property <bool> ghost: false;
     in property <bool> enabled: true;
     in property <length> btn-width: 112px;
+    in property <length> btn-height: 38px;
 
     callback clicked;
 
     width: root.btn-width;
-    height: 38px;
+    height: root.btn-height;
     border-radius: 10px;
     border-width: 1px;
     background: !root.enabled ? Theme.panel-2
@@ -100,6 +108,8 @@ component DeviceGlyph inherits Rectangle {
 
 component DeviceCard inherits Rectangle {
     in property <string> label;
+    in property <string> detail;
+    in property <bool> ready: true;
     in property <bool> selected;
     in property <bool> mouse: true;
 
@@ -127,11 +137,12 @@ component DeviceCard inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                text: root.selected ? "SELECTED" : "READY";
-                color: root.selected ? Theme.accent : Theme.dim;
+                text: root.selected ? "SELECTED" : root.detail;
+                color: root.selected ? Theme.accent : (root.ready ? Theme.success : Theme.warning);
                 font-size: 9px;
                 font-weight: 800;
-                letter-spacing: 1px;
+                letter-spacing: 0.5px;
+                overflow: elide;
             }
         }
     }
@@ -158,6 +169,7 @@ component ColorSlider inherits VerticalBox {
             vertical-alignment: center;
         }
         Slider {
+            height: 20px;
             value: root.value * 1.0;
             minimum: 0.0;
             maximum: 255.0;
@@ -185,8 +197,8 @@ component ColorCard inherits Panel {
     callback changed;
 
     VerticalBox {
-        padding: 16px;
-        spacing: 10px;
+        padding: 14px;
+        spacing: 7px;
         HorizontalBox {
             spacing: 10px;
             Text {
@@ -219,8 +231,8 @@ component DpiCard inherits Panel {
     callback changed;
 
     VerticalBox {
-        padding: 16px;
-        spacing: 4px;
+        padding: 14px;
+        spacing: 2px;
         HorizontalBox {
             spacing: 8px;
             Text {
@@ -263,6 +275,7 @@ component DpiCard inherits Panel {
             letter-spacing: 1px;
         }
         Slider {
+            height: 20px;
             value: root.value * 1.0;
             minimum: 100.0;
             maximum: 12000.0;
@@ -316,7 +329,7 @@ component Swatch inherits Rectangle {
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
-    preferred-height: 820px;
+    preferred-height: 880px;
     min-width: 940px;
     min-height: 620px;
     background: Theme.bg;
@@ -325,7 +338,7 @@ export component AppWindow inherits Window {
         Palette.color-scheme = ColorScheme.dark;
     }
 
-    in-out property <[StandardListViewItem]> devices;
+    in-out property <[DeviceEntry]> devices;
     in-out property <int> selected-index: -1;
     in-out property <string> details;
     in-out property <string> device-title: "";
@@ -431,10 +444,12 @@ export component AppWindow inherits Window {
                         vertical-stretch: 1;
                         VerticalBox {
                             spacing: 8px;
-                            for item[i] in root.devices : DeviceCard {
-                                label: item.text;
+                            for device[i] in root.devices : DeviceCard {
+                                label: device.name;
+                                detail: device.detail;
+                                ready: device.ready;
                                 selected: i == root.selected-index;
-                                mouse: i == 0;
+                                mouse: device.mouse;
                                 clicked => {
                                     root.selected-index = i;
                                     root.select(i);
@@ -474,12 +489,12 @@ export component AppWindow inherits Window {
             ScrollView {
                 vertical-stretch: 1;
                 VerticalBox {
-                    padding: 20px;
-                    spacing: 16px;
+                    padding: 18px;
+                    spacing: 13px;
 
                     Panel {
                         HorizontalBox {
-                            padding: 18px;
+                            padding: 14px;
                             spacing: 14px;
                             DeviceGlyph { mouse: root.is-sensei; }
                             VerticalBox {
@@ -499,6 +514,20 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Rectangle { horizontal-stretch: 1; }
+                            if root.is-sensei : VerticalBox {
+                                spacing: 3px;
+                                HorizontalBox {
+                                    spacing: 6px;
+                                    Text { text: "CURRENT"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                    Text { text: "\{root.current-dpi}"; color: Theme.accent; font-size: 22px; font-weight: 800; }
+                                    Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: bottom; }
+                                }
+                                HorizontalBox {
+                                    spacing: 6px;
+                                    GameButton { label: "READ"; ghost: true; btn-width: 82px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                                    GameButton { label: "SET CURRENT"; primary: true; btn-width: 116px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                                }
+                            }
                             if root.is-sensei : Rectangle {
                                 width: 76px;
                                 height: 24px;
@@ -535,25 +564,6 @@ export component AppWindow inherits Window {
                             DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; } }
                             DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; } }
                         }
-                        Panel {
-                            HorizontalBox {
-                                padding: 16px;
-                                spacing: 14px;
-                                VerticalBox {
-                                    spacing: 0px;
-                                    Text { text: "CURRENT PRESET"; color: Theme.muted; font-size: 10px; font-weight: 800; letter-spacing: 1px; }
-                                    HorizontalBox {
-                                        spacing: 8px;
-                                        Text { text: "\{root.current-dpi}"; color: Theme.accent; font-size: 34px; font-weight: 800; }
-                                        Text { text: "DPI"; color: Theme.dim; font-size: 11px; font-weight: 700; vertical-alignment: bottom; }
-                                    }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                                GameButton { label: "READ DEVICE"; ghost: true; btn-width: 132px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
-                                GameButton { label: "SET CURRENT DPI"; primary: true; btn-width: 156px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
-                            }
-                        }
-
                         SectionLabel { text: "BUTTONS"; }
                         Panel {
                             VerticalBox {

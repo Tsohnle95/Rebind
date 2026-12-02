@@ -1332,19 +1332,14 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)
                         != guard.selected_model();
-                    let entries: Vec<slint::language::StandardListViewItem> = inventory
+                    let entries: Vec<crate::DeviceEntry> = inventory
                         .devices
                         .iter()
-                        .map(|device| {
-                            let text: slint::SharedString = format!(
-                                "{} · {} · {} · {} collections",
-                                device.name,
-                                device.usb_id,
-                                state_label(device),
-                                device.collections.len()
-                            )
-                            .into();
-                            slint::language::StandardListViewItem::from(text)
+                        .map(|device| crate::DeviceEntry {
+                            name: device.name.clone().into(),
+                            detail: format!("{} · {}", device.usb_id, state_label(device)).into(),
+                            ready: device.state == DeviceState::Ready,
+                            mouse: matches!(device.model, Model::Sensei310),
                         })
                         .collect();
                     guard.inventory = inventory;
