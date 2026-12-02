@@ -181,6 +181,20 @@ impl ProfileStore {
         self.profiles.iter().find(|profile| profile.id == id)
     }
 
+    /// Find a profile by the user-visible name for a specific model
+    /// (case-insensitive).
+    pub fn find_named(&self, model: Model, name: &str) -> Option<&Profile> {
+        self.profiles_for(model)
+            .find(|profile| profile.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Names of stored profiles for a model, in insertion order.
+    pub fn names_for(&self, model: Model) -> Vec<String> {
+        self.profiles_for(model)
+            .map(|profile| profile.name.clone())
+            .collect()
+    }
+
     pub fn profiles_for(&self, model: Model) -> impl Iterator<Item = &Profile> {
         self.profiles.iter().filter(move |p| p.model == model)
     }
@@ -267,6 +281,17 @@ mod tests {
             _ => panic!("wrong settings variant"),
         }
         assert!(store.upsert(sensei_profile(0, 0)).is_err());
+    }
+
+    #[test]
+    fn find_named_is_case_insensitive_and_model_scoped() {
+        let mut store = ProfileStore::new();
+        store.upsert(sensei_profile(800, 1600)).unwrap();
+        assert!(store.find_named(Model::Sensei310, "daily").is_some());
+        assert!(store.find_named(Model::Sensei310, "  Daily  ").is_some());
+        assert!(store.find_named(Model::K95Platinum, "Daily").is_none());
+        assert_eq!(store.names_for(Model::Sensei310), vec!["Daily".to_string()]);
+        assert!(store.names_for(Model::K95Platinum).is_empty());
     }
 
     #[test]

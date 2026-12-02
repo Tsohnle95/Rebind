@@ -125,6 +125,7 @@ export component AppWindow inherits Window {
     in-out property <bool> save-ack: false;
     in-out property <bool> save-available: false;
     in-out property <string> profile-name: "";
+    in-out property <string> profile-hint: "";
     in-out property <string> last-applied: "Nothing applied yet.";
     in-out property <bool> dirty: false;
 
@@ -140,6 +141,7 @@ export component AppWindow inherits Window {
     callback save-to-device();
     callback undo();
     callback save-profile();
+    callback load-profile();
     callback stop-k95-lighting();
 
     VerticalBox {
@@ -502,12 +504,24 @@ export component AppWindow inherits Window {
                                 placeholder-text: "Default";
                             }
                             Button {
+                                text: "Load profile";
+                                enabled: root.has-selection && !root.busy;
+                                clicked => {
+                                    root.load-profile();
+                                }
+                            }
+                            Button {
                                 text: "Save profile";
                                 enabled: root.has-selection && !root.busy;
                                 clicked => {
                                     root.save-profile();
                                 }
                             }
+                        }
+                        Text {
+                            text: root.profile-hint;
+                            font-size: 11px;
+                            color: Palette.alternate-foreground;
                         }
 
                         Text {

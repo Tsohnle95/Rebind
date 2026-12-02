@@ -175,6 +175,51 @@ impl AppState {
         self.last_applied = None;
     }
 
+    fn load_profile_named(&mut self, name: &str) -> Result<(), String> {
+        let model = self
+            .selected_model()
+            .ok_or("select a device before loading a profile")?;
+        let profile = self
+            .profiles
+            .find_named(model, name)
+            .cloned()
+            .ok_or_else(|| {
+                let names = self.profiles.names_for(model);
+                if names.is_empty() {
+                    format!("no profiles stored for {}", model.display_name())
+                } else {
+                    format!("no profile named {name:?}; stored: {}", names.join(", "))
+                }
+            })?;
+        match profile.settings {
+            Settings::Sensei310(settings) => {
+                self.logo = settings.logo;
+                self.wheel = settings.wheel;
+                self.dpi1 = settings.dpi_preset_1;
+                self.dpi2 = settings.dpi_preset_2;
+            }
+            Settings::K95Platinum(settings) => {
+                self.keyboard = settings.static_color;
+            }
+        }
+        self.profile_name = profile.name;
+        self.dirty = false;
+        self.last_applied = None;
+        Ok(())
+    }
+
+    fn profile_hint(&self) -> String {
+        let Some(model) = self.selected_model() else {
+            return String::new();
+        };
+        let names = self.profiles.names_for(model);
+        if names.is_empty() {
+            "No saved profile for this device.".to_string()
+        } else {
+            format!("Saved: {}", names.join(", "))
+        }
+    }
+
     fn save_profile(&mut self) -> Result<String, String> {
         let model = self
             .selected_model()
@@ -510,6 +555,8 @@ fn main() -> Result<(), slint::PlatformError> {
     );
 
     let result = ui.run();
+    drop(readback_timer);
+    drop(placement_watchdog);
     state
         .lock()
         .unwrap()
@@ -889,6 +936,25 @@ fn install_callbacks(
         }
     });
 
+    let load_ui = ui.as_weak();
+    let load_state = Arc::clone(state);
+    ui.on_load_profile(move || {
+        if let Some(ui) = load_ui.upgrade() {
+            sync_from_ui(&ui, &load_state);
+        }
+        let mut state = load_state.lock().unwrap();
+        let name = state.profile_name.clone();
+        let result = state.load_profile_named(&name);
+        drop(state);
+        if let Some(ui) = load_ui.upgrade() {
+            match result {
+                Ok(()) => ui.set_status(format!("Loaded profile {name:?}.").into()),
+                Err(error) => ui.set_status(format!("Profile not loaded: {error}").into()),
+            }
+            sync_ui(&ui, &load_state);
+        }
+    });
+
     let stop_ui = ui.as_weak();
     let stop_state = Arc::clone(state);
     let stop_tx = commands.clone();
@@ -1031,6 +1097,7 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_save_available(matches!(state.last_applied, Some(Applied::Sensei(_))));
     ui.set_dirty(state.dirty);
     ui.set_profile_name(state.profile_name.clone().into());
+    ui.set_profile_hint(state.profile_hint().into());
     ui.set_last_applied(last_applied_text(&state).into());
     ui.set_details(
         state
