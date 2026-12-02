@@ -1,98 +1,329 @@
-// Single-window configurator. The device list shows only discovered
-// hardware; the right panel shows only the selected model's verified
-// controls. Every control is a standard Slint widget so keyboard navigation
-// and screen readers work without custom hit targets.
+// Gaming-style single-window configurator.
+// The device list uses custom cards; controls are grouped into cards with a
+// persistent action bar. Every callback and property consumed by main.rs is
+// preserved.
 
-import { Button, CheckBox, ComboBox, HorizontalBox, LineEdit, Palette, ScrollView, SpinBox, StandardListView, VerticalBox } from "std-widgets.slint";
+import { CheckBox, ComboBox, HorizontalBox, LineEdit, Palette, ScrollView, Slider, SpinBox, VerticalBox } from "std-widgets.slint";
 
-component RgbRow inherits HorizontalBox {
+export global Theme {
+    out property <color> bg: #070a10;
+    out property <color> bg-2: #0b101a;
+    out property <color> panel: #0f1622;
+    out property <color> panel-2: #141d2b;
+    out property <color> panel-3: #1b2638;
+    out property <color> border: #223049;
+    out property <color> border-hot: #2f4a6b;
+    out property <color> text: #e9f1ff;
+    out property <color> muted: #8ea3c2;
+    out property <color> dim: #5d708c;
+    out property <color> accent: #22e6ff;
+    out property <color> accent-2: #ff2d95;
+    out property <color> accent-soft: #22e6ff22;
+    out property <color> success: #38f5a5;
+    out property <color> warning: #ffc247;
+    out property <color> danger: #ff4d6d;
+    out property <length> radius: 14px;
+}
+
+component Panel inherits Rectangle {
+    background: Theme.panel;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+component SectionLabel inherits Text {
+    font-size: 11px;
+    font-weight: 800;
+    color: Theme.muted;
+    letter-spacing: 1.4px;
+    accessible-role: text;
+}
+
+component GameButton inherits Rectangle {
     in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> ghost: false;
+    in property <bool> enabled: true;
+    in property <length> btn-width: 112px;
+
+    callback clicked;
+
+    width: root.btn-width;
+    height: 38px;
+    border-radius: 10px;
+    border-width: 1px;
+    background: !root.enabled ? Theme.panel-2
+        : root.primary ? Theme.accent
+        : root.danger ? Theme.danger
+        : root.ghost ? Theme.bg-2
+        : Theme.panel-3;
+    border-color: !root.enabled ? Theme.border
+        : root.primary ? Theme.accent
+        : root.danger ? Theme.danger
+        : Theme.border-hot;
+    opacity: root.enabled ? 1.0 : 0.4;
+
+    Text {
+        text: root.label;
+        font-size: 12px;
+        font-weight: 800;
+        color: root.primary ? #041018 : root.danger ? #ffffff : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component DeviceGlyph inherits Rectangle {
+    in property <bool> mouse: true;
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: Theme.panel-3;
+    border-width: 1px;
+    border-color: Theme.border-hot;
+    Text {
+        text: root.mouse ? "M" : "K";
+        color: Theme.accent;
+        font-size: 18px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component DeviceCard inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> mouse: true;
+
+    callback clicked;
+
+    height: 66px;
+    border-radius: 12px;
+    background: root.selected ? Theme.accent-soft : Theme.panel-2;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    animate background { duration: 150ms; }
+    animate border-color { duration: 150ms; }
+
+    HorizontalBox {
+        padding: 10px;
+        spacing: 10px;
+        DeviceGlyph { mouse: root.mouse; }
+        VerticalBox {
+            spacing: 3px;
+            Text {
+                text: root.label;
+                color: root.selected ? Theme.text : Theme.muted;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.selected ? "SELECTED" : "READY";
+                color: root.selected ? Theme.accent : Theme.dim;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1px;
+            }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ColorSlider inherits VerticalBox {
+    in property <string> channel;
+    in-out property <int> value;
+    callback changed;
+    spacing: 2px;
+
+    HorizontalBox {
+        spacing: 8px;
+        Text {
+            text: root.channel;
+            width: 14px;
+            color: Theme.muted;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Slider {
+            value: root.value * 1.0;
+            minimum: 0.0;
+            maximum: 255.0;
+            changed(v) => {
+                root.value = v.round();
+                root.changed();
+            }
+        }
+        Text {
+            text: "\{root.value}";
+            width: 34px;
+            horizontal-alignment: right;
+            color: Theme.text;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component ColorCard inherits Panel {
+    in property <string> title;
     in-out property <int> red;
     in-out property <int> green;
     in-out property <int> blue;
     callback changed;
 
-    spacing: 12px;
-    Text {
-        text: root.label;
-        width: 72px;
-        vertical-alignment: center;
-        accessible-role: text;
-    }
-    HorizontalBox {
-        spacing: 4px;
-        Text {
-            text: "R";
-            width: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            color: Palette.alternate-foreground;
-        }
-        SpinBox {
-            width: 64px;
-            minimum: 0;
-            maximum: 255;
-            step-size: 1;
-            value: root.red;
-            accessible-label: root.label + " red";
-            edited(v) => {
-                root.red = v;
-                root.changed();
+    VerticalBox {
+        padding: 16px;
+        spacing: 10px;
+        HorizontalBox {
+            spacing: 10px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 800;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 12px;
+                background: rgb(root.red, root.green, root.blue);
+                border-width: 2px;
+                border-color: Theme.border-hot;
             }
         }
+        ColorSlider { channel: "R"; value <=> root.red; changed => { root.changed(); } }
+        ColorSlider { channel: "G"; value <=> root.green; changed => { root.changed(); } }
+        ColorSlider { channel: "B"; value <=> root.blue; changed => { root.changed(); } }
     }
-    HorizontalBox {
+}
+
+component DpiCard inherits Panel {
+    in property <string> title;
+    in property <bool> active;
+    in-out property <int> value;
+    callback changed;
+
+    VerticalBox {
+        padding: 16px;
         spacing: 4px;
-        Text {
-            text: "G";
-            width: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            color: Palette.alternate-foreground;
-        }
-        SpinBox {
-            width: 64px;
-            minimum: 0;
-            maximum: 255;
-            step-size: 1;
-            value: root.green;
-            accessible-label: root.label + " green";
-            edited(v) => {
-                root.green = v;
-                root.changed();
+        HorizontalBox {
+            spacing: 8px;
+            Text {
+                text: root.title;
+                color: Theme.muted;
+                font-size: 11px;
+                font-weight: 800;
+                vertical-alignment: center;
+                letter-spacing: 1px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.active : Rectangle {
+                width: 62px;
+                height: 22px;
+                border-radius: 11px;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent;
+                Text {
+                    text: "ACTIVE";
+                    color: Theme.accent;
+                    font-size: 9px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
-    }
-    HorizontalBox {
-        spacing: 4px;
         Text {
-            text: "B";
-            width: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            color: Palette.alternate-foreground;
+            text: "\{root.value}";
+            color: Theme.text;
+            font-size: 40px;
+            font-weight: 800;
         }
-        SpinBox {
-            width: 64px;
-            minimum: 0;
-            maximum: 255;
-            step-size: 1;
-            value: root.blue;
-            accessible-label: root.label + " blue";
-            edited(v) => {
-                root.blue = v;
+        Text {
+            text: "DPI";
+            color: Theme.dim;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+        Slider {
+            value: root.value * 1.0;
+            minimum: 100.0;
+            maximum: 12000.0;
+            changed(v) => {
+                root.value = (v / 100.0).round() * 100;
                 root.changed();
             }
         }
     }
 }
 
+component ButtonCell inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 48px;
+    border-radius: 10px;
+    background: root.selected ? Theme.accent-soft : Theme.panel-2;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    Text {
+        text: root.label;
+        color: root.selected ? Theme.accent : Theme.text;
+        font-size: 10px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Swatch inherits Rectangle {
+    in property <color> swatch;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: root.swatch;
+    border-width: 1px;
+    border-color: Theme.border-hot;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
-    preferred-width: 1020px;
-    preferred-height: 840px;
-    min-width: 820px;
-    min-height: 540px;
+    preferred-width: 1180px;
+    preferred-height: 820px;
+    min-width: 940px;
+    min-height: 620px;
+    background: Theme.bg;
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
 
     in-out property <[StandardListViewItem]> devices;
     in-out property <int> selected-index: -1;
@@ -116,6 +347,7 @@ export component AppWindow inherits Window {
     in-out property <int> dpi1: 800;
     in-out property <int> dpi2: 1600;
     in-out property <int> current-dpi: 800;
+    in-out property <int> active-preset: 0;
     in-out property <int> button-index: 1;
     in-out property <int> button-kind: 0;
     in-out property <int> button-value: 4;
@@ -147,430 +379,344 @@ export component AppWindow inherits Window {
     callback stop-k95-lighting();
 
     VerticalBox {
-        padding: 16px;
-        spacing: 12px;
+        // ── header ────────────────────────────────────────────────────────
+        Rectangle {
+            height: 62px;
+            background: Theme.bg-2;
 
-        HorizontalBox {
-            spacing: 12px;
-            Text {
-                text: "Peripheral Configurator";
-                font-size: 20px;
-                font-weight: 700;
-                vertical-alignment: center;
-                accessible-role: text;
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-            Text {
-                text: root.platform-label;
-                color: Palette.alternate-foreground;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-            Button {
-                text: "Probe descriptors";
-                enabled: !root.busy;
-                clicked => {
-                    root.probe();
+            HorizontalBox {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 10px;
+
+                Rectangle { width: 4px; height: 26px; border-radius: 2px; background: Theme.accent; }
+                Text { text: "PERIPHERAL"; color: Theme.accent; font-size: 15px; font-weight: 800; vertical-alignment: center; letter-spacing: 1.6px; }
+                Text { text: "CONFIGURATOR"; color: Theme.text; font-size: 15px; font-weight: 800; vertical-alignment: center; letter-spacing: 1.6px; }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 58px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.busy ? #ffc24722 : #38f5a522;
+                    border-width: 1px;
+                    border-color: root.busy ? Theme.warning : Theme.success;
+                    Text {
+                        text: root.busy ? "BUSY" : "LIVE";
+                        color: root.busy ? Theme.warning : Theme.success;
+                        font-size: 9px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
+                Text { text: root.platform-label; color: Theme.dim; font-size: 10px; vertical-alignment: center; }
+                GameButton { label: "PROBE"; ghost: true; btn-width: 76px; clicked => { root.probe(); } }
+                GameButton { label: "REFRESH"; ghost: true; btn-width: 86px; clicked => { root.refresh(); } }
             }
-            Button {
-                text: "Refresh";
-                enabled: !root.busy;
-                clicked => {
-                    root.refresh();
-                }
-            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
         }
 
         HorizontalBox {
-            spacing: 16px;
-
+            // ── sidebar ───────────────────────────────────────────────────
             Rectangle {
                 width: 300px;
-                border-radius: 8px;
-                background: Palette.alternate-background;
-                border-width: 1px;
-                border-color: Palette.border;
-
-                StandardListView {
-                    model: root.devices;
-                    current-item <=> root.selected-index;
-                    current-item-changed(index) => {
-                        root.select(index);
-                    }
-                }
-            }
-
-            Rectangle {
-                border-radius: 8px;
-                background: Palette.background;
-                border-width: 1px;
-                border-color: Palette.border;
+                background: Theme.bg-2;
 
                 VerticalBox {
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalBox {
-                        padding: 14px;
-                        spacing: 10px;
+                    padding: 16px;
+                    spacing: 12px;
 
-                        Text {
-                            text: root.device-title;
-                            font-weight: 700;
-                            font-size: 15px;
-                            color: Palette.foreground;
-                            accessible-role: text;
-                        }
-                        CheckBox {
-                            text: "Show descriptor details";
-                            checked <=> root.show-descriptors;
-                        }
-                        if root.show-descriptors : Text {
-                            text: root.details;
-                            wrap: word-wrap;
-                            font-size: 11px;
-                            color: Palette.alternate-foreground;
-                            accessible-role: text;
-                        }
-
-                        Rectangle {
-                            height: 1px;
-                            background: Palette.border;
-                        }
-
-                        if root.is-sensei : VerticalBox {
+                    SectionLabel { text: "DEVICES"; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalBox {
                             spacing: 8px;
-                            Text {
-                                text: "Lighting";
-                                font-weight: 700;
-                                accessible-role: text;
-                            }
-                            RgbRow {
-                                label: "Logo";
-                                red <=> root.logo-red;
-                                green <=> root.logo-green;
-                                blue <=> root.logo-blue;
-                                changed => {
-                                    root.dirty = true;
+                            for item[i] in root.devices : DeviceCard {
+                                label: item.text;
+                                selected: i == root.selected-index;
+                                mouse: i == 0;
+                                clicked => {
+                                    root.selected-index = i;
+                                    root.select(i);
                                 }
-                            }
-                            RgbRow {
-                                label: "Wheel";
-                                red <=> root.wheel-red;
-                                green <=> root.wheel-green;
-                                blue <=> root.wheel-blue;
-                                changed => {
-                                    root.dirty = true;
-                                }
-                            }
-
-                            Text {
-                                text: "Sensor DPI";
-                                font-weight: 700;
-                                accessible-role: text;
-                            }
-                            HorizontalBox {
-                                spacing: 10px;
-                                Text {
-                                    text: "Preset 1";
-                                    width: 92px;
-                                    vertical-alignment: center;
-                                }
-                                SpinBox {
-                                    width: 110px;
-                                    minimum: 100;
-                                    maximum: 12000;
-                                    step-size: 100;
-                                    accessible-label: "DPI preset 1";
-                                    value: root.dpi1;
-                                    edited(v) => {
-                                        root.dpi1 = v;
-                                        root.dirty = true;
-                                    }
-                                }
-                                Text {
-                                    text: "Preset 2";
-                                    width: 92px;
-                                    vertical-alignment: center;
-                                }
-                                SpinBox {
-                                    width: 110px;
-                                    minimum: 100;
-                                    maximum: 12000;
-                                    step-size: 100;
-                                    accessible-label: "DPI preset 2";
-                                    value: root.dpi2;
-                                    edited(v) => {
-                                        root.dpi2 = v;
-                                        root.dirty = true;
-                                    }
-                                }
-                            }
-
-                            HorizontalBox {
-                                spacing: 10px;
-                                Text {
-                                    text: "Current preset DPI";
-                                    width: 130px;
-                                    vertical-alignment: center;
-                                }
-                                SpinBox {
-                                    width: 110px;
-                                    minimum: 100;
-                                    maximum: 12000;
-                                    step-size: 100;
-                                    accessible-label: "Current preset DPI";
-                                    value: root.current-dpi;
-                                    edited(v) => {
-                                        root.current-dpi = v;
-                                    }
-                                }
-                                Button {
-                                    text: "Set current DPI";
-                                    enabled: !root.busy;
-                                    clicked => {
-                                        root.set-current-dpi();
-                                    }
-                                }
-                                Button {
-                                    text: "Read device DPI";
-                                    enabled: !root.busy;
-                                    clicked => {
-                                        root.query-device-dpi();
-                                    }
-                                }
-                            }
-
-                            Text {
-                                text: "Side-button remapping (full 8-button map)";
-                                font-weight: 600;
-                            }
-                            HorizontalBox {
-                                spacing: 10px;
-                                Text {
-                                    text: "Button";
-                                    vertical-alignment: center;
-                                }
-                                SpinBox {
-                                    width: 80px;
-                                    minimum: 1;
-                                    maximum: 8;
-                                    value: root.button-index;
-                                    accessible-label: "Side button number";
-                                    edited(v) => {
-                                        root.button-index = v;
-                                    }
-                                }
-                                Text {
-                                    text: "Action";
-                                    vertical-alignment: center;
-                                }
-                                ComboBox {
-                                    width: 150px;
-                                    model: ["Keyboard key", "Mouse button", "DPI switch", "Disabled"];
-                                    current-index <=> root.button-kind;
-                                    accessible-label: "Side button action";
-                                }
-                                Text {
-                                    text: "Usage/button";
-                                    vertical-alignment: center;
-                                }
-                                SpinBox {
-                                    width: 90px;
-                                    minimum: 1;
-                                    maximum: 255;
-                                    value: root.button-value;
-                                    enabled: root.button-kind == 0 || root.button-kind == 1;
-                                    accessible-label: "Keyboard usage or mouse button";
-                                    edited(v) => {
-                                        root.button-value = v;
-                                    }
-                                }
-                            }
-                            HorizontalBox {
-                                spacing: 10px;
-                                Button {
-                                    text: "Send button map";
-                                    height: 32px;
-                                    enabled: !root.busy;
-                                    clicked => {
-                                        root.send-button();
-                                    }
-                                }
-                                Button {
-                                    text: "Restore default map";
-                                    height: 32px;
-                                    enabled: !root.busy;
-                                    clicked => {
-                                        root.reset-button();
-                                    }
-                                }
-                            }
-                            Text {
-                                text: "Sending replaces all eight assignments. The mouse does not acknowledge button writes; verify the button physically. Volatile unless Save to device is used; a firmware save and a modifier byte are not supported by this model.";
-                                wrap: word-wrap;
-                                font-size: 11px;
-                                color: Palette.alternate-foreground;
                             }
                         }
+                    }
 
-                        if root.is-k95 : VerticalBox {
+                    Panel {
+                        VerticalBox {
+                            padding: 12px;
                             spacing: 8px;
-                            Text {
-                                text: "Static keyboard colour";
-                                font-weight: 700;
-                                accessible-role: text;
-                            }
-                            RgbRow {
-                                label: "All keys";
-                                red <=> root.kb-red;
-                                green <=> root.kb-green;
-                                blue <=> root.kb-blue;
-                                changed => {
-                                    root.dirty = true;
-                                }
-                            }
-                            Text {
-                                text: "Software lighting mode: the colour is shown while this app is running and is removed when it quits. Onboard save is not offered because this model has no documented, restorable save format. Exit software lighting is always safe, including after a crash left the keyboard lit.";
-                                wrap: word-wrap;
-                                font-size: 11px;
-                                color: Palette.alternate-foreground;
+                            SectionLabel { text: "PROFILE"; }
+                            LineEdit {
+                                text <=> root.profile-name;
+                                placeholder-text: "Profile name";
+                                accessible-label: "Profile name";
+                                height: 34px;
                             }
                             HorizontalBox {
                                 spacing: 8px;
-                                Button {
-                                    text: "Exit software lighting";
-                                    enabled: !root.busy;
-                                    clicked => {
-                                        root.stop-k95-lighting();
-                                    }
-                                }
-                                Text {
-                                    text: root.k95-lighting-active ? "software lighting active" : "onboard lighting";
-                                    vertical-alignment: center;
-                                    font-size: 11px;
-                                    color: Palette.alternate-foreground;
-                                }
+                                GameButton { label: "LOAD"; ghost: true; btn-width: 92px; enabled: root.has-selection && !root.busy; clicked => { root.load-profile(); } }
+                                GameButton { label: "SAVE"; ghost: true; btn-width: 92px; enabled: root.has-selection && !root.busy; clicked => { root.save-profile(); } }
+                            }
+                            Text {
+                                text: root.profile-hint;
+                                color: Theme.dim;
+                                font-size: 10px;
+                                wrap: word-wrap;
                             }
                         }
-
-                        if !root.has-selection : Text {
-                            text: "Select a supported device. Unknown or ambiguous devices are discovery-only and never written.";
-                            wrap: word-wrap;
-                            color: Palette.alternate-foreground;
-                        }
-
                     }
                 }
+            }
+
+            // ── main ──────────────────────────────────────────────────────
+            ScrollView {
+                vertical-stretch: 1;
                 VerticalBox {
-                    vertical-stretch: 0;
-                    padding: 10px;
-                    spacing: 6px;
-                        Rectangle {
-                            height: 1px;
-                            background: Palette.border;
-                        }
+                    padding: 20px;
+                    spacing: 16px;
 
+                    Panel {
                         HorizontalBox {
-                            spacing: 8px;
-                            Button {
-                                text: "Preview colour";
-                                    height: 32px;
-                                enabled: root.is-sensei && !root.busy;
-                                clicked => {
-                                    root.preview();
+                            padding: 18px;
+                            spacing: 14px;
+                            DeviceGlyph { mouse: root.is-sensei; }
+                            VerticalBox {
+                                spacing: 3px;
+                                Text {
+                                    text: root.has-selection ? root.device-title : "NO DEVICE SELECTED";
+                                    color: Theme.text;
+                                    font-size: 21px;
+                                    font-weight: 800;
+                                }
+                                Text {
+                                    text: root.has-selection ? "USB CONNECTED  ·  READY FOR COMMANDS" : "Pick a device on the left to begin";
+                                    color: root.has-selection ? Theme.success : Theme.dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 1px;
                                 }
                             }
-                            Button {
-                                text: "Apply";
-                                    height: 32px;
-                                enabled: root.has-selection && !root.busy;
-                                clicked => {
-                                    root.apply();
-                                }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.is-sensei : Rectangle {
+                                width: 76px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+                                Text { text: "MOUSE"; color: Theme.accent; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
                             }
-                            Button {
-                                text: "Undo changes";
-                                    height: 32px;
-                                enabled: root.dirty && !root.busy;
-                                clicked => {
-                                    root.undo();
-                                }
+                            if root.is-k95 : Rectangle {
+                                width: 92px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: #ff2d9522;
+                                border-width: 1px;
+                                border-color: Theme.accent-2;
+                                Text { text: "KEYBOARD"; color: Theme.accent-2; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
                             }
                         }
+                    }
 
-                        if root.is-sensei : HorizontalBox {
-                            spacing: 8px;
-                            CheckBox {
-                                text: "I understand Save overwrites onboard settings";
-                                checked <=> root.save-ack;
-                            }
-                            Button {
-                                text: "Save to device";
-                                    height: 32px;
-                                enabled: root.save-ack && !root.busy && !root.dirty;
-                                clicked => {
-                                    root.save-to-device();
-                                }
-                            }
-                        }
-
+                    if root.is-sensei : VerticalBox {
+                        spacing: 16px;
+                        SectionLabel { text: "LIGHTING"; }
                         HorizontalBox {
-                            spacing: 8px;
-                            Text {
-                                text: "Profile";
-                                width: 60px;
-                                vertical-alignment: center;
+                            spacing: 16px;
+                            ColorCard { title: "LOGO"; red <=> root.logo-red; green <=> root.logo-green; blue <=> root.logo-blue; changed => { root.dirty = true; } }
+                            ColorCard { title: "WHEEL"; red <=> root.wheel-red; green <=> root.wheel-green; blue <=> root.wheel-blue; changed => { root.dirty = true; } }
+                        }
+
+                        SectionLabel { text: "SENSITIVITY"; }
+                        HorizontalBox {
+                            spacing: 16px;
+                            DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; } }
+                            DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; } }
+                        }
+                        Panel {
+                            HorizontalBox {
+                                padding: 16px;
+                                spacing: 14px;
+                                VerticalBox {
+                                    spacing: 0px;
+                                    Text { text: "CURRENT PRESET"; color: Theme.muted; font-size: 10px; font-weight: 800; letter-spacing: 1px; }
+                                    HorizontalBox {
+                                        spacing: 8px;
+                                        Text { text: "\{root.current-dpi}"; color: Theme.accent; font-size: 34px; font-weight: 800; }
+                                        Text { text: "DPI"; color: Theme.dim; font-size: 11px; font-weight: 700; vertical-alignment: bottom; }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                GameButton { label: "READ DEVICE"; ghost: true; btn-width: 132px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                                GameButton { label: "SET CURRENT DPI"; primary: true; btn-width: 156px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
                             }
-                            LineEdit {
-                                accessible-label: "Profile name";
-                                text <=> root.profile-name;
-                                width: 180px;
-                                height: 32px;
-                                placeholder-text: "Default";
-                            }
-                            Button {
-                                text: "Load profile";
-                                    height: 32px;
-                                enabled: root.has-selection && !root.busy;
-                                clicked => {
-                                    root.load-profile();
+                        }
+
+                        SectionLabel { text: "BUTTONS"; }
+                        Panel {
+                            VerticalBox {
+                                padding: 16px;
+                                spacing: 10px;
+                                Text {
+                                    text: "Select a side button, choose an action, then send the full eight-button map.";
+                                    color: Theme.muted;
+                                    font-size: 11px;
+                                }
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    ButtonCell { label: "LEFT"; selected: root.button-index == 1; clicked => { root.button-index = 1; } }
+                                    ButtonCell { label: "RIGHT"; selected: root.button-index == 2; clicked => { root.button-index = 2; } }
+                                    ButtonCell { label: "MIDDLE"; selected: root.button-index == 3; clicked => { root.button-index = 3; } }
+                                    ButtonCell { label: "BACK"; selected: root.button-index == 4; clicked => { root.button-index = 4; } }
+                                }
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    ButtonCell { label: "FORWARD"; selected: root.button-index == 5; clicked => { root.button-index = 5; } }
+                                    ButtonCell { label: "PAGE DN"; selected: root.button-index == 6; clicked => { root.button-index = 6; } }
+                                    ButtonCell { label: "PAGE UP"; selected: root.button-index == 7; clicked => { root.button-index = 7; } }
+                                    ButtonCell { label: "DPI"; selected: root.button-index == 8; clicked => { root.button-index = 8; } }
+                                }
+                                HorizontalBox {
+                                    spacing: 10px;
+                                    Text { text: "ACTION"; color: Theme.muted; font-size: 10px; font-weight: 800; vertical-alignment: center; }
+                                    ComboBox {
+                                        model: ["Keyboard key", "Mouse button", "DPI switch", "Disabled"];
+                                        current-index <=> root.button-kind;
+                                        width: 150px;
+                                        accessible-label: "Side button action";
+                                    }
+                                    Text { text: "USAGE / BUTTON"; color: Theme.muted; font-size: 10px; font-weight: 800; vertical-alignment: center; }
+                                    SpinBox {
+                                        width: 96px;
+                                        minimum: 1;
+                                        maximum: 255;
+                                        value <=> root.button-value;
+                                        enabled: root.button-kind == 0 || root.button-kind == 1;
+                                        accessible-label: "Keyboard usage or mouse button";
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    GameButton { label: "SEND MAP"; primary: true; btn-width: 116px; enabled: !root.busy; clicked => { root.send-button(); } }
+                                    GameButton { label: "DEFAULT"; ghost: true; btn-width: 96px; enabled: !root.busy; clicked => { root.reset-button(); } }
                                 }
                             }
-                            Button {
-                                text: "Save profile";
-                                    height: 32px;
-                                enabled: root.has-selection && !root.busy;
-                                clicked => {
-                                    root.save-profile();
+                        }
+                    }
+
+                    if root.is-k95 : VerticalBox {
+                        spacing: 16px;
+                        SectionLabel { text: "KEYBOARD LIGHTING"; }
+                        HorizontalBox {
+                            spacing: 16px;
+                            ColorCard { title: "ALL KEYS"; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; } }
+                            Panel {
+                                width: 240px;
+                                VerticalBox {
+                                    padding: 16px;
+                                    spacing: 10px;
+                                    Text { text: "QUICK PALETTE"; color: Theme.muted; font-size: 10px; font-weight: 800; letter-spacing: 1px; }
+                                    HorizontalBox {
+                                        spacing: 8px;
+                                        Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; } }
+                                        Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; } }
+                                        Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; } }
+                                        Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; } }
+                                        Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; } }
+                                    }
+                                    Text {
+                                        text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
+                                        color: root.k95-lighting-active ? Theme.success : Theme.dim;
+                                        font-size: 10px;
+                                    }
+                                    GameButton {
+                                        label: "EXIT SOFTWARE LIGHTING";
+                                        ghost: true;
+                                        btn-width: 200px;
+                                        enabled: !root.busy;
+                                        clicked => { root.stop-k95-lighting(); }
+                                    }
                                 }
                             }
                         }
                         Text {
-                            text: root.profile-hint;
-                            font-size: 11px;
-                            color: Palette.alternate-foreground;
-                        }
-
-                        Text {
-                            text: root.last-applied;
+                            text: "Software lighting disappears when the app quits. Onboard save is not offered on this model; exiting is always safe, including after a crash.";
+                            color: Theme.dim;
+                            font-size: 10px;
                             wrap: word-wrap;
-                            font-size: 11px;
-                            color: Palette.accent-background;
                         }
-                }
+                    }
+
+                    if !root.has-selection : Panel {
+                        VerticalBox {
+                            padding: 40px;
+                            spacing: 6px;
+                            Text { text: "NO DEVICE SELECTED"; color: Theme.text; font-size: 18px; font-weight: 800; horizontal-alignment: center; }
+                            Text { text: "Choose a supported device on the left."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 10px;
+                        CheckBox { text: "Show diagnostics"; checked <=> root.show-descriptors; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: root.last-applied; color: Theme.dim; font-size: 10px; vertical-alignment: center; }
+                    }
+                    if root.show-descriptors : Panel {
+                        VerticalBox {
+                            padding: 12px;
+                            Text { text: root.details; color: Theme.muted; font-size: 10px; wrap: word-wrap; }
+                        }
+                    }
                 }
             }
         }
 
-        Text {
-            text: root.status;
-            color: Palette.alternate-foreground;
-            font-size: 12px;
-            wrap: word-wrap;
-            accessible-role: text;
+        // ── action bar ────────────────────────────────────────────────────
+        Rectangle {
+            height: 74px;
+            background: Theme.bg-2;
+            Rectangle { y: 0px; height: 1px; background: Theme.border; }
+
+            HorizontalBox {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 10px;
+
+                Text {
+                    text: root.status;
+                    color: Theme.muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.is-sensei : CheckBox {
+                    text: "Overwrite onboard";
+                    checked <=> root.save-ack;
+                }
+                if root.is-sensei : GameButton {
+                    label: "SAVE DEVICE";
+                    ghost: true;
+                    btn-width: 118px;
+                    enabled: root.save-ack && !root.busy && !root.dirty;
+                    clicked => { root.save-to-device(); }
+                }
+                GameButton {
+                    label: "UNDO";
+                    ghost: true;
+                    btn-width: 86px;
+                    enabled: root.dirty && !root.busy;
+                    clicked => { root.undo(); }
+                }
+                GameButton {
+                    label: "APPLY";
+                    primary: true;
+                    btn-width: 138px;
+                    enabled: root.has-selection && !root.busy;
+                    clicked => { root.apply(); }
+                }
+            }
         }
     }
 }
@@ -580,11 +726,11 @@ export component MinimalWindow inherits Window {
     title: "Minimal Slint window";
     preferred-width: 640px;
     preferred-height: 400px;
-    background: Palette.background;
+    background: Theme.bg;
 
     Text {
         text: "Minimal Slint window";
-        color: Palette.foreground;
+        color: Theme.text;
         font-size: 16px;
     }
 }

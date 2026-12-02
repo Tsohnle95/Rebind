@@ -1136,6 +1136,7 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_dpi1(i32::from(state.dpi1));
     ui.set_dpi2(i32::from(state.dpi2));
     ui.set_current_dpi(i32::from(state.current_dpi));
+    ui.set_active_preset(state.active_preset.map(i32::from).unwrap_or(0));
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
