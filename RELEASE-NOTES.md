@@ -36,6 +36,10 @@ cargo build --workspace --release --locked
 Defaults stored in the “Daily” profile: mouse logo + wheel `#00ff00`, DPI
 800/1600; keyboard `#0000ff`.
 
+## Keyboard customization
+
+The keyboard panel includes a clickable K95 layout, ordinary-key host remapping (Bind Key / Reset Host Maps), and a Start/Stop **Scan G-Keys** control. The scanner puts the keyboard into Corsair software input mode and reports which of G1–G6 are seen, then restores hardware mode. G-key binding is not released yet; the scanner result determines whether host binding is feasible.
+
 ## Behaviour to know
 
 * DPI changes are written to the active preset and verified with the device's `0x92` readback; the window reports the active preset and both stored values. The active preset itself is chosen by the mouse's hardware button.

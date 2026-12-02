@@ -295,6 +295,13 @@ impl AppState {
         Ok(())
     }
 
+    fn k95_keyboard_path(&self) -> Option<String> {
+        self.selected_row()?
+            .collections_for(peripheral_core::ids::CollectionRole::Keyboard)
+            .next()
+            .map(|collection| collection.raw.path.clone())
+    }
+
     fn profile_hint(&self) -> String {
         let Some(model) = self.selected_model() else {
             return String::new();
@@ -1157,6 +1164,60 @@ fn install_callbacks(
         }
     });
 
+    let scan_ui = ui.as_weak();
+    let scan_state = Arc::clone(state);
+    let scan_tx = commands.clone();
+    ui.on_scan_gkeys(move || {
+        let Some(ui) = scan_ui.upgrade() else {
+            return;
+        };
+        let state = scan_state.lock().unwrap();
+        let Some(control_path) = state.control_path() else {
+            ui.set_status("No writable K95 control collection.".into());
+            return;
+        };
+        let Some(keyboard_path) = state.k95_keyboard_path() else {
+            ui.set_status("K95 keyboard collection is missing.".into());
+            return;
+        };
+        drop(state);
+        match scan_tx.try_send(Command::K95ScanStart {
+            control_path,
+            keyboard_path,
+        }) {
+            Ok(()) => {
+                ui.set_g_scan_active(true);
+                ui.set_status("Starting G-key scan...".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; G-key scan not started.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let stop_scan_ui = ui.as_weak();
+    let stop_scan_tx = commands.clone();
+    ui.on_stop_g_scan(move || {
+        let Some(ui) = stop_scan_ui.upgrade() else {
+            return;
+        };
+        match stop_scan_tx.try_send(Command::K95ScanStop) {
+            Ok(()) => {
+                ui.set_g_scan_active(false);
+                ui.set_status("Stopping G-key scan and restoring hardware mode...".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; stop not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
     let stop_ui = ui.as_weak();
     let stop_state = Arc::clone(state);
     let stop_tx = commands.clone();
@@ -1268,6 +1329,11 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             }
         }
         drop(guard);
+        if event.message.starts_with("G-key scan stopped")
+            || event.message.starts_with("G-key scan: stopped")
+        {
+            ui.set_g_scan_active(false);
+        }
         ui.set_status(format!("{}: {}", event.model.display_name(), event.message).into());
     }
     if changed {

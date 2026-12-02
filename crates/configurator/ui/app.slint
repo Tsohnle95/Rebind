@@ -410,6 +410,7 @@ export component AppWindow inherits Window {
     in-out property <string> profile-hint: "";
     in-out property <string> last-applied: "Nothing applied yet.";
     in-out property <bool> dirty: false;
+    in-out property <bool> g-scan-active: false;
 
     callback refresh();
     callback probe();
@@ -427,6 +428,8 @@ export component AppWindow inherits Window {
     callback stop-k95-lighting();
     callback bind-key();
     callback reset-host-mappings();
+    callback scan-gkeys();
+    callback stop-g-scan();
 
     in-out property <int> remap-source: 4;
     in-out property <string> remap-source-label: "A";
@@ -788,7 +791,21 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     Text { text: "G-KEYS"; color: Theme.warning; font-size: 9px; font-weight: 800; vertical-alignment: center; }
                                     for key in root.key-rowG : KeyCap { label: key.label; key-width: key.key-width; available: false; selected: false; }
-                                    Text { text: "firmware macro keys / not host-addressable"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                    Text { text: "firmware macro keys"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                    GameButton {
+                                        label: root.g-scan-active ? "STOP SCAN" : "SCAN G-KEYS";
+                                        primary: !root.g-scan-active;
+                                        ghost: root.g-scan-active;
+                                        btn-width: 118px;
+                                        btn-height: 28px;
+                                        clicked => {
+                                            if root.g-scan-active {
+                                                root.stop-g-scan();
+                                            } else {
+                                                root.scan-gkeys();
+                                            }
+                                        }
+                                    }
                                 }
                                 HorizontalBox {
                                     spacing: 8px;

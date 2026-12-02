@@ -87,6 +87,7 @@ struct Options {
     yes: bool,
     timeout_ms: Option<u64>,
     seconds: Option<u64>,
+    software: bool,
     threads: Option<u32>,
     feature_write: bool,
     feature_read: bool,
@@ -235,6 +236,7 @@ impl Options {
                             .map_err(|_| format!("invalid --dpi-value {value:?}"))?,
                     );
                 }
+                "--software" => options.software = true,
                 "--dry-run" => options.dry_run = true,
                 "--yes" => options.yes = true,
                 "--feature-write" => options.feature_write = true,
@@ -355,7 +357,7 @@ fn main() -> ExitCode {
         "profile-save" => hw::profile_save(&options),
         "profile-list" => hw::profile_list(),
         "soak" => hw::soak(options.seconds.unwrap_or(60), options.threads.unwrap_or(4)),
-        "k95-gkeys" => hw::k95_gkey_scan(options.seconds.unwrap_or(20)),
+        "k95-gkeys" => hw::k95_gkey_scan(options.seconds.unwrap_or(20), options.software),
         "k95-debug" => hw::k95_debug(
             Duration::from_millis(options.timeout_ms.unwrap_or(5000)),
             options.feature_write,

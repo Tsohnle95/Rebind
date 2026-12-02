@@ -1161,7 +1161,7 @@ pub fn sensei_settings(json: bool) -> Result<(), String> {
 /// Read-only diagnostic: print HID input reports from the K95 vendor
 /// collection while the owner presses keys. Used to identify what the six
 /// firmware G-keys actually emit.
-pub fn k95_gkey_scan(seconds: u64) -> Result<(), String> {
+pub fn k95_gkey_scan(seconds: u64, software: bool) -> Result<(), String> {
     use peripheral_core::transport::ReportKind;
     let inventory = load_inventory()?;
     let row = inventory
@@ -1173,6 +1173,20 @@ pub fn k95_gkey_scan(seconds: u64) -> Result<(), String> {
         .ok_or("the K95 keyboard collection is missing")?;
     let mut transport = HidapiTransport::open(&collection.raw.path)
         .map_err(|error| format!("opening the keyboard collection: {error}"))?;
+    let mut control = if software {
+        let mut control = open_control(row)?;
+        for report in peripheral_core::k95::encode_enter_software_mode() {
+            control
+                .write(&report)
+                .map_err(|error| format!("entering software mode: {error}"))?;
+            std::thread::sleep(peripheral_core::k95::COMMAND_GAP);
+        }
+        std::thread::sleep(peripheral_core::k95::MODE_GAP);
+        println!("K95 software input mode enabled (G1-G6 bits 120-125).");
+        Some(control)
+    } else {
+        None
+    };
     println!(
         "Listening to the K95 keyboard collection for {seconds}s. Press A once, then G1..G6 one at \
          a time; reports are printed as hex."
@@ -1184,6 +1198,24 @@ pub fn k95_gkey_scan(seconds: u64) -> Result<(), String> {
         match transport.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
             Ok(count) if count > 0 => {
                 seen += 1;
+                if buffer[0] == 0x03 && count >= 20 {
+                    let keys = &buffer[1..];
+                    let g: Vec<String> = (0..6)
+                        .filter(|index| {
+                            let bit = 120 + index;
+                            keys.get(bit / 8)
+                                .is_some_and(|byte| byte & (1 << (bit % 8)) != 0)
+                        })
+                        .map(|index| format!("G{}", index + 1))
+                        .collect();
+                    println!(
+                        "+{:5} ms 0x03 G=[{}] raw={}",
+                        started.elapsed().as_millis(),
+                        g.join(", "),
+                        to_hex(&buffer[..count.min(24)])
+                    );
+                    continue;
+                }
                 let mods = buffer[0];
                 // Some Corsair reports are 5 bytes (mods + four usages), others
                 // are the 8-byte boot layout (mods + reserved + six usages).
@@ -1209,7 +1241,14 @@ pub fn k95_gkey_scan(seconds: u64) -> Result<(), String> {
         }
     }
     if seen == 0 {
-        println!("No vendor input reports arrived.");
+        println!("No input reports arrived.");
+    }
+    if let Some(mut control) = control.take() {
+        for report in peripheral_core::k95::encode_leave_software_mode() {
+            let _ = control.write(&report);
+            std::thread::sleep(peripheral_core::k95::MODE_GAP);
+        }
+        println!("K95 hardware input mode restored.");
     }
     Ok(())
 }

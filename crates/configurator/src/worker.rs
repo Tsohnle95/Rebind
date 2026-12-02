@@ -6,6 +6,8 @@
 //! its handle while software lighting is active (the mode is host-owned RAM
 //! state) and always sends the exit sequence on stop or shutdown.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -49,6 +51,11 @@ pub enum Command {
         dst: u32,
     },
     K95MapReset,
+    K95ScanStart {
+        control_path: String,
+        keyboard_path: String,
+    },
+    K95ScanStop,
     K95Color {
         path: String,
         color: Rgb,
@@ -138,6 +145,7 @@ impl Drop for WorkerHandle {
 
 fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
     let mut k95_transport: Option<Box<dyn Transport>> = None;
+    let mut scan_stop: Option<Arc<AtomicBool>> = None;
 
     while let Ok(command) = rx.recv() {
         match command {
@@ -180,6 +188,31 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             Command::K95MapReset => {
                 let event = k95_map_reset();
                 let _ = tx.send(event);
+            }
+            Command::K95ScanStart {
+                control_path,
+                keyboard_path,
+            } => {
+                if scan_stop.is_some() {
+                    let _ = tx.send(Event {
+                        model: Model::K95Platinum,
+                        ok: false,
+                        message: "G-key scan is already running.".into(),
+                        applied: None,
+                        k95_active: None,
+                        k95_color: None,
+                        readback: None,
+                    });
+                    continue;
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                scan_stop = Some(Arc::clone(&stop));
+                spawn_scan(control_path, keyboard_path, tx.clone(), stop);
+            }
+            Command::K95ScanStop => {
+                if let Some(stop) = scan_stop.take() {
+                    stop.store(true, Ordering::SeqCst);
+                }
             }
             Command::K95Color { path, color } => {
                 if k95_transport.is_none() {
@@ -551,6 +584,117 @@ fn k95_map_reset() -> Event {
         k95_color: None,
         readback: None,
     }
+}
+
+fn spawn_scan(
+    control_path: String,
+    keyboard_path: String,
+    tx: Sender<Event>,
+    stop: Arc<AtomicBool>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("k95-gkey-scan".into())
+        .spawn(move || scan_gkeys(&control_path, &keyboard_path, &tx, &stop));
+}
+
+fn scan_gkeys(control_path: &str, keyboard_path: &str, tx: &Sender<Event>, stop: &AtomicBool) {
+    use peripheral_core::k95;
+    use peripheral_core::transport::ReportKind;
+
+    let event = |message: String| Event {
+        model: Model::K95Platinum,
+        ok: true,
+        message,
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+    };
+    let fail = |message: String| Event {
+        model: Model::K95Platinum,
+        ok: false,
+        message,
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+    };
+
+    let mut control = match HidapiTransport::open(control_path) {
+        Ok(control) => control,
+        Err(error) => {
+            let _ = tx.send(fail(format!("G-key scan: could not open control: {error}")));
+            return;
+        }
+    };
+    for report in k95::encode_enter_software_mode() {
+        if let Err(error) = control.write(&report) {
+            let _ = tx.send(fail(format!("G-key scan: mode write failed: {error}")));
+            return;
+        }
+        std::thread::sleep(k95::COMMAND_GAP);
+    }
+    std::thread::sleep(k95::MODE_GAP);
+    let _ = tx.send(event(
+        "G-key scan started in software input mode. Press G1-G6; press Stop when done.".into(),
+    ));
+
+    let mut keyboard = match HidapiTransport::open(keyboard_path) {
+        Ok(keyboard) => keyboard,
+        Err(error) => {
+            let _ = tx.send(fail(format!(
+                "G-key scan: could not open keyboard collection: {error}"
+            )));
+            for report in k95::encode_leave_software_mode() {
+                let _ = control.write(&report);
+            }
+            return;
+        }
+    };
+
+    let mut previous = [false; 6];
+    while !stop.load(Ordering::SeqCst) {
+        let mut buffer = [0u8; 64];
+        match keyboard.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
+            Ok(count) if count >= 2 && buffer[0] == 0x03 => {
+                let mut current = [false; 6];
+                for (index, slot) in current.iter_mut().enumerate() {
+                    let bit = 120 + index;
+                    let byte = buffer.get(1 + bit / 8).copied().unwrap_or(0);
+                    *slot = byte & (1 << (bit % 8)) != 0;
+                }
+                if current != previous {
+                    let down: Vec<String> = current
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, pressed)| **pressed)
+                        .map(|(index, _)| format!("G{}", index + 1))
+                        .collect();
+                    let message = if down.is_empty() {
+                        "G-key scan: released".to_string()
+                    } else {
+                        format!("G-key scan: {} down", down.join(", "))
+                    };
+                    let _ = tx.send(event(message));
+                    previous = current;
+                }
+            }
+            Ok(_) => {}
+            Err(peripheral_core::TransportError::Timeout(_)) => {}
+            Err(error) => {
+                let _ = tx.send(fail(format!("G-key scan: keyboard read failed: {error}")));
+                break;
+            }
+        }
+    }
+
+    for report in k95::encode_leave_software_mode() {
+        let _ = control.write(&report);
+        std::thread::sleep(k95::MODE_GAP);
+    }
+    let _ = tx.send(event(
+        "G-key scan stopped; hardware input mode restored.".into(),
+    ));
 }
 
 fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
