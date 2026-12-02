@@ -12,62 +12,77 @@ component RgbRow inherits HorizontalBox {
     in-out property <int> blue;
     callback changed;
 
-    spacing: 6px;
+    spacing: 12px;
     Text {
         text: root.label;
-        width: 84px;
+        width: 72px;
         vertical-alignment: center;
         accessible-role: text;
     }
-    Text {
-        text: "R";
-        vertical-alignment: center;
-        color: Palette.alternate-foreground;
-    }
-    SpinBox {
-        width: 64px;
-        minimum: 0;
-        maximum: 255;
-        step-size: 1;
-        value: root.red;
-        accessible-label: root.label + " red";
-        edited(v) => {
-            root.red = v;
-            root.changed();
+    HorizontalBox {
+        spacing: 4px;
+        Text {
+            text: "R";
+            width: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Palette.alternate-foreground;
+        }
+        SpinBox {
+            width: 64px;
+            minimum: 0;
+            maximum: 255;
+            step-size: 1;
+            value: root.red;
+            accessible-label: root.label + " red";
+            edited(v) => {
+                root.red = v;
+                root.changed();
+            }
         }
     }
-    Text {
-        text: "G";
-        vertical-alignment: center;
-        color: Palette.alternate-foreground;
-    }
-    SpinBox {
-        width: 64px;
-        minimum: 0;
-        maximum: 255;
-        step-size: 1;
-        value: root.green;
-        accessible-label: root.label + " green";
-        edited(v) => {
-            root.green = v;
-            root.changed();
+    HorizontalBox {
+        spacing: 4px;
+        Text {
+            text: "G";
+            width: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Palette.alternate-foreground;
+        }
+        SpinBox {
+            width: 64px;
+            minimum: 0;
+            maximum: 255;
+            step-size: 1;
+            value: root.green;
+            accessible-label: root.label + " green";
+            edited(v) => {
+                root.green = v;
+                root.changed();
+            }
         }
     }
-    Text {
-        text: "B";
-        vertical-alignment: center;
-        color: Palette.alternate-foreground;
-    }
-    SpinBox {
-        width: 64px;
-        minimum: 0;
-        maximum: 255;
-        step-size: 1;
-        value: root.blue;
-        accessible-label: root.label + " blue";
-        edited(v) => {
-            root.blue = v;
-            root.changed();
+    HorizontalBox {
+        spacing: 4px;
+        Text {
+            text: "B";
+            width: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Palette.alternate-foreground;
+        }
+        SpinBox {
+            width: 64px;
+            minimum: 0;
+            maximum: 255;
+            step-size: 1;
+            value: root.blue;
+            accessible-label: root.label + " blue";
+            edited(v) => {
+                root.blue = v;
+                root.changed();
+            }
         }
     }
 }

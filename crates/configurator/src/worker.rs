@@ -36,6 +36,14 @@ pub struct Event {
     pub applied: Option<Settings>,
     pub k95_active: Option<bool>,
     pub k95_color: Option<Rgb>,
+    pub readback: Option<Readback>,
+}
+
+/// What the Sensei's `0x92` readback reports after a query or write.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Readback {
+    pub active_preset: u8,
+    pub dpi: [u16; 2],
 }
 
 /// Opens a transport for a host-local device path. Production uses HIDAPI;
@@ -136,6 +144,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                                 applied: None,
                                 k95_active: Some(false),
                                 k95_color: None,
+                                readback: None,
                             });
                             continue;
                         }
@@ -154,6 +163,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                         applied: None,
                         k95_active: Some(true),
                         k95_color: Some(color),
+                        readback: None,
                     },
                     Err(error) => {
                         k95_transport = None;
@@ -164,6 +174,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                             applied: None,
                             k95_active: Some(false),
                             k95_color: None,
+                            readback: None,
                         }
                     }
                 };
@@ -191,6 +202,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     applied: None,
                     k95_active: Some(false),
                     k95_color: None,
+                    readback: None,
                 });
             }
             Command::Shutdown => {
@@ -218,6 +230,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                readback: None,
             };
         }
     };
@@ -231,6 +244,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                readback: None,
             };
         }
     };
@@ -251,6 +265,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                readback: None,
             };
         }
     }
@@ -274,6 +289,10 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
 
     if failures.is_empty() && completed == reports.len() {
         let readback = read_settings(path, factory);
+        let readback_values = readback.as_ref().map(|settings| Readback {
+            active_preset: settings.active_preset,
+            dpi: settings.dpi_presets,
+        });
         let message = match readback {
             Some(readback) => format!(
                 "Applied {completed} step(s). Device readback: active preset {} at {} DPI; \
@@ -295,6 +314,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             applied: Some(settings),
             k95_active: None,
             k95_color: None,
+            readback: readback_values,
         }
     } else {
         Event {
@@ -312,6 +332,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             applied: None,
             k95_active: None,
             k95_color: None,
+            readback: None,
         }
     }
 }
@@ -332,6 +353,7 @@ fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        readback: None,
     };
     let mut transport = match factory(path) {
         Ok(transport) => transport,
@@ -351,6 +373,10 @@ fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            readback: Some(Readback {
+                active_preset: settings.active_preset,
+                dpi: settings.dpi_presets,
+            }),
         },
         Err(error) => fail(format!("settings readback failed: {error}")),
     }
@@ -364,6 +390,7 @@ fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Ev
         applied: None,
         k95_active: None,
         k95_color: None,
+        readback: None,
     };
     if let Err(error) = sensei::dpi_to_value(dpi) {
         return fail(format!("DPI value rejected: {error}"));
@@ -416,6 +443,10 @@ fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Ev
         applied: None,
         k95_active: None,
         k95_color: None,
+        readback: Some(Readback {
+            active_preset: after.active_preset,
+            dpi: after.dpi_presets,
+        }),
     }
 }
 
@@ -469,6 +500,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                readback: None,
             };
         }
     };
@@ -481,6 +513,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                readback: None,
             };
         }
         std::thread::sleep(sensei::COMMAND_GAP);
@@ -492,6 +525,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
         applied: None,
         k95_active: None,
         k95_color: None,
+        readback: None,
     }
 }
 
@@ -506,6 +540,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                readback: None,
             };
         }
     };
@@ -520,6 +555,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            readback: None,
         },
         Err(error) => Event {
             model: Model::Sensei310,
@@ -528,6 +564,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            readback: None,
         },
     }
 }

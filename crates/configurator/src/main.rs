@@ -49,6 +49,8 @@ struct AppState {
     wheel: Rgb,
     dpi1: u16,
     dpi2: u16,
+    current_dpi: u16,
+    active_preset: Option<u8>,
     keyboard: Rgb,
     dirty: bool,
     k95_active: bool,
@@ -100,6 +102,8 @@ impl AppState {
             wheel: Rgb::BLACK,
             dpi1: 800,
             dpi2: 1600,
+            current_dpi: 800,
+            active_preset: None,
             keyboard: Rgb::BLACK,
             dirty: false,
             k95_active: false,
@@ -458,6 +462,21 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
+    let readback_ui = ui.as_weak();
+    let readback_state = Arc::clone(&state);
+    let readback_tx = command_tx.clone();
+    let readback_count = Arc::clone(&worker_commands);
+    let readback_timer = slint::Timer::default();
+    readback_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(1_000),
+        move || {
+            if let Some(ui) = readback_ui.upgrade() {
+                request_readback(&ui, &readback_state, &readback_tx, &readback_count);
+            }
+        },
+    );
+
     let result = ui.run();
     state
         .lock()
@@ -488,6 +507,8 @@ fn install_callbacks(
 ) {
     let select_ui = ui.as_weak();
     let select_state = Arc::clone(state);
+    let select_tx = commands.clone();
+    let select_counter = Arc::clone(worker_commands);
     ui.on_select(move |index| {
         let Some(ui) = select_ui.upgrade() else {
             return;
@@ -509,6 +530,7 @@ fn install_callbacks(
         drop(state);
         sync_ui(&ui, &select_state);
         ui.set_status(status.into());
+        request_readback(&ui, &select_state, &select_tx, &select_counter);
     });
 
     let refresh_ui = ui.as_weak();
@@ -804,12 +826,45 @@ fn sync_from_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     }
 }
 
+/// Ask the Sensei for its settings when it is selected and no readback is known
+/// yet, so the window shows the device's active preset instead of a default.
+fn request_readback(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+    worker_commands: &Arc<AtomicU64>,
+) {
+    let mut guard = state.lock().unwrap();
+    if guard.busy
+        || guard.selected_model() != Some(Model::Sensei310)
+        || guard.active_preset.is_some()
+    {
+        return;
+    }
+    let Some(path) = guard.control_path() else {
+        return;
+    };
+    if commands.try_send(Command::SenseiQuery { path }).is_ok() {
+        worker_commands.fetch_add(1, Ordering::Relaxed);
+        guard.busy = true;
+        drop(guard);
+        ui.set_busy(true);
+        ui.set_status("Reading DPI settings from the device...".into());
+    }
+}
+
 fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) {
     let mut changed = false;
     while let Ok(event) = events.try_recv() {
         let mut guard = state.lock().unwrap();
         guard.busy = false;
         changed = true;
+        if let Some(readback) = event.readback {
+            guard.dpi1 = readback.dpi[0];
+            guard.dpi2 = readback.dpi[1];
+            guard.current_dpi = readback.dpi[usize::from(readback.active_preset)];
+            guard.active_preset = Some(readback.active_preset + 1);
+        }
         if event.ok {
             if let Some(settings) = event.applied {
                 guard.logo = settings.logo;
@@ -852,6 +907,7 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_wheel_blue(i32::from(state.wheel.b));
     ui.set_dpi1(i32::from(state.dpi1));
     ui.set_dpi2(i32::from(state.dpi2));
+    ui.set_current_dpi(i32::from(state.current_dpi));
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
