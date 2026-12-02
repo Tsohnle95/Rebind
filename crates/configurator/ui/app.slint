@@ -97,6 +97,8 @@ export component AppWindow inherits Window {
     in-out property <[StandardListViewItem]> devices;
     in-out property <int> selected-index: -1;
     in-out property <string> details;
+    in-out property <string> device-title: "";
+    in-out property <bool> show-descriptors: false;
     in-out property <string> status;
     in property <string> platform-label;
 
@@ -207,16 +209,29 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 border-color: Palette.border;
 
+                VerticalBox {
                 ScrollView {
+                    vertical-stretch: 1;
                     VerticalBox {
                         padding: 14px;
                         spacing: 10px;
 
                         Text {
+                            text: root.device-title;
+                            font-weight: 700;
+                            font-size: 15px;
+                            color: Palette.foreground;
+                            accessible-role: text;
+                        }
+                        CheckBox {
+                            text: "Show descriptor details";
+                            checked <=> root.show-descriptors;
+                        }
+                        if root.show-descriptors : Text {
                             text: root.details;
                             wrap: word-wrap;
-                            font-size: 12px;
-                            color: Palette.foreground;
+                            font-size: 11px;
+                            color: Palette.alternate-foreground;
                             accessible-role: text;
                         }
 
@@ -378,6 +393,7 @@ export component AppWindow inherits Window {
                                 spacing: 10px;
                                 Button {
                                     text: "Send button map";
+                                    height: 32px;
                                     enabled: !root.busy;
                                     clicked => {
                                         root.send-button();
@@ -385,6 +401,7 @@ export component AppWindow inherits Window {
                                 }
                                 Button {
                                     text: "Restore default map";
+                                    height: 32px;
                                     enabled: !root.busy;
                                     clicked => {
                                         root.reset-button();
@@ -445,6 +462,12 @@ export component AppWindow inherits Window {
                             color: Palette.alternate-foreground;
                         }
 
+                    }
+                }
+                VerticalBox {
+                    vertical-stretch: 0;
+                    padding: 10px;
+                    spacing: 6px;
                         Rectangle {
                             height: 1px;
                             background: Palette.border;
@@ -454,6 +477,7 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             Button {
                                 text: "Preview colour";
+                                    height: 32px;
                                 enabled: root.is-sensei && !root.busy;
                                 clicked => {
                                     root.preview();
@@ -461,6 +485,7 @@ export component AppWindow inherits Window {
                             }
                             Button {
                                 text: "Apply";
+                                    height: 32px;
                                 enabled: root.has-selection && !root.busy;
                                 clicked => {
                                     root.apply();
@@ -468,6 +493,7 @@ export component AppWindow inherits Window {
                             }
                             Button {
                                 text: "Undo changes";
+                                    height: 32px;
                                 enabled: root.dirty && !root.busy;
                                 clicked => {
                                     root.undo();
@@ -483,6 +509,7 @@ export component AppWindow inherits Window {
                             }
                             Button {
                                 text: "Save to device";
+                                    height: 32px;
                                 enabled: root.save-ack && root.save-available && !root.busy && !root.dirty;
                                 clicked => {
                                     root.save-to-device();
@@ -501,10 +528,12 @@ export component AppWindow inherits Window {
                                 accessible-label: "Profile name";
                                 text <=> root.profile-name;
                                 width: 180px;
+                                height: 32px;
                                 placeholder-text: "Default";
                             }
                             Button {
                                 text: "Load profile";
+                                    height: 32px;
                                 enabled: root.has-selection && !root.busy;
                                 clicked => {
                                     root.load-profile();
@@ -512,6 +541,7 @@ export component AppWindow inherits Window {
                             }
                             Button {
                                 text: "Save profile";
+                                    height: 32px;
                                 enabled: root.has-selection && !root.busy;
                                 clicked => {
                                     root.save-profile();
@@ -527,10 +557,10 @@ export component AppWindow inherits Window {
                         Text {
                             text: root.last-applied;
                             wrap: word-wrap;
-                            font-size: 12px;
+                            font-size: 11px;
                             color: Palette.accent-background;
                         }
-                    }
+                }
                 }
             }
         }

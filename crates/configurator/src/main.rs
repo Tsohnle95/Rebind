@@ -1106,6 +1106,13 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
             .unwrap_or_else(|| "Select a device to see its matched collections.".to_string())
             .into(),
     );
+    ui.set_device_title(
+        state
+            .selected_row()
+            .map(|row| format!("{} · {}", row.name, row.usb_id))
+            .unwrap_or_default()
+            .into(),
+    );
 }
 
 #[cfg(target_os = "macos")]
