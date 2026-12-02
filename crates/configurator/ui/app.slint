@@ -510,7 +510,7 @@ export component AppWindow inherits Window {
                             Button {
                                 text: "Save to device";
                                     height: 32px;
-                                enabled: root.save-ack && root.save-available && !root.busy && !root.dirty;
+                                enabled: root.save-ack && !root.busy && !root.dirty;
                                 clicked => {
                                     root.save-to-device();
                                 }

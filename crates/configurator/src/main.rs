@@ -492,9 +492,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let mut placement_watchdog: Option<slint::Timer> = None;
-    if bench_args.json.is_some() || bench_args.self_check || place_on_secondary {
-        // Automated runs and explicitly placed launches must not steal the
-        // owner's main display.
+    let automated_launch = bench_args.json.is_some() || bench_args.self_check || place_on_secondary;
+    {
+        // The configurator belongs on the AOC, including normal launches; the
+        // main display is never the intended surface.
         match automated_display_origin() {
             Some((x, y, width, height, name)) => {
                 eprintln!("automated window placed on display: {name}");
@@ -506,6 +507,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let watchdog_ui = ui.as_weak();
                 let watchdog = slint::Timer::default();
                 let mut corrections = 0u32;
+                let mut ticks = 0u32;
                 watchdog.start(
                     slint::TimerMode::Repeated,
                     Duration::from_millis(300),
@@ -513,6 +515,10 @@ fn main() -> Result<(), slint::PlatformError> {
                         let Some(ui) = watchdog_ui.upgrade() else {
                             return;
                         };
+                        ticks += 1;
+                        if !automated_launch && ticks > 15 {
+                            return;
+                        }
                         let position = ui.window().position();
                         let inside = position.x >= x - 20
                             && position.x < x + width as i32 - 100
