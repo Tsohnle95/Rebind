@@ -244,7 +244,8 @@ impl AppState {
                 static_color: self.keyboard,
             }),
         };
-        let profile = Profile::new(format!("default-{}", model.slug()), name, settings);
+        let id = profile_id_for(&self.profiles, model, &name);
+        let profile = Profile::new(id, name, settings);
         self.profiles
             .upsert(profile)
             .map_err(|error| error.to_string())?;
@@ -271,6 +272,45 @@ impl AppState {
             }
         }
         self.dirty = false;
+    }
+}
+
+/// Stable id for a named profile: reuse an existing same-named profile, keep the
+/// historical default id for the first profile of a model, otherwise derive a
+/// unique id from the name.
+fn profile_id_for(profiles: &ProfileStore, model: Model, name: &str) -> String {
+    if let Some(existing) = profiles.find_named(model, name) {
+        return existing.id.clone();
+    }
+    if profiles.profiles_for(model).next().is_none() {
+        return format!("default-{}", model.slug());
+    }
+    let mut stem: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while stem.contains("--") {
+        stem = stem.replace("--", "-");
+    }
+    let stem = stem.trim_matches('-');
+    let stem = if stem.is_empty() { "profile" } else { stem };
+    let base = format!("{}-{stem}", model.slug());
+    if profiles.get(&base).is_none() {
+        return base;
+    }
+    let mut suffix = 2;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if profiles.get(&candidate).is_none() {
+            return candidate;
+        }
+        suffix += 1;
     }
 }
 
@@ -1549,6 +1589,22 @@ mod tests {
         ));
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn saving_a_second_name_keeps_the_first_profile() {
+        let dir = temp_dir("multi");
+        let mut app = AppState::new_at(dir.clone());
+        app.logo = Rgb::new(0, 255, 0);
+        app.profile_name = "Daily".into();
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.logo = Rgb::new(255, 0, 0);
+        app.profile_name = "Work".into();
+        app.save_profile_for(Model::Sensei310).unwrap();
+
+        let reopened = AppState::new_at(dir);
+        let names = reopened.profiles.names_for(Model::Sensei310);
+        assert_eq!(names, vec!["Daily".to_string(), "Work".to_string()]);
     }
 
     #[test]
