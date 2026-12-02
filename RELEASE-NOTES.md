@@ -23,7 +23,7 @@ cargo build --workspace --release --locked
 
 | Device | Controls |
 |---|---|
-| SteelSeries Sensei 310 (`1038:1722`) | logo RGB, wheel RGB, DPI presets 1/2, **Set current DPI verified by device readback**, preview, apply, undo, explicit Save to device (overwrite acknowledgement), profile save/load |
+| SteelSeries Sensei 310 (`1038:1722`) | logo RGB, wheel RGB, DPI presets 1/2, **Set current DPI verified by device readback**, **side-button remapping with the full eight-button map and restore-default**, preview, apply, undo, explicit Save to device (overwrite acknowledgement), profile save/load |
 | Corsair K95 RGB Platinum (`1b1c:1b2d`) | static whole-keyboard RGB, exit software lighting (always available), profile save/load |
 
 Defaults stored in the “Daily” profile: mouse logo + wheel `#00ff00`, DPI

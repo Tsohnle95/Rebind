@@ -286,7 +286,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(path) = minimal_json {
         // Bare-window baseline: no HIDAPI, worker, profiles or diagnostics.
         let ui = MinimalWindow::new()?;
-        if let Some((x, y, name)) = automated_display_origin() {
+        if let Some((x, y, _width, _height, name)) = automated_display_origin() {
             eprintln!("minimal bench window placed on display: {name}");
             ui.window().set_position(slint::WindowPosition::Physical(
                 slint::PhysicalPosition::new(x + 80, y + 80),
@@ -446,15 +446,47 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
 
+    let mut placement_watchdog: Option<slint::Timer> = None;
     if bench_args.json.is_some() || bench_args.self_check || place_on_secondary {
         // Automated runs and explicitly placed launches must not steal the
         // owner's main display.
         match automated_display_origin() {
-            Some((x, y, name)) => {
+            Some((x, y, width, height, name)) => {
                 eprintln!("automated window placed on display: {name}");
-                ui.window().set_position(slint::WindowPosition::Physical(
-                    slint::PhysicalPosition::new(x + 80, y + 80),
-                ));
+                let target = slint::PhysicalPosition::new(x + 80, y + 80);
+                ui.window()
+                    .set_position(slint::WindowPosition::Physical(target));
+                // winit can ignore a pre-show position; keep the window on the
+                // target display instead of letting it settle on the main one.
+                let watchdog_ui = ui.as_weak();
+                let watchdog = slint::Timer::default();
+                let mut corrections = 0u32;
+                watchdog.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(300),
+                    move || {
+                        let Some(ui) = watchdog_ui.upgrade() else {
+                            return;
+                        };
+                        let position = ui.window().position();
+                        let inside = position.x >= x - 20
+                            && position.x < x + width as i32 - 100
+                            && position.y >= y - 60
+                            && position.y < y + height as i32 - 100;
+                        if inside {
+                            corrections = 0;
+                            return;
+                        }
+                        corrections += 1;
+                        if corrections > 6 {
+                            eprintln!("warning: window repeatedly left {name}; placement left to the system");
+                            return;
+                        }
+                        ui.window()
+                            .set_position(slint::WindowPosition::Physical(target));
+                    },
+                );
+                placement_watchdog = Some(watchdog);
             }
             None => eprintln!(
                 "warning: no non-main display found; automated window will use the main display"
@@ -674,6 +706,90 @@ fn install_callbacks(
             }
             Err(TrySendError::Full(_)) => {
                 ui.set_status("Worker busy; DPI change not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let button_ui = ui.as_weak();
+    let button_state = Arc::clone(state);
+    let button_tx = commands.clone();
+    let button_counter = Arc::clone(worker_commands);
+    ui.on_send_button(move || {
+        let Some(ui) = button_ui.upgrade() else {
+            return;
+        };
+        let mut state = button_state.lock().unwrap();
+        if state.busy {
+            return;
+        }
+        let Some(path) = state.control_path() else {
+            ui.set_status("No writable control collection.".into());
+            return;
+        };
+        let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
+        let value = ui.get_button_value().clamp(1, 255);
+        let action = match ui.get_button_kind() {
+            0 => peripheral_core::sensei::ButtonAction::Keyboard {
+                usage: u8::try_from(value).unwrap_or(4),
+            },
+            1 => peripheral_core::sensei::ButtonAction::MouseButton(
+                u8::try_from(value.clamp(1, 8)).unwrap_or(1),
+            ),
+            2 => peripheral_core::sensei::ButtonAction::DpiSwitch,
+            _ => peripheral_core::sensei::ButtonAction::Disabled,
+        };
+        match button_tx.try_send(Command::SenseiButton {
+            path,
+            index,
+            action,
+        }) {
+            Ok(()) => {
+                button_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status(
+                    format!(
+                        "Sending the full button map with button {} remapped...",
+                        index + 1
+                    )
+                    .into(),
+                );
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; button map not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let reset_button_ui = ui.as_weak();
+    let reset_button_state = Arc::clone(state);
+    let reset_button_tx = commands.clone();
+    let reset_button_counter = Arc::clone(worker_commands);
+    ui.on_reset_button(move || {
+        let Some(ui) = reset_button_ui.upgrade() else {
+            return;
+        };
+        let mut state = reset_button_state.lock().unwrap();
+        if state.busy {
+            return;
+        }
+        let Some(path) = state.control_path() else {
+            ui.set_status("No writable control collection.".into());
+            return;
+        };
+        match reset_button_tx.try_send(Command::SenseiButtonReset { path }) {
+            Ok(()) => {
+                reset_button_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status("Sending the documented default button map...".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; reset not queued.".into());
             }
             Err(TrySendError::Disconnected(_)) => {
                 ui.set_status("Device worker stopped.".into());
@@ -954,7 +1070,7 @@ fn list_screens() -> Vec<(String, f64, f64, f64, f64)> {
 }
 
 #[cfg(target_os = "macos")]
-fn automated_display_origin() -> Option<(i32, i32, String)> {
+fn automated_display_origin() -> Option<(i32, i32, u32, u32, String)> {
     use objc2_app_kit::NSScreen;
     use objc2_foundation::MainThreadMarker;
 
@@ -982,15 +1098,21 @@ fn automated_display_origin() -> Option<(i32, i32, String)> {
             })
         })?;
 
-    let (name, x, y, _, height) = chosen;
+    let (name, x, y, width, height) = chosen;
     // Cocoa frames are bottom-left based; winit window positions are top-left
     // based with the main screen's top edge at zero.
     let top = main_height - (y + height);
-    Some((*x as i32, top as i32, name.clone()))
+    Some((
+        *x as i32,
+        top as i32,
+        *width as u32,
+        *height as u32,
+        name.clone(),
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn automated_display_origin() -> Option<(i32, i32, String)> {
+fn automated_display_origin() -> Option<(i32, i32, u32, u32, String)> {
     None
 }
 

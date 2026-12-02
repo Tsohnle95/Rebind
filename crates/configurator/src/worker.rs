@@ -11,19 +11,43 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use peripheral_core::k95;
-use peripheral_core::sensei::{self, Settings};
+use peripheral_core::sensei::{self, ButtonAction, ButtonMap, Settings};
 use peripheral_core::session::{Purpose, Session};
 use peripheral_core::transport::{Report, Transport};
 use peripheral_core::{Model, Rgb};
 use peripheral_host::HidapiTransport;
 
 pub enum Command {
-    SenseiApply { path: String, settings: Settings },
-    SenseiPreview { path: String, settings: Settings },
-    SenseiSave { path: String },
-    SenseiSetActiveDpi { path: String, dpi: u16 },
-    SenseiQuery { path: String },
-    K95Color { path: String, color: Rgb },
+    SenseiApply {
+        path: String,
+        settings: Settings,
+    },
+    SenseiPreview {
+        path: String,
+        settings: Settings,
+    },
+    SenseiSave {
+        path: String,
+    },
+    SenseiSetActiveDpi {
+        path: String,
+        dpi: u16,
+    },
+    SenseiQuery {
+        path: String,
+    },
+    SenseiButton {
+        path: String,
+        index: usize,
+        action: ButtonAction,
+    },
+    SenseiButtonReset {
+        path: String,
+    },
+    K95Color {
+        path: String,
+        color: Rgb,
+    },
     K95Stop,
     Shutdown,
 }
@@ -130,6 +154,18 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             }
             Command::SenseiQuery { path } => {
                 let event = sensei_query(&path, &factory);
+                let _ = tx.send(event);
+            }
+            Command::SenseiButton {
+                path,
+                index,
+                action,
+            } => {
+                let event = sensei_button(&path, index, action, &factory);
+                let _ = tx.send(event);
+            }
+            Command::SenseiButtonReset { path } => {
+                let event = sensei_button_reset(&path, &factory);
                 let _ = tx.send(event);
             }
             Command::K95Color { path, color } => {
@@ -344,6 +380,84 @@ const STEP_LABELS: [&str; 5] = [
     "wheel colour",
     "buttons",
 ];
+
+fn write_button_map(
+    path: &str,
+    map: &ButtonMap,
+    factory: &TransportFactory,
+    message: String,
+) -> Event {
+    let fail = |message: String| Event {
+        model: Model::Sensei310,
+        ok: false,
+        message,
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+    };
+    let report = match map.encode() {
+        Ok(report) => report,
+        Err(error) => return fail(format!("button map rejected: {error}")),
+    };
+    let mut transport = match factory(path) {
+        Ok(transport) => transport,
+        Err(error) => return fail(format!("could not open the mouse: {error}")),
+    };
+    if let Err(error) = transport.write(&report) {
+        return fail(format!("writing the button map: {error}"));
+    }
+    Event {
+        model: Model::Sensei310,
+        ok: true,
+        message,
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+    }
+}
+
+fn sensei_button(
+    path: &str,
+    index: usize,
+    action: ButtonAction,
+    factory: &TransportFactory,
+) -> Event {
+    let map = match ButtonMap::default_map().with(index, action) {
+        Ok(map) => map,
+        Err(error) => {
+            return Event {
+                model: Model::Sensei310,
+                ok: false,
+                message: format!("button map rejected: {error}"),
+                applied: None,
+                k95_active: None,
+                k95_color: None,
+                readback: None,
+            };
+        }
+    };
+    write_button_map(
+        path,
+        &map,
+        factory,
+        format!(
+            "Sent the full 8-button map with button {} set to {}; nothing saved.",
+            index + 1,
+            action.label()
+        ),
+    )
+}
+
+fn sensei_button_reset(path: &str, factory: &TransportFactory) -> Event {
+    write_button_map(
+        path,
+        &ButtonMap::default_map(),
+        factory,
+        "Sent the documented default 8-button map; nothing saved.".to_string(),
+    )
+}
 
 fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
     let fail = |message: String| Event {
@@ -771,6 +885,47 @@ mod tests {
             buf[..count].copy_from_slice(&frame[..count]);
             Ok(count)
         }
+    }
+
+    #[test]
+    fn button_map_sends_the_full_eight_button_table() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiButton {
+                path: "test".into(),
+                index: 4,
+                action: ButtonAction::Keyboard { usage: 0x05 },
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].payload[..2], [0x31, 0x00]);
+        assert_eq!(
+            writes[0].payload[2 + 4 * 5..2 + 4 * 5 + 5],
+            [0x51, 0x05, 0, 0, 0]
+        );
+        assert_eq!(writes[0].payload.len(), 42);
+        drop(writes);
+
+        worker
+            .sender()
+            .send(Command::SenseiButtonReset {
+                path: "test".into(),
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(
+            writes[1].payload[2 + 4 * 5..2 + 4 * 5 + 5],
+            [0x05, 0, 0, 0, 0]
+        );
+        worker.shutdown();
     }
 
     #[test]

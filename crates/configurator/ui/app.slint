@@ -3,7 +3,7 @@
 // controls. Every control is a standard Slint widget so keyboard navigation
 // and screen readers work without custom hit targets.
 
-import { Button, CheckBox, HorizontalBox, LineEdit, Palette, ScrollView, SpinBox, StandardListView, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, HorizontalBox, LineEdit, Palette, ScrollView, SpinBox, StandardListView, VerticalBox } from "std-widgets.slint";
 
 component RgbRow inherits HorizontalBox {
     in property <string> label;
@@ -114,6 +114,9 @@ export component AppWindow inherits Window {
     in-out property <int> dpi1: 800;
     in-out property <int> dpi2: 1600;
     in-out property <int> current-dpi: 800;
+    in-out property <int> button-index: 1;
+    in-out property <int> button-kind: 0;
+    in-out property <int> button-value: 4;
     in-out property <int> kb-red: 0;
     in-out property <int> kb-green: 0;
     in-out property <int> kb-blue: 0;
@@ -132,6 +135,8 @@ export component AppWindow inherits Window {
     callback apply();
     callback set-current-dpi();
     callback query-device-dpi();
+    callback send-button();
+    callback reset-button();
     callback save-to-device();
     callback undo();
     callback save-profile();
@@ -322,7 +327,70 @@ export component AppWindow inherits Window {
                             }
 
                             Text {
-                                text: "Button remapping is not in this window yet. The eight-button map is implemented, fixture-tested and physically verified through the CLI; a firmware save and a modifier byte are not supported by this model.";
+                                text: "Side-button remapping (full 8-button map)";
+                                font-weight: 600;
+                            }
+                            HorizontalBox {
+                                spacing: 10px;
+                                Text {
+                                    text: "Button";
+                                    vertical-alignment: center;
+                                }
+                                SpinBox {
+                                    width: 80px;
+                                    minimum: 1;
+                                    maximum: 8;
+                                    value: root.button-index;
+                                    accessible-label: "Side button number";
+                                    edited(v) => {
+                                        root.button-index = v;
+                                    }
+                                }
+                                Text {
+                                    text: "Action";
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    width: 150px;
+                                    model: ["Keyboard key", "Mouse button", "DPI switch", "Disabled"];
+                                    current-index <=> root.button-kind;
+                                    accessible-label: "Side button action";
+                                }
+                                Text {
+                                    text: "Usage/button";
+                                    vertical-alignment: center;
+                                }
+                                SpinBox {
+                                    width: 90px;
+                                    minimum: 1;
+                                    maximum: 255;
+                                    value: root.button-value;
+                                    enabled: root.button-kind == 0 || root.button-kind == 1;
+                                    accessible-label: "Keyboard usage or mouse button";
+                                    edited(v) => {
+                                        root.button-value = v;
+                                    }
+                                }
+                            }
+                            HorizontalBox {
+                                spacing: 10px;
+                                Button {
+                                    text: "Send button map";
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.send-button();
+                                    }
+                                }
+                                Button {
+                                    text: "Restore default map";
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.reset-button();
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "Sending replaces all eight assignments. The mouse does not acknowledge button writes; verify the button physically. Volatile unless Save to device is used; a firmware save and a modifier byte are not supported by this model.";
                                 wrap: word-wrap;
                                 font-size: 11px;
                                 color: Palette.alternate-foreground;
