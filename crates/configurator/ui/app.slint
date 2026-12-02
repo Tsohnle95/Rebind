@@ -5,6 +5,13 @@
 
 import { CheckBox, ComboBox, HorizontalBox, LineEdit, Palette, ScrollView, Slider, SpinBox, VerticalBox } from "std-widgets.slint";
 
+export struct KeyDef {
+    label: string,
+    usage: int,
+    key-width: length,
+    available: bool,
+}
+
 export struct DeviceEntry {
     name: string,
     detail: string,
@@ -326,6 +333,34 @@ component Swatch inherits Rectangle {
     }
 }
 
+component KeyCap inherits Rectangle {
+    in property <string> label;
+    in property <length> key-width: 30px;
+    in property <bool> selected;
+    in property <bool> available: true;
+    callback clicked;
+
+    width: root.key-width;
+    height: 28px;
+    border-radius: 5px;
+    background: root.selected ? Theme.accent-soft : Theme.panel-2;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    Text {
+        text: root.label;
+        color: root.selected ? Theme.accent : (root.available ? Theme.text : Theme.dim);
+        font-size: 8px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
@@ -390,6 +425,119 @@ export component AppWindow inherits Window {
     callback save-profile();
     callback load-profile();
     callback stop-k95-lighting();
+    callback bind-key();
+    callback reset-host-mappings();
+
+    in-out property <int> remap-source: 4;
+    in-out property <string> remap-source-label: "A";
+    in-out property <int> remap-target-index: 0;
+    in-out property <[string]> target-names;
+
+    out property <[KeyDef]> key-row1: [
+        { label: "Esc", usage: 41, key-width: 38px, available: true },
+        { label: "1", usage: 30, key-width: 30px, available: true },
+        { label: "2", usage: 31, key-width: 30px, available: true },
+        { label: "3", usage: 32, key-width: 30px, available: true },
+        { label: "4", usage: 33, key-width: 30px, available: true },
+        { label: "5", usage: 34, key-width: 30px, available: true },
+        { label: "6", usage: 35, key-width: 30px, available: true },
+        { label: "7", usage: 36, key-width: 30px, available: true },
+        { label: "8", usage: 37, key-width: 30px, available: true },
+        { label: "9", usage: 38, key-width: 30px, available: true },
+        { label: "0", usage: 39, key-width: 30px, available: true },
+        { label: "-", usage: 45, key-width: 30px, available: true },
+        { label: "=", usage: 46, key-width: 30px, available: true },
+        { label: "Backspace", usage: 42, key-width: 62px, available: true },
+    ];
+    out property <[KeyDef]> key-row2: [
+        { label: "Tab", usage: 43, key-width: 50px, available: true },
+        { label: "Q", usage: 20, key-width: 30px, available: true },
+        { label: "W", usage: 26, key-width: 30px, available: true },
+        { label: "E", usage: 8, key-width: 30px, available: true },
+        { label: "R", usage: 21, key-width: 30px, available: true },
+        { label: "T", usage: 23, key-width: 30px, available: true },
+        { label: "Y", usage: 28, key-width: 30px, available: true },
+        { label: "U", usage: 24, key-width: 30px, available: true },
+        { label: "I", usage: 12, key-width: 30px, available: true },
+        { label: "O", usage: 18, key-width: 30px, available: true },
+        { label: "P", usage: 19, key-width: 30px, available: true },
+        { label: "[", usage: 47, key-width: 30px, available: true },
+        { label: "]", usage: 48, key-width: 30px, available: true },
+        { label: "\\", usage: 49, key-width: 42px, available: true },
+    ];
+    out property <[KeyDef]> key-row3: [
+        { label: "Caps", usage: 57, key-width: 58px, available: true },
+        { label: "A", usage: 4, key-width: 30px, available: true },
+        { label: "S", usage: 22, key-width: 30px, available: true },
+        { label: "D", usage: 7, key-width: 30px, available: true },
+        { label: "F", usage: 9, key-width: 30px, available: true },
+        { label: "G", usage: 10, key-width: 30px, available: true },
+        { label: "H", usage: 11, key-width: 30px, available: true },
+        { label: "J", usage: 13, key-width: 30px, available: true },
+        { label: "K", usage: 14, key-width: 30px, available: true },
+        { label: "L", usage: 15, key-width: 30px, available: true },
+        { label: ";", usage: 51, key-width: 30px, available: true },
+        { label: "'", usage: 52, key-width: 30px, available: true },
+        { label: "Enter", usage: 40, key-width: 66px, available: true },
+    ];
+    out property <[KeyDef]> key-row4: [
+        { label: "Shift", usage: 225, key-width: 66px, available: true },
+        { label: "Z", usage: 29, key-width: 30px, available: true },
+        { label: "X", usage: 27, key-width: 30px, available: true },
+        { label: "C", usage: 6, key-width: 30px, available: true },
+        { label: "V", usage: 25, key-width: 30px, available: true },
+        { label: "B", usage: 5, key-width: 30px, available: true },
+        { label: "N", usage: 17, key-width: 30px, available: true },
+        { label: "M", usage: 16, key-width: 30px, available: true },
+        { label: ",", usage: 54, key-width: 30px, available: true },
+        { label: ".", usage: 55, key-width: 30px, available: true },
+        { label: "/", usage: 56, key-width: 30px, available: true },
+        { label: "Shift", usage: 229, key-width: 76px, available: true },
+    ];
+    out property <[KeyDef]> key-row5: [
+        { label: "Ctrl", usage: 224, key-width: 36px, available: true },
+        { label: "Opt", usage: 226, key-width: 36px, available: true },
+        { label: "Cmd", usage: 227, key-width: 46px, available: true },
+        { label: "Space", usage: 44, key-width: 210px, available: true },
+        { label: "Cmd", usage: 231, key-width: 46px, available: true },
+        { label: "Opt", usage: 230, key-width: 36px, available: true },
+        { label: "Menu", usage: 101, key-width: 36px, available: true },
+        { label: "Ctrl", usage: 228, key-width: 36px, available: true },
+    ];
+    out property <[KeyDef]> key-rowF: [
+        { label: "F1", usage: 58, key-width: 34px, available: true },
+        { label: "F2", usage: 59, key-width: 34px, available: true },
+        { label: "F3", usage: 60, key-width: 34px, available: true },
+        { label: "F4", usage: 61, key-width: 34px, available: true },
+        { label: "F5", usage: 62, key-width: 34px, available: true },
+        { label: "F6", usage: 63, key-width: 34px, available: true },
+        { label: "F7", usage: 64, key-width: 34px, available: true },
+        { label: "F8", usage: 65, key-width: 34px, available: true },
+        { label: "F9", usage: 66, key-width: 34px, available: true },
+        { label: "F10", usage: 67, key-width: 34px, available: true },
+        { label: "F11", usage: 68, key-width: 34px, available: true },
+        { label: "F12", usage: 69, key-width: 34px, available: true },
+    ];
+    out property <[KeyDef]> key-rowNav: [
+        { label: "Ins", usage: 73, key-width: 38px, available: true },
+        { label: "Home", usage: 74, key-width: 40px, available: true },
+        { label: "PgUp", usage: 75, key-width: 40px, available: true },
+        { label: "Del", usage: 76, key-width: 38px, available: true },
+        { label: "End", usage: 77, key-width: 40px, available: true },
+        { label: "PgDn", usage: 78, key-width: 40px, available: true },
+        { label: "Up", usage: 82, key-width: 34px, available: true },
+        { label: "Left", usage: 80, key-width: 34px, available: true },
+        { label: "Down", usage: 81, key-width: 34px, available: true },
+        { label: "Right", usage: 79, key-width: 34px, available: true },
+    ];
+    out property <[KeyDef]> key-rowG: [
+        { label: "G1", usage: 0, key-width: 54px, available: false },
+        { label: "G2", usage: 0, key-width: 54px, available: false },
+        { label: "G3", usage: 0, key-width: 54px, available: false },
+        { label: "G4", usage: 0, key-width: 54px, available: false },
+        { label: "G5", usage: 0, key-width: 54px, available: false },
+        { label: "G6", usage: 0, key-width: 54px, available: false },
+    ];
 
     VerticalBox {
         // ── header ────────────────────────────────────────────────────────
@@ -616,6 +764,55 @@ export component AppWindow inherits Window {
 
                     if root.is-k95 : VerticalBox {
                         spacing: 16px;
+                        SectionLabel { text: "KEYBOARD"; }
+                        Panel {
+                            VerticalBox {
+                                padding: 12px;
+                                spacing: 4px;
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    Text { text: "Click a key, choose a target, then BIND KEY."; color: Theme.muted; font-size: 10px; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: "G1–G6 are firmware macro keys"; color: Theme.warning; font-size: 9px; font-weight: 700; }
+                                }
+                                HorizontalBox { spacing: 3px; for key in root.key-row1 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row2 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row3 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row4 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row5 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-rowF : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
+                                HorizontalBox { spacing: 3px;
+                                    for key in root.key-rowNav : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } }
+                                }
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    Text { text: "G-KEYS"; color: Theme.warning; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                    for key in root.key-rowG : KeyCap { label: key.label; key-width: key.key-width; available: false; selected: false; }
+                                    Text { text: "firmware macro keys / not host-addressable"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                }
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    Text { text: "SOURCE"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                    Text { text: root.remap-source-label; color: Theme.accent; font-size: 13px; font-weight: 800; vertical-alignment: center; }
+                                    Text { text: "TARGET"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                    ComboBox {
+                                        model: root.target-names;
+                                        current-index <=> root.remap-target-index;
+                                        width: 150px;
+                                        accessible-label: "Target key";
+                                    }
+                                    GameButton { label: "BIND KEY"; primary: true; btn-width: 104px; btn-height: 30px; enabled: !root.busy; clicked => { root.bind-key(); } }
+                                    GameButton { label: "RESET HOST MAPS"; ghost: true; btn-width: 142px; btn-height: 30px; enabled: !root.busy; clicked => { root.reset-host-mappings(); } }
+                                }
+                                Text {
+                                    text: "Host-only remap: applies immediately, ends when the keyboard reconnects or the session ends. It does not change firmware. G1–G6 are handled inside the keyboard firmware, so macOS cannot see or bind them as ordinary keys; that needs a Corsair hardware-macro command set.";
+                                    color: Theme.dim;
+                                    font-size: 9px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
                         SectionLabel { text: "KEYBOARD LIGHTING"; }
                         HorizontalBox {
                             spacing: 16px;

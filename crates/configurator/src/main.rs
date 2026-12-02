@@ -62,6 +62,93 @@ struct AppState {
     active_jobs: Arc<AtomicUsize>,
 }
 
+const TARGET_KEYS: &[(&str, u8)] = &[
+    ("A", 4),
+    ("B", 5),
+    ("C", 6),
+    ("D", 7),
+    ("E", 8),
+    ("F", 9),
+    ("G", 10),
+    ("H", 11),
+    ("I", 12),
+    ("J", 13),
+    ("K", 14),
+    ("L", 15),
+    ("M", 16),
+    ("N", 17),
+    ("O", 18),
+    ("P", 19),
+    ("Q", 20),
+    ("R", 21),
+    ("S", 22),
+    ("T", 23),
+    ("U", 24),
+    ("V", 25),
+    ("W", 26),
+    ("X", 27),
+    ("Y", 28),
+    ("Z", 29),
+    ("1", 30),
+    ("2", 31),
+    ("3", 32),
+    ("4", 33),
+    ("5", 34),
+    ("6", 35),
+    ("7", 36),
+    ("8", 37),
+    ("9", 38),
+    ("0", 39),
+    ("Enter", 40),
+    ("Esc", 41),
+    ("Backspace", 42),
+    ("Tab", 43),
+    ("Space", 44),
+    ("Minus", 45),
+    ("Equal", 46),
+    ("LeftBracket", 47),
+    ("RightBracket", 48),
+    ("Backslash", 49),
+    ("Semicolon", 51),
+    ("Quote", 52),
+    ("Grave", 50),
+    ("Comma", 54),
+    ("Period", 55),
+    ("Slash", 56),
+    ("CapsLock", 57),
+    ("F1", 58),
+    ("F2", 59),
+    ("F3", 60),
+    ("F4", 61),
+    ("F5", 62),
+    ("F6", 63),
+    ("F7", 64),
+    ("F8", 65),
+    ("F9", 66),
+    ("F10", 67),
+    ("F11", 68),
+    ("F12", 69),
+    ("Insert", 73),
+    ("Home", 74),
+    ("PageUp", 75),
+    ("Delete", 76),
+    ("End", 77),
+    ("PageDown", 78),
+    ("Right", 79),
+    ("Left", 80),
+    ("Down", 81),
+    ("Up", 82),
+    ("Menu", 101),
+    ("LeftCtrl", 224),
+    ("LeftShift", 225),
+    ("LeftAlt", 226),
+    ("LeftCmd", 227),
+    ("RightCtrl", 228),
+    ("RightShift", 229),
+    ("RightAlt", 230),
+    ("RightCmd", 231),
+];
+
 impl AppState {
     fn new() -> Self {
         Self::new_at(config_root())
@@ -405,6 +492,13 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
 
+    let target_names: Vec<slint::SharedString> = TARGET_KEYS
+        .iter()
+        .map(|(name, _)| slint::SharedString::from(*name))
+        .collect();
+    ui.set_target_names(slint::ModelRc::from(std::rc::Rc::new(
+        slint::VecModel::from(target_names),
+    )));
     let state = Arc::new(Mutex::new(AppState::new()));
     let (mut worker, events) = match spawn_worker() {
         Ok((worker, events)) => (worker, events),
@@ -998,6 +1092,68 @@ fn install_callbacks(
                 Err(error) => ui.set_status(format!("Profile not loaded: {error}").into()),
             }
             sync_ui(&ui, &load_state);
+        }
+    });
+
+    let bind_ui = ui.as_weak();
+    let bind_state = Arc::clone(state);
+    let bind_tx = commands.clone();
+    let bind_counter = Arc::clone(worker_commands);
+    ui.on_bind_key(move || {
+        let Some(ui) = bind_ui.upgrade() else {
+            return;
+        };
+        let mut state = bind_state.lock().unwrap();
+        if state.busy {
+            return;
+        }
+        let source = u32::try_from(ui.get_remap_source().max(1)).unwrap_or(4);
+        let index = usize::try_from(ui.get_remap_target_index()).unwrap_or(0);
+        let target = TARGET_KEYS.get(index).copied().unwrap_or(("A", 4));
+        match bind_tx.try_send(Command::K95Map {
+            src: source,
+            dst: u32::from(target.1),
+        }) {
+            Ok(()) => {
+                bind_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status(
+                    format!("Binding usage {source:#04x} to {} on the host...", target.0).into(),
+                );
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; binding not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let unmap_ui = ui.as_weak();
+    let unmap_state = Arc::clone(state);
+    let unmap_tx = commands.clone();
+    let unmap_counter = Arc::clone(worker_commands);
+    ui.on_reset_host_mappings(move || {
+        let Some(ui) = unmap_ui.upgrade() else {
+            return;
+        };
+        let mut state = unmap_state.lock().unwrap();
+        if state.busy {
+            return;
+        }
+        match unmap_tx.try_send(Command::K95MapReset) {
+            Ok(()) => {
+                unmap_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status("Removing host mappings owned by this app...".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; reset not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
         }
     });
 

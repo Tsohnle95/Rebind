@@ -44,6 +44,11 @@ pub enum Command {
     SenseiButtonReset {
         path: String,
     },
+    K95Map {
+        src: u32,
+        dst: u32,
+    },
+    K95MapReset,
     K95Color {
         path: String,
         color: Rgb,
@@ -166,6 +171,14 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             }
             Command::SenseiButtonReset { path } => {
                 let event = sensei_button_reset(&path, &factory);
+                let _ = tx.send(event);
+            }
+            Command::K95Map { src, dst } => {
+                let event = k95_map(src, dst);
+                let _ = tx.send(event);
+            }
+            Command::K95MapReset => {
+                let event = k95_map_reset();
                 let _ = tx.send(event);
             }
             Command::K95Color { path, color } => {
@@ -457,6 +470,87 @@ fn sensei_button_reset(path: &str, factory: &TransportFactory) -> Event {
         factory,
         "Sent the documented default 8-button map; nothing saved.".to_string(),
     )
+}
+
+#[cfg(target_os = "macos")]
+fn k95_map(src: u32, dst: u32) -> Event {
+    use peripheral_host::hostkeymap::{self, KeyMapping};
+    let mapping = KeyMapping::new(src, dst);
+    match hostkeymap::apply(&[mapping]) {
+        Ok(active) => Event {
+            model: Model::K95Platinum,
+            ok: true,
+            message: format!(
+                "Host mapping applied: usage {src:#04x} -> {dst:#04x}. {} mapping(s) active; \
+                 host-only and ends on reconnect.",
+                active.len()
+            ),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            readback: None,
+        },
+        Err(error) => Event {
+            model: Model::K95Platinum,
+            ok: false,
+            message: format!("host mapping failed: {error}"),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            readback: None,
+        },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn k95_map(_src: u32, _dst: u32) -> Event {
+    Event {
+        model: Model::K95Platinum,
+        ok: false,
+        message: "host key mapping is macOS-only".into(),
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn k95_map_reset() -> Event {
+    use peripheral_host::hostkeymap;
+    match hostkeymap::restore() {
+        Ok(removed) => Event {
+            model: Model::K95Platinum,
+            ok: true,
+            message: format!("Removed {removed} host mapping(s) owned by this app."),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            readback: None,
+        },
+        Err(error) => Event {
+            model: Model::K95Platinum,
+            ok: false,
+            message: format!("restoring host mappings failed: {error}"),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            readback: None,
+        },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn k95_map_reset() -> Event {
+    Event {
+        model: Model::K95Platinum,
+        ok: false,
+        message: "host key mapping is macOS-only".into(),
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+    }
 }
 
 fn sensei_query(path: &str, factory: &TransportFactory) -> Event {

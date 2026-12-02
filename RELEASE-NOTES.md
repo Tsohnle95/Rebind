@@ -8,7 +8,7 @@ macOS 27.0.1 (26A434), Apple Silicon arm64.
 The window is a dark gaming console: device cards in the sidebar, lighting cards with sliders and live swatches, large DPI cards with an ACTIVE badge from the device readback, a visual eight-button grid, a quick color palette for the keyboard, and a persistent action bar with Apply, Undo and Save. Profiles live in the sidebar.
 
 ![Mouse panel](evidence/ui-gaming-2026-12-02.png)
-![Keyboard panel](evidence/ui-gaming-k95-2026-12-02.png)
+![Keyboard panel](evidence/ui-keyboard-2026-12-03.png)
 
 ## Install and launch
 

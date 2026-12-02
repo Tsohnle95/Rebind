@@ -1157,3 +1157,59 @@ pub fn sensei_settings(json: bool) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Read-only diagnostic: print HID input reports from the K95 vendor
+/// collection while the owner presses keys. Used to identify what the six
+/// firmware G-keys actually emit.
+pub fn k95_gkey_scan(seconds: u64) -> Result<(), String> {
+    use peripheral_core::transport::ReportKind;
+    let inventory = load_inventory()?;
+    let row = inventory
+        .device(Model::K95Platinum)
+        .ok_or("Corsair K95 RGB Platinum is not attached")?;
+    let collection = row
+        .collections_for(peripheral_core::ids::CollectionRole::Keyboard)
+        .next()
+        .ok_or("the K95 keyboard collection is missing")?;
+    let mut transport = HidapiTransport::open(&collection.raw.path)
+        .map_err(|error| format!("opening the keyboard collection: {error}"))?;
+    println!(
+        "Listening to the K95 keyboard collection for {seconds}s. Press A once, then G1..G6 one at \
+         a time; reports are printed as hex."
+    );
+    let started = Instant::now();
+    let mut seen = 0usize;
+    while started.elapsed() < Duration::from_secs(seconds) {
+        let mut buffer = [0u8; 64];
+        match transport.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
+            Ok(count) if count > 0 => {
+                seen += 1;
+                let mods = buffer[0];
+                // Some Corsair reports are 5 bytes (mods + four usages), others
+                // are the 8-byte boot layout (mods + reserved + six usages).
+                let key_start = if count >= 8 { 2 } else { 1 };
+                let keys: Vec<String> = buffer
+                    .iter()
+                    .skip(key_start)
+                    .take(6)
+                    .filter(|usage| **usage != 0)
+                    .map(|usage| format!("{usage:#04x}"))
+                    .collect();
+                println!(
+                    "+{:5} ms report {:3}: {}  len={count} mods={mods:#04x} keys=[{}]",
+                    started.elapsed().as_millis(),
+                    seen,
+                    to_hex(&buffer[..count]),
+                    keys.join(", ")
+                );
+            }
+            Ok(_) => {}
+            Err(peripheral_core::TransportError::Timeout(_)) => {}
+            Err(error) => return Err(format!("reading vendor reports: {error}")),
+        }
+    }
+    if seen == 0 {
+        println!("No vendor input reports arrived.");
+    }
+    Ok(())
+}

@@ -32,6 +32,7 @@ USAGE:
                            [--save] [--dry-run] [--yes]
     periferal k95-color --color <#rrggbb> [--hold <secs>] [--dry-run] [--yes]
     periferal k95-leave [--dry-run] [--yes]
+    periferal k95-gkeys [--seconds <n>]
     periferal k95-debug [--timeout-ms <n>] [--feature-write] [--feature-read] [--repeat <n>]
     periferal enumerate-stress [--repeat <n>]
     periferal soak [--seconds <n>] [--threads <n>]
@@ -354,6 +355,7 @@ fn main() -> ExitCode {
         "profile-save" => hw::profile_save(&options),
         "profile-list" => hw::profile_list(),
         "soak" => hw::soak(options.seconds.unwrap_or(60), options.threads.unwrap_or(4)),
+        "k95-gkeys" => hw::k95_gkey_scan(options.seconds.unwrap_or(20)),
         "k95-debug" => hw::k95_debug(
             Duration::from_millis(options.timeout_ms.unwrap_or(5000)),
             options.feature_write,
