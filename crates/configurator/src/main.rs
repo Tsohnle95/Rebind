@@ -1261,6 +1261,7 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                             .get(index)
                             .map(|row| row.identity.clone())
                     });
+                    let previous_identity_for_compare = previous_identity.clone();
                     let next_selected = previous_identity
                         .and_then(|identity| {
                             inventory
@@ -1269,6 +1270,10 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                                 .position(|row| row.identity == identity)
                         })
                         .or_else(|| (!inventory.devices.is_empty()).then_some(0));
+                    let identity_changed = previous_identity_for_compare.as_deref()
+                        != next_selected
+                            .and_then(|index| inventory.devices.get(index))
+                            .map(|row| row.identity.as_str());
                     let model_changed = next_selected
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)
@@ -1290,6 +1295,12 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         .collect();
                     guard.inventory = inventory;
                     guard.selected = next_selected;
+                    if identity_changed {
+                        // A reconnect can restore different onboard values; drop
+                        // the cached readback and let the query timer refresh it.
+                        guard.active_preset = None;
+                        guard.k95_active = false;
+                    }
                     if model_changed && let Some(model) = guard.selected_model() {
                         guard.load_profile(model);
                     }
