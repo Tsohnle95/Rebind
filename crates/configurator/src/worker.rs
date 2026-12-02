@@ -56,6 +56,12 @@ pub enum Command {
         keyboard_path: String,
     },
     K95ScanStop,
+    K95RemapStart {
+        control_path: String,
+        keyboard_path: String,
+        targets: [Option<u16>; 6],
+    },
+    K95RemapStop,
     K95Color {
         path: String,
         color: Rgb,
@@ -146,6 +152,7 @@ impl Drop for WorkerHandle {
 fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
     let mut k95_transport: Option<Box<dyn Transport>> = None;
     let mut scan_stop: Option<Arc<AtomicBool>> = None;
+    let mut scan_join: Option<std::thread::JoinHandle<()>> = None;
 
     while let Ok(command) = rx.recv() {
         match command {
@@ -207,11 +214,85 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 }
                 let stop = Arc::new(AtomicBool::new(false));
                 scan_stop = Some(Arc::clone(&stop));
-                spawn_scan(control_path, keyboard_path, tx.clone(), stop);
+                scan_join = Some(spawn_scan(
+                    control_path,
+                    keyboard_path,
+                    tx.clone(),
+                    stop,
+                    None,
+                ));
             }
             Command::K95ScanStop => {
                 if let Some(stop) = scan_stop.take() {
                     stop.store(true, Ordering::SeqCst);
+                }
+                if let Some(join) = scan_join.take() {
+                    let _ = join.join();
+                }
+            }
+            Command::K95RemapStart {
+                control_path,
+                keyboard_path,
+                targets,
+            } => {
+                if scan_stop.is_some() {
+                    let _ = tx.send(Event {
+                        model: Model::K95Platinum,
+                        ok: false,
+                        message: "A G-key scan or remap is already running.".into(),
+                        applied: None,
+                        k95_active: None,
+                        k95_color: None,
+                        readback: None,
+                    });
+                    continue;
+                }
+                if !peripheral_host::input::is_trusted() {
+                    let _ = tx.send(Event {
+                        model: Model::K95Platinum,
+                        ok: false,
+                        message: "G-key remap needs Accessibility permission for this app \
+                                  (System Settings > Privacy & Security > Accessibility)."
+                            .into(),
+                        applied: None,
+                        k95_active: None,
+                        k95_color: None,
+                        readback: None,
+                    });
+                    continue;
+                }
+                for usage in targets.iter().flatten() {
+                    if peripheral_host::input::keycode_for_usage(*usage).is_none() {
+                        let _ = tx.send(Event {
+                            model: Model::K95Platinum,
+                            ok: false,
+                            message: format!(
+                                "G-key target usage {usage:#04x} has no macOS keycode mapping."
+                            ),
+                            applied: None,
+                            k95_active: None,
+                            k95_color: None,
+                            readback: None,
+                        });
+                        continue;
+                    }
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                scan_stop = Some(Arc::clone(&stop));
+                scan_join = Some(spawn_scan(
+                    control_path,
+                    keyboard_path,
+                    tx.clone(),
+                    stop,
+                    Some(targets),
+                ));
+            }
+            Command::K95RemapStop => {
+                if let Some(stop) = scan_stop.take() {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                if let Some(join) = scan_join.take() {
+                    let _ = join.join();
                 }
             }
             Command::K95Color { path, color } => {
@@ -586,18 +667,39 @@ fn k95_map_reset() -> Event {
     }
 }
 
+fn log_scan(message: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/periferal-gkey-scan.log")
+    {
+        let _ = writeln!(file, "{message}");
+    }
+    eprintln!("{message}");
+}
+
 fn spawn_scan(
     control_path: String,
     keyboard_path: String,
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
-) {
-    let _ = std::thread::Builder::new()
+    targets: Option<[Option<u16>; 6]>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
         .name("k95-gkey-scan".into())
-        .spawn(move || scan_gkeys(&control_path, &keyboard_path, &tx, &stop));
+        .spawn(move || scan_gkeys(&control_path, &keyboard_path, &tx, &stop, targets))
+        .expect("spawn G-key scan thread")
 }
 
-fn scan_gkeys(control_path: &str, keyboard_path: &str, tx: &Sender<Event>, stop: &AtomicBool) {
+fn scan_gkeys(
+    control_path: &str,
+    keyboard_path: &str,
+    tx: &Sender<Event>,
+    stop: &AtomicBool,
+    targets: Option<[Option<u16>; 6]>,
+) {
+    let remap = targets.is_some();
     use peripheral_core::k95;
     use peripheral_core::transport::ReportKind;
 
@@ -635,9 +737,16 @@ fn scan_gkeys(control_path: &str, keyboard_path: &str, tx: &Sender<Event>, stop:
         std::thread::sleep(k95::COMMAND_GAP);
     }
     std::thread::sleep(k95::MODE_GAP);
-    let _ = tx.send(event(
-        "G-key scan started in software input mode. Press G1-G6; press Stop when done.".into(),
-    ));
+    log_scan(if remap {
+        "G-key remap started in software input mode"
+    } else {
+        "G-key scan started in software input mode"
+    });
+    let _ = tx.send(event(if remap {
+        "G-key remap active: G1-G6 now inject their chosen keys. Press Stop when done.".into()
+    } else {
+        "G-key scan started in software input mode. Press G1-G6; press Stop when done.".into()
+    }));
 
     let mut keyboard = match HidapiTransport::open(keyboard_path) {
         Ok(keyboard) => keyboard,
@@ -653,6 +762,7 @@ fn scan_gkeys(control_path: &str, keyboard_path: &str, tx: &Sender<Event>, stop:
     };
 
     let mut previous = [false; 6];
+    let mut held = [false; 6];
     while !stop.load(Ordering::SeqCst) {
         let mut buffer = [0u8; 64];
         match keyboard.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
@@ -664,17 +774,52 @@ fn scan_gkeys(control_path: &str, keyboard_path: &str, tx: &Sender<Event>, stop:
                     *slot = byte & (1 << (bit % 8)) != 0;
                 }
                 if current != previous {
+                    let mut labels = Vec::new();
+                    if let Some(map) = targets {
+                        for index in 0..6 {
+                            if current[index] == previous[index] {
+                                continue;
+                            }
+                            if let Some(usage) = map[index] {
+                                if let Err(error) =
+                                    peripheral_host::input::key(usage, current[index])
+                                {
+                                    log_scan(&format!("G{} injection failed: {error}", index + 1));
+                                } else {
+                                    held[index] = current[index];
+                                    labels.push(format!("G{}->{usage:#04x}", index + 1));
+                                }
+                            } else {
+                                labels.push(format!("G{} unbound", index + 1));
+                            }
+                        }
+                    }
                     let down: Vec<String> = current
                         .iter()
                         .enumerate()
                         .filter(|(_, pressed)| **pressed)
                         .map(|(index, _)| format!("G{}", index + 1))
                         .collect();
-                    let message = if down.is_empty() {
+                    let message = if remap {
+                        format!(
+                            "G-key remap: {} (pressed: {})",
+                            if labels.is_empty() {
+                                "no mapped change".to_string()
+                            } else {
+                                labels.join(", ")
+                            },
+                            if down.is_empty() {
+                                "none".to_string()
+                            } else {
+                                down.join(", ")
+                            }
+                        )
+                    } else if down.is_empty() {
                         "G-key scan: released".to_string()
                     } else {
                         format!("G-key scan: {} down", down.join(", "))
                     };
+                    log_scan(&message);
                     let _ = tx.send(event(message));
                     previous = current;
                 }
@@ -692,8 +837,16 @@ fn scan_gkeys(control_path: &str, keyboard_path: &str, tx: &Sender<Event>, stop:
         let _ = control.write(&report);
         std::thread::sleep(k95::MODE_GAP);
     }
+    if remap {
+        for (index, pressed) in held.iter().enumerate() {
+            if *pressed && let Some(usage) = targets.and_then(|map| map[index]) {
+                let _ = peripheral_host::input::key(usage, false);
+            }
+        }
+    }
+    log_scan("G-key scan/remap stopped; hardware input mode restored");
     let _ = tx.send(event(
-        "G-key scan stopped; hardware input mode restored.".into(),
+        "G-key scan/remap stopped; hardware input mode restored.".into(),
     ));
 }
 

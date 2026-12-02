@@ -411,6 +411,15 @@ export component AppWindow inherits Window {
     in-out property <string> last-applied: "Nothing applied yet.";
     in-out property <bool> dirty: false;
     in-out property <bool> g-scan-active: false;
+    in-out property <string> g-scan-text: "No G-key scan yet.";
+    in-out property <int> g1-target: 0;
+    in-out property <int> g2-target: 0;
+    in-out property <int> g3-target: 0;
+    in-out property <int> g4-target: 0;
+    in-out property <int> g5-target: 0;
+    in-out property <int> g6-target: 0;
+    in-out property <bool> g-remap-active: false;
+    in-out property <string> g-remap-text: "G-key binding is not running.";
 
     callback refresh();
     callback probe();
@@ -430,6 +439,9 @@ export component AppWindow inherits Window {
     callback reset-host-mappings();
     callback scan-gkeys();
     callback stop-g-scan();
+    callback start-g-remap();
+    callback stop-g-remap();
+    callback open-accessibility();
 
     in-out property <int> remap-source: 4;
     in-out property <string> remap-source-label: "A";
@@ -767,6 +779,75 @@ export component AppWindow inherits Window {
 
                     if root.is-k95 : VerticalBox {
                         spacing: 16px;
+                        SectionLabel { text: "G-KEY BINDINGS"; }
+                        Panel {
+                            VerticalBox {
+                                padding: 12px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Bind each firmware G-key to a single key. The listener runs only while started and restores hardware input mode on stop.";
+                                    color: Theme.muted;
+                                    font-size: 10px;
+                                }
+                                HorizontalBox {
+                                    spacing: 10px;
+                                    Text { text: "G1"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                    ComboBox { model: root.target-names; current-index <=> root.g1-target; width: 130px; }
+                                    Text { text: "G2"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                    ComboBox { model: root.target-names; current-index <=> root.g2-target; width: 130px; }
+                                    Text { text: "G3"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                    ComboBox { model: root.target-names; current-index <=> root.g3-target; width: 130px; }
+                                }
+                                HorizontalBox {
+                                    spacing: 10px;
+                                    Text { text: "G4"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                    ComboBox { model: root.target-names; current-index <=> root.g4-target; width: 130px; }
+                                    Text { text: "G5"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                    ComboBox { model: root.target-names; current-index <=> root.g5-target; width: 130px; }
+                                    Text { text: "G6"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                    ComboBox { model: root.target-names; current-index <=> root.g6-target; width: 130px; }
+                                }
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    GameButton {
+                                        label: root.g-remap-active ? "STOP G-KEY REMAP" : "START G-KEY REMAP";
+                                        primary: !root.g-remap-active;
+                                        ghost: root.g-remap-active;
+                                        btn-width: 168px;
+                                        btn-height: 30px;
+                                        clicked => {
+                                            if root.g-remap-active {
+                                                root.stop-g-remap();
+                                            } else {
+                                                root.start-g-remap();
+                                            }
+                                        }
+                                    }
+                                    GameButton {
+                                        label: "OPEN ACCESSIBILITY";
+                                        ghost: true;
+                                        btn-width: 148px;
+                                        btn-height: 30px;
+                                        clicked => { root.open-accessibility(); }
+                                    }
+                                    Text {
+                                        text: root.g-remap-text;
+                                        color: root.g-remap-active ? Theme.accent : Theme.dim;
+                                        font-size: 9px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                                Text {
+                                    text: "macOS will not let this app inject keys until it is enabled in System Settings > Privacy & Security > Accessibility. Binding is host-side only; it does not write firmware.";
+                                    color: Theme.dim;
+                                    font-size: 9px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
                         SectionLabel { text: "KEYBOARD"; }
                         Panel {
                             VerticalBox {
@@ -806,6 +887,13 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
+                                }
+                                Text {
+                                    text: root.g-scan-text;
+                                    color: root.g-scan-active ? Theme.accent : Theme.muted;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
                                 }
                                 HorizontalBox {
                                     spacing: 8px;

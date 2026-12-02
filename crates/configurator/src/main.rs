@@ -1218,6 +1218,79 @@ fn install_callbacks(
         }
     });
 
+    let remap_ui = ui.as_weak();
+    let remap_state = Arc::clone(state);
+    let remap_tx = commands.clone();
+    ui.on_start_g_remap(move || {
+        let Some(ui) = remap_ui.upgrade() else {
+            return;
+        };
+        let state = remap_state.lock().unwrap();
+        let Some(control_path) = state.control_path() else {
+            ui.set_status("No writable K95 control collection.".into());
+            return;
+        };
+        let Some(keyboard_path) = state.k95_keyboard_path() else {
+            ui.set_status("K95 keyboard collection is missing.".into());
+            return;
+        };
+        drop(state);
+        let targets = g_targets_from_ui(&ui);
+        match remap_tx.try_send(Command::K95RemapStart {
+            control_path,
+            keyboard_path,
+            targets,
+        }) {
+            Ok(()) => {
+                ui.set_g_remap_active(true);
+                ui.set_g_remap_text("Starting G-key remap...".into());
+                ui.set_status("Starting G-key remap...".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; G-key remap not started.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let stop_remap_ui = ui.as_weak();
+    let stop_remap_tx = commands.clone();
+    ui.on_stop_g_remap(move || {
+        let Some(ui) = stop_remap_ui.upgrade() else {
+            return;
+        };
+        match stop_remap_tx.try_send(Command::K95RemapStop) {
+            Ok(()) => {
+                ui.set_g_remap_active(false);
+                ui.set_status("Stopping G-key remap and restoring hardware mode...".into());
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status("Worker busy; stop not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    let open_accessibility_ui = ui.as_weak();
+    ui.on_open_accessibility(move || {
+        let open = std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn();
+        if let Some(ui) = open_accessibility_ui.upgrade() {
+            match open {
+                Ok(_) => ui.set_status(
+                    "Enable Peripheral Configurator under Privacy & Security > Accessibility, then start the remap again."
+                        .into(),
+                ),
+                Err(error) => ui.set_status(format!("Could not open System Settings: {error}").into()),
+            }
+        }
+    });
+
     let stop_ui = ui.as_weak();
     let stop_state = Arc::clone(state);
     let stop_tx = commands.clone();
@@ -1296,6 +1369,22 @@ fn request_readback(
         ui.set_busy(true);
         ui.set_status("Reading DPI settings from the device...".into());
     }
+}
+
+fn g_targets_from_ui(ui: &AppWindow) -> [Option<u16>; 6] {
+    let indices = [
+        ui.get_g1_target(),
+        ui.get_g2_target(),
+        ui.get_g3_target(),
+        ui.get_g4_target(),
+        ui.get_g5_target(),
+        ui.get_g6_target(),
+    ];
+    std::array::from_fn(|index| {
+        TARGET_KEYS
+            .get(usize::try_from(indices[index]).unwrap_or(0))
+            .map(|(_, usage)| u16::from(*usage))
+    })
 }
 
 fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) {
@@ -1583,13 +1672,15 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         entries,
                     ))));
                     sync_ui(&ui, &state);
-                    ui.set_status(
-                        format!(
-                            "Read-only inventory: {count} supported ({ready} ready), {unknown} unknown \
-                             HID device(s). Descriptors are read only when you probe."
-                        )
-                        .into(),
-                    );
+                    if !ui.get_g_scan_active() && !ui.get_g_remap_active() {
+                        ui.set_status(
+                            format!(
+                                "Read-only inventory: {count} supported ({ready} ready), {unknown} unknown \
+                                 HID device(s). Descriptors are read only when you probe."
+                            )
+                            .into(),
+                        );
+                    }
                 }
                 Err(error) => {
                     ui.set_status(format!("Inventory failed: {error}").into());

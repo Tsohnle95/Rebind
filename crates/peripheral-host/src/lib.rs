@@ -4,6 +4,7 @@
 pub mod discover;
 pub mod hid;
 pub mod hostkeymap;
+pub mod input;
 pub mod notify;
 pub mod store;
 
