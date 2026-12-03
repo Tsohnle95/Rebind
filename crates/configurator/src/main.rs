@@ -1227,7 +1227,7 @@ fn install_callbacks(
         ];
         let mut parsed = Vec::with_capacity(6);
         for (index, field) in fields.iter().enumerate() {
-            match gkey::GAction::parse(&field.to_string()) {
+            match gkey::GAction::parse(field.as_ref()) {
                 Ok(action) => parsed.push(action),
                 Err(error) => {
                     ui.set_status(format!("G{} macro: {error}", index + 1).into());
