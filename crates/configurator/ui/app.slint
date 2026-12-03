@@ -257,10 +257,11 @@ component ColorCard inherits Panel {
     in-out property <int> green;
     in-out property <int> blue;
     callback changed;
+    height: 250px;
 
     VerticalBox {
-        padding: 14px;
-        spacing: 7px;
+        padding: 10px;
+        spacing: 5px;
         HorizontalBox {
             spacing: 10px;
             Text {
@@ -289,13 +290,6 @@ component ColorCard inherits Panel {
         ColorSlider { channel: "R"; value: root.red; value-changed(v) => { root.red = v; root.changed(); } }
         ColorSlider { channel: "G"; value: root.green; value-changed(v) => { root.green = v; root.changed(); } }
         ColorSlider { channel: "B"; value: root.blue; value-changed(v) => { root.blue = v; root.changed(); } }
-        Rectangle {
-            height: 12px;
-            border-radius: 6px;
-            background: rgb(root.red, root.green, root.blue);
-            border-width: 1px;
-            border-color: Theme.border;
-        }
     }
 }
 
@@ -934,43 +928,6 @@ export component AppWindow inherits Window {
     ];
 
     VerticalBox {
-        // ── header ────────────────────────────────────────────────────────
-        Rectangle {
-            height: 62px;
-            background: Theme.bg-2;
-
-            HorizontalBox {
-                padding-left: 20px;
-                padding-right: 20px;
-                spacing: 10px;
-
-                Rectangle { width: 4px; height: 26px; border-radius: 2px; background: Theme.accent; }
-                Text { text: "PERIPHERAL"; color: Theme.accent; font-size: 15px; font-weight: 800; vertical-alignment: center; letter-spacing: 1.6px; }
-                Text { text: "CONFIGURATOR"; color: Theme.text; font-size: 15px; font-weight: 800; vertical-alignment: center; letter-spacing: 1.6px; }
-                Rectangle { horizontal-stretch: 1; }
-                Rectangle {
-                    width: 58px;
-                    height: 22px;
-                    border-radius: 11px;
-                    background: root.busy ? #ffc24722 : #38f5a522;
-                    border-width: 1px;
-                    border-color: root.busy ? Theme.warning : Theme.success;
-                    Text {
-                        text: root.busy ? "BUSY" : "LIVE";
-                        color: root.busy ? Theme.warning : Theme.success;
-                        font-size: 9px;
-                        font-weight: 800;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-                Text { text: root.platform-label; color: Theme.dim; font-size: 10px; vertical-alignment: center; }
-                GameButton { label: "PROBE"; ghost: true; btn-width: 76px; clicked => { root.probe(); } }
-                GameButton { label: "REFRESH"; ghost: true; btn-width: 86px; clicked => { root.refresh(); } }
-            }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
-        }
-
         HorizontalBox {
             // ── sidebar ───────────────────────────────────────────────────
             Rectangle {
@@ -1135,23 +1092,24 @@ export component AppWindow inherits Window {
                             SectionLabel { text: "BUTTONS"; }
                             HorizontalBox {
                                 spacing: 16px;
-                                Panel {
+                                Rectangle {
                                     width: 500px;
+                                    background: transparent;
                                     VerticalBox {
-                                        padding: 16px;
+                                        padding: 0px;
                                         spacing: 8px;
                                         Text { text: "Click a side button, or any button on the mouse."; color: Theme.muted; font-size: 11px; }
                                         Rectangle {
                                             height: 360px;
                                             Path {
                                                 x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 140 150 L 180 150";
+                                                commands: "M 150 150 L 180 150";
                                                 stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot;
                                                 stroke-width: 2px;
                                             }
                                             Path {
                                                 x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 140 183 L 180 183";
+                                                commands: "M 150 183 L 180 183";
                                                 stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot;
                                                 stroke-width: 2px;
                                             }
@@ -1189,6 +1147,10 @@ export component AppWindow inherits Window {
                                                     if z == 9 { root.button-index = 2; }
                                                 }
                                             }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 150 150 L 180 150"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 150 183 L 180 183"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 350 150 L 300 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 350 183 L 300 183"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
                                             Rectangle { x: 172px; y: 128px; width: 24px; height: 44px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
                                             Rectangle { x: 168px; y: 164px; width: 24px; height: 42px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
                                             Rectangle { x: 294px; y: 128px; width: 24px; height: 44px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
@@ -1352,8 +1314,9 @@ export component AppWindow inherits Window {
                             Text { text: root.bind-result; color: Theme.success; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
                         }
                         SectionLabel { text: "KEYBOARD"; }
-                        Panel {
-                            height: 360px;
+                        Rectangle {
+                            background: transparent;
+                            vertical-stretch: 0;
                             VerticalBox {
                                 padding: 10px;
                                 spacing: 6px;
@@ -1470,49 +1433,41 @@ export component AppWindow inherits Window {
                             Text { text: root.details; color: Theme.muted; font-size: 10px; wrap: word-wrap; }
                         }
                     }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    HorizontalBox {
+                        spacing: 10px;
+                        padding-top: 4px;
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.is-sensei : CheckBox {
+                            text: "Overwrite onboard";
+                            checked <=> root.save-ack;
+                        }
+                        if root.is-sensei : GameButton {
+                            label: "SAVE DEVICE";
+                            ghost: true;
+                            btn-width: 118px;
+                            enabled: root.save-ack && !root.busy && !root.dirty;
+                            clicked => { root.save-to-device(); }
+                        }
+                        GameButton {
+                            label: "UNDO";
+                            ghost: true;
+                            btn-width: 86px;
+                            enabled: root.dirty && !root.busy;
+                            clicked => { root.undo(); }
+                        }
+                        GameButton {
+                            label: root.is-k95 ? "APPLY LIGHTING" : "APPLY";
+                            primary: true;
+                            btn-width: 138px;
+                            enabled: root.has-selection && !root.busy;
+                            clicked => { root.apply(); }
+                        }
+                    }
                 }
             }
         }
 
-        // ── action bar ────────────────────────────────────────────────────
-        Rectangle {
-            height: 74px;
-            background: Theme.bg-2;
-            Rectangle { y: 0px; height: 1px; background: Theme.border; }
-
-            HorizontalBox {
-                padding-left: 20px;
-                padding-right: 20px;
-                spacing: 10px;
-
-                Rectangle { horizontal-stretch: 1; }
-                if root.is-sensei : CheckBox {
-                    text: "Overwrite onboard";
-                    checked <=> root.save-ack;
-                }
-                if root.is-sensei : GameButton {
-                    label: "SAVE DEVICE";
-                    ghost: true;
-                    btn-width: 118px;
-                    enabled: root.save-ack && !root.busy && !root.dirty;
-                    clicked => { root.save-to-device(); }
-                }
-                GameButton {
-                    label: "UNDO";
-                    ghost: true;
-                    btn-width: 86px;
-                    enabled: root.dirty && !root.busy;
-                    clicked => { root.undo(); }
-                }
-                GameButton {
-                    label: root.is-k95 ? "APPLY LIGHTING" : "APPLY";
-                    primary: true;
-                    btn-width: 138px;
-                    enabled: root.has-selection && !root.busy;
-                    clicked => { root.apply(); }
-                }
-            }
-        }
     }
 
     if root.capture-active && root.is-k95 && root.inspector-open : Rectangle {
