@@ -371,6 +371,46 @@ fn profile_id_for(profiles: &ProfileStore, model: Model, name: &str) -> String {
     }
 }
 
+#[derive(Copy, Clone)]
+struct CaptureTarget {
+    usage: u32,
+    g: usize,
+}
+
+/// Installs a local key monitor that swallows exactly one key-down while a
+/// capture is active, then reports its macOS keycode.
+#[cfg(target_os = "macos")]
+fn install_key_capture(
+    active: Arc<AtomicBool>,
+    tx: std::sync::mpsc::Sender<u16>,
+) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask};
+    use std::ptr::NonNull;
+
+    unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::KeyDown,
+            &RcBlock::new(move |event: NonNull<NSEvent>| {
+                if active.swap(false, Ordering::SeqCst) {
+                    let _ = tx.send(event.as_ref().keyCode());
+                    std::ptr::null_mut()
+                } else {
+                    event.as_ptr()
+                }
+            }),
+        )
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_key_capture(
+    _active: Arc<AtomicBool>,
+    _tx: std::sync::mpsc::Sender<u16>,
+) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    None
+}
+
 #[derive(Default)]
 struct BenchArgs {
     json: Option<String>,
@@ -480,6 +520,10 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_g5_macro(actions[4].expression().into());
         ui.set_g6_macro(actions[5].expression().into());
     }
+    let capture_active = Arc::new(AtomicBool::new(false));
+    let capture_target: Arc<Mutex<Option<CaptureTarget>>> = Arc::new(Mutex::new(None));
+    let (key_tx, key_rx) = std::sync::mpsc::channel::<u16>();
+    let _key_monitor = install_key_capture(Arc::clone(&capture_active), key_tx);
     let (mut worker, events) = match spawn_worker() {
         Ok((worker, events)) => (worker, events),
         Err(error) => {
@@ -490,7 +534,14 @@ fn main() -> Result<(), slint::PlatformError> {
     let command_tx = worker.sender();
     let worker_commands = Arc::new(AtomicU64::new(0));
 
-    install_callbacks(&ui, &state, &command_tx, &worker_commands);
+    install_callbacks(
+        &ui,
+        &state,
+        &command_tx,
+        &worker_commands,
+        &capture_active,
+        &capture_target,
+    );
     start_refresh(&ui, &state);
 
     let initial_warning = {
@@ -687,7 +738,78 @@ fn main() -> Result<(), slint::PlatformError> {
             close_stray_windows();
         },
     );
+    let key_ui = ui.as_weak();
+    let key_state = Arc::clone(&state);
+    let key_target = Arc::clone(&capture_target);
+    let key_flag = Arc::clone(&capture_active);
+    let key_tx = command_tx.clone();
+    let key_counter = Arc::clone(&worker_commands);
+    let key_timer = slint::Timer::default();
+    key_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(30),
+        move || {
+            while let Ok(keycode) = key_rx.try_recv() {
+                let target = key_target.lock().unwrap().take();
+                key_flag.store(false, Ordering::SeqCst);
+                let Some(ui) = key_ui.upgrade() else {
+                    continue;
+                };
+                ui.set_capture_active(false);
+                if keycode == 53 {
+                    ui.set_status("Key capture cancelled.".into());
+                    continue;
+                }
+                let Some(usage) = peripheral_host::input::usage_for_keycode(keycode) else {
+                    ui.set_status(
+                        format!("Keycode {keycode} has no HID mapping; nothing bound.").into(),
+                    );
+                    continue;
+                };
+                let Some(target) = target else {
+                    continue;
+                };
+                if target.g > 0 {
+                    let name = gkey::name_for_usage(usage);
+                    match target.g {
+                        1 => ui.set_g1_macro(name.into()),
+                        2 => ui.set_g2_macro(name.into()),
+                        3 => ui.set_g3_macro(name.into()),
+                        4 => ui.set_g4_macro(name.into()),
+                        5 => ui.set_g5_macro(name.into()),
+                        6 => ui.set_g6_macro(name.into()),
+                        _ => {}
+                    }
+                    ui.set_status(
+                        format!("G{} set to {name}; press SET G-KEYS to activate.", target.g)
+                            .into(),
+                    );
+                } else {
+                    match key_tx.try_send(Command::K95Map {
+                        src: target.usage,
+                        dst: u32::from(usage),
+                    }) {
+                        Ok(()) => {
+                            key_counter.fetch_add(1, Ordering::Relaxed);
+                            key_state.lock().unwrap().busy = true;
+                            ui.set_status(
+                                format!(
+                                    "Binding {} to {}...",
+                                    ui.get_selected_key_label(),
+                                    gkey::name_for_usage(usage)
+                                )
+                                .into(),
+                            );
+                        }
+                        Err(_) => ui.set_status("Worker busy; key not bound.".into()),
+                    }
+                }
+            }
+        },
+    );
+
     let result = ui.run();
+    drop(key_timer);
     drop(readback_timer);
     drop(placement_watchdog);
     drop(stray_timer);
@@ -717,6 +839,8 @@ fn install_callbacks(
     state: &Arc<Mutex<AppState>>,
     commands: &SyncSender<Command>,
     worker_commands: &Arc<AtomicU64>,
+    capture_active: &Arc<AtomicBool>,
+    capture_target: &Arc<Mutex<Option<CaptureTarget>>>,
 ) {
     let select_ui = ui.as_weak();
     let select_state = Arc::clone(state);
@@ -1333,6 +1457,37 @@ fn install_callbacks(
                 ),
                 Err(error) => ui.set_status(format!("Could not open System Settings: {error}").into()),
             }
+        }
+    });
+
+    let capture_ui = ui.as_weak();
+    let capture_state = Arc::clone(capture_target);
+    let capture_flag = Arc::clone(capture_active);
+    ui.on_begin_capture(move || {
+        let Some(ui) = capture_ui.upgrade() else {
+            return;
+        };
+        let usage = u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0);
+        let g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
+        if usage == 0 && g == 0 {
+            return;
+        }
+        *capture_state.lock().unwrap() = Some(CaptureTarget { usage, g });
+        capture_flag.store(true, Ordering::SeqCst);
+        ui.set_capture_label(ui.get_selected_key_label());
+        ui.set_capture_active(true);
+        ui.set_status("Press the key you want to bind. Esc cancels.".into());
+    });
+
+    let cancel_ui = ui.as_weak();
+    let cancel_state = Arc::clone(capture_target);
+    let cancel_flag = Arc::clone(capture_active);
+    ui.on_cancel_capture(move || {
+        cancel_flag.store(false, Ordering::SeqCst);
+        *cancel_state.lock().unwrap() = None;
+        if let Some(ui) = cancel_ui.upgrade() {
+            ui.set_capture_active(false);
+            ui.set_status("Key capture cancelled.".into());
         }
     });
 

@@ -96,6 +96,11 @@ mod imp {
 
     /// Map a HID keyboard usage to a macOS virtual keycode. Only the keys the
     /// app offers as G-key targets are covered.
+    /// Inverse of `keycode_for_usage`, used by the capture-a-key UI.
+    pub fn usage_for_keycode(keycode: u16) -> Option<u16> {
+        (0u16..=255).find(|usage| keycode_for_usage(*usage) == Some(keycode))
+    }
+
     pub fn keycode_for_usage(usage: u16) -> Option<u16> {
         Some(match usage {
             4 => 0,    // A
@@ -237,7 +242,9 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{is_trusted, key, key_with_flags, keycode_for_usage, request_trust, text};
+pub use imp::{
+    is_trusted, key, key_with_flags, keycode_for_usage, request_trust, text, usage_for_keycode,
+};
 
 #[cfg(not(target_os = "macos"))]
 pub fn is_trusted() -> bool {
@@ -257,6 +264,11 @@ pub fn key(_usage: u16, _down: bool) -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 pub fn key_with_flags(_usage: u16, _down: bool, _modifiers: u8) -> Result<(), String> {
     Err("key injection is macOS-only".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn usage_for_keycode(_keycode: u16) -> Option<u16> {
+    None
 }
 
 #[cfg(not(target_os = "macos"))]
