@@ -16,8 +16,8 @@ source scripts/env.sh
 echo "==> building release"
 cargo build --workspace --release --locked
 
-echo "==> packaging app"
-./scripts/package-macos.sh
+echo "==> packaging app (unsigned local build)"
+SIGN=0 ./scripts/package-macos.sh
 
 DEST="$HOME/Applications/Peripheral Configurator.app"
 mkdir -p "$HOME/Applications"

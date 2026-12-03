@@ -48,8 +48,12 @@ SIGN_ARGS=(--force --sign -)
 if [[ "${HARDENED:-0}" == "1" ]]; then
   SIGN_ARGS+=(--options runtime)
 fi
-codesign "${SIGN_ARGS[@]}" "$APP"
-codesign --verify --verbose=2 "$APP"
+if [[ "${SIGN:-1}" == "1" ]]; then
+  codesign "${SIGN_ARGS[@]}" "$APP"
+  codesign --verify --verbose=2 "$APP"
+else
+  echo "unsigned local bundle (SIGN=0)"
+fi
 if [[ "${ZIP:-0}" == "1" ]]; then
   ditto -c -k --norsrc --keepParent "$APP" "$ROOT/dist/Peripheral-Configurator-0.1.0-arm64.zip"
 fi
