@@ -1108,7 +1108,7 @@ export component AppWindow inherits Window {
                                 Text { text: root.binding-current; color: Theme.text; font-size: 13px; font-weight: 700; }
                                 HorizontalBox {
                                     spacing: 8px;
-                                    GameButton { label: "SET NEW KEYBIND"; primary: true; btn-width: 156px; btn-height: 32px; enabled: !root.busy; clicked => { root.bind-result = ""; root.begin-capture(); } }
+                                    GameButton { label: "SET NEW KEYBIND"; primary: true; btn-width: 156px; btn-height: 32px; enabled: !root.busy; clicked => { root.bind-result = ""; root.capture-label = root.selected-key-label; root.capture-active = true; root.begin-capture(); } }
                                     GameButton { label: "CLEAR KEYBIND"; ghost: true; btn-width: 132px; btn-height: 32px; enabled: !root.busy; clicked => { root.clear-keybind(); } }
                                     Text { text: "Esc cancels a new binding."; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
                                 }
@@ -1247,14 +1247,7 @@ export component AppWindow inherits Window {
                 padding-right: 20px;
                 spacing: 10px;
 
-                Text {
-                    text: root.status;
-                    color: Theme.muted;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
+                Rectangle { horizontal-stretch: 1; }
                 if root.is-sensei : CheckBox {
                     text: "Overwrite onboard";
                     checked <=> root.save-ack;
@@ -1280,6 +1273,33 @@ export component AppWindow inherits Window {
                     enabled: root.has-selection && !root.busy;
                     clicked => { root.apply(); }
                 }
+            }
+        }
+    }
+
+    if root.capture-active : Rectangle {
+        x: (root.width - 620px) / 2;
+        y: 96px;
+        width: 620px;
+        height: 136px;
+        border-radius: 12px;
+        background: Theme.panel;
+        border-width: 2px;
+        border-color: Theme.accent;
+        VerticalBox {
+            padding: 18px;
+            spacing: 6px;
+            HorizontalBox {
+                spacing: 10px;
+                Text { text: "WAITING FOR KEY"; color: Theme.accent; font-size: 11px; font-weight: 800; letter-spacing: 1px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: root.capture-label; color: Theme.text; font-size: 22px; font-weight: 800; vertical-alignment: center; }
+            }
+            Text { text: "Click the key on the keyboard below, or press it now."; color: Theme.text; font-size: 13px; }
+            HorizontalBox {
+                spacing: 8px;
+                GameButton { label: "CANCEL"; ghost: true; btn-width: 100px; btn-height: 30px; clicked => { root.cancel-capture(); } }
+                Text { text: "Esc also cancels."; color: Theme.dim; font-size: 10px; vertical-alignment: center; }
             }
         }
     }
