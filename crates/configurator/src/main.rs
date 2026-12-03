@@ -1231,6 +1231,10 @@ fn install_callbacks(
             return;
         };
         drop(state);
+        let was_active = ui.get_g_remap_active();
+        if was_active {
+            let _ = remap_tx.try_send(Command::K95RemapStop);
+        }
         let fields = [
             ui.get_g1_macro(),
             ui.get_g2_macro(),
@@ -1269,8 +1273,22 @@ fn install_callbacks(
         }) {
             Ok(()) => {
                 ui.set_g_remap_active(true);
-                ui.set_g_remap_text("Starting G-key remap...".into());
-                ui.set_status("Starting G-key remap...".into());
+                ui.set_g_remap_text(
+                    if was_active {
+                        "Updating G-key macros..."
+                    } else {
+                        "Activating G-key macros..."
+                    }
+                    .into(),
+                );
+                ui.set_status(
+                    if was_active {
+                        "Updating G-key macros..."
+                    } else {
+                        "Activating G-key macros..."
+                    }
+                    .into(),
+                );
             }
             Err(TrySendError::Full(_)) => {
                 ui.set_status("Worker busy; G-key remap not started.".into());
