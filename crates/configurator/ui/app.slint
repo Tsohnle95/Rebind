@@ -799,6 +799,8 @@ export component AppWindow inherits Window {
                                 selected: i == root.selected-index;
                                 mouse: device.mouse;
                                 clicked => {
+                                    root.cancel-capture();
+                                    root.inspector-open = false;
                                     root.selected-index = i;
                                     root.select(i);
                                 }
@@ -1013,8 +1015,8 @@ export component AppWindow inherits Window {
                         HorizontalBox {
                             spacing: 8px;
                             TabButton { label: "KEYBOARD"; active: root.k95-page == 0; clicked => { root.k95-page = 0; } }
-                            TabButton { label: "LIGHTING"; active: root.k95-page == 1; clicked => { root.k95-page = 1; } }
-                            TabButton { label: "MACROS"; active: root.k95-page == 2; clicked => { root.k95-page = 2; } }
+                            TabButton { label: "LIGHTING"; active: root.k95-page == 1; clicked => { root.cancel-capture(); root.k95-page = 1; } }
+                            TabButton { label: "MACROS"; active: root.k95-page == 2; clicked => { root.cancel-capture(); root.k95-page = 2; } }
                         }
                         if root.k95-page == 2 : VerticalBox {
                             spacing: 16px;
@@ -1277,7 +1279,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.capture-active : Rectangle {
+    if root.capture-active && root.is-k95 && root.inspector-open : Rectangle {
         x: (root.width - 620px) / 2;
         y: 96px;
         width: 620px;
