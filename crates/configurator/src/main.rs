@@ -1809,13 +1809,13 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         let mut guard = state.lock().unwrap();
         guard.busy = false;
         changed = true;
-        if let Some(readback) = event.readback {
-            if !guard.dirty {
-                guard.dpi1 = readback.dpi[0];
-                guard.dpi2 = readback.dpi[1];
-                guard.current_dpi = readback.dpi[usize::from(readback.active_preset)];
-                guard.active_preset = Some(readback.active_preset + 1);
-            }
+        if let Some(readback) = event.readback
+            && !guard.dirty
+        {
+            guard.dpi1 = readback.dpi[0];
+            guard.dpi2 = readback.dpi[1];
+            guard.current_dpi = readback.dpi[usize::from(readback.active_preset)];
+            guard.active_preset = Some(readback.active_preset + 1);
         }
         let mut save_error = None;
         if event.ok {
