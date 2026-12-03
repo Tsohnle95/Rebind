@@ -866,6 +866,33 @@ fn main() -> Result<(), slint::PlatformError> {
     result
 }
 
+fn binding_label(
+    usage: u32,
+    g: usize,
+    actions: &[gkey::GAction; 6],
+    mappings: &[peripheral_host::hostkeymap::KeyMapping],
+) -> String {
+    if (1..=6).contains(&g) {
+        let expression = actions[g - 1].expression();
+        if expression.is_empty() || expression == "text:" {
+            "Not bound".to_string()
+        } else {
+            expression
+        }
+    } else if usage > 0 {
+        match mappings.iter().find(|mapping| mapping.src_usage() == usage) {
+            Some(mapping) => format!(
+                "{} → {}",
+                gkey::name_for_usage(usage as u16),
+                gkey::name_for_usage(mapping.dst_usage() as u16)
+            ),
+            None => "Not bound".to_string(),
+        }
+    } else {
+        "Not bound".to_string()
+    }
+}
+
 fn sync_gkey_fields(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     let actions = state.lock().unwrap().gkey_actions.clone();
     ui.set_g1_macro(actions[0].expression().into());
@@ -1627,41 +1654,19 @@ fn install_callbacks(
 
     let refresh_ui = ui.as_weak();
     let refresh_state = Arc::clone(state);
-    ui.on_refresh_binding(move || {
+    ui.on_refresh_binding(move |usage: i32, g: i32| {
         let Some(ui) = refresh_ui.upgrade() else {
             return;
         };
-        let usage = u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0);
-        let g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
-        let _ = &refresh_state;
-        let text = if g > 0 {
-            let expression = match g {
-                1 => ui.get_g1_macro().to_string(),
-                2 => ui.get_g2_macro().to_string(),
-                3 => ui.get_g3_macro().to_string(),
-                4 => ui.get_g4_macro().to_string(),
-                5 => ui.get_g5_macro().to_string(),
-                6 => ui.get_g6_macro().to_string(),
-                _ => String::new(),
-            };
-            if expression.is_empty() || expression == "text:" {
-                "Not bound".to_string()
-            } else {
-                expression
-            }
-        } else if usage > 0 {
-            match peripheral_host::hostkeymap::mapping_for_source(usage) {
-                Ok(Some(mapping)) => format!(
-                    "{} → {}",
-                    gkey::name_for_usage(usage as u16),
-                    gkey::name_for_usage(mapping.dst_usage() as u16)
-                ),
-                _ => "Not bound".to_string(),
-            }
+        let usage = u32::try_from(usage.max(0)).unwrap_or(0);
+        let g = usize::try_from(g.max(0)).unwrap_or(0);
+        let actions = refresh_state.lock().unwrap().gkey_actions.clone();
+        let mappings = if g == 0 && usage > 0 {
+            peripheral_host::hostkeymap::read_mappings().unwrap_or_default()
         } else {
-            "Not bound".to_string()
+            Vec::new()
         };
-        ui.set_binding_current(text.into());
+        ui.set_binding_current(binding_label(usage, g, &actions, &mappings).into());
     });
 
     let clear_ui = ui.as_weak();
@@ -2372,6 +2377,42 @@ mod tests {
         app.save_gkey_actions(full.clone()).unwrap();
         let reopened = AppState::new_at(dir);
         assert_eq!(reopened.gkey_actions, full);
+    }
+
+    #[test]
+    fn g_slot_index_is_bounds_checked() {
+        let dir = temp_dir("gkeys-range");
+        let mut app = AppState::new_at(dir.clone());
+        assert!(
+            app.set_gkey_action(6, gkey::GAction::Key { usage: 4 })
+                .is_err()
+        );
+        assert!(
+            app.set_gkey_action(usize::MAX, gkey::GAction::Key { usage: 4 })
+                .is_err()
+        );
+        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 4 });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn binding_resolution_is_per_key_not_global() {
+        let mut actions: [gkey::GAction; 6] =
+            std::array::from_fn(|_| gkey::GAction::Key { usage: 4 });
+        actions[0] = gkey::GAction::Key { usage: 75 }; // G1 PageUp
+        actions[1] = gkey::GAction::Key { usage: 78 }; // G2 PageDown
+        actions[2] = gkey::GAction::Text {
+            text: String::new(),
+        }; // G3 cleared
+        let mappings = vec![peripheral_host::hostkeymap::KeyMapping::new(67, 75)]; // F10 -> PageUp
+
+        assert_eq!(binding_label(0, 1, &actions, &[]), "PageUp");
+        assert_eq!(binding_label(0, 2, &actions, &[]), "PageDown");
+        assert_eq!(binding_label(0, 3, &actions, &[]), "Not bound");
+        assert_eq!(binding_label(0, 4, &actions, &[]), "A");
+        assert_eq!(binding_label(67, 0, &actions, &mappings), "F10 → PageUp");
+        assert_eq!(binding_label(68, 0, &actions, &mappings), "Not bound");
+        assert_eq!(binding_label(0, 0, &actions, &[]), "Not bound");
     }
 
     #[test]
