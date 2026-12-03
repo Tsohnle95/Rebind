@@ -70,14 +70,16 @@ component GameButton inherits Rectangle {
     border-radius: 10px;
     border-width: 1px;
     background: !root.enabled ? Theme.panel-2
-        : root.primary ? Theme.accent
-        : root.danger ? Theme.danger
-        : root.ghost ? Theme.bg-2
-        : Theme.panel-3;
+        : root.primary ? (ta.has-hover ? #f6d06e : Theme.accent)
+        : root.danger ? (ta.has-hover ? #ef6a63 : Theme.danger)
+        : root.ghost ? (ta.has-hover ? Theme.panel-2 : Theme.bg-2)
+        : (ta.has-hover ? #2b2f36 : Theme.panel-3);
     border-color: !root.enabled ? Theme.border
-        : root.primary ? Theme.accent
+        : root.primary ? Theme.accent-2
         : root.danger ? Theme.danger
-        : Theme.border-hot;
+        : (ta.has-hover ? Theme.accent : Theme.border-hot);
+    animate background { duration: 110ms; }
+    animate border-color { duration: 110ms; }
     opacity: root.enabled ? 1.0 : 0.4;
 
     Text {
@@ -88,7 +90,7 @@ component GameButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    TouchArea {
+    ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -163,6 +165,7 @@ component GameSlider inherits Rectangle {
     in-out property <float> value: 0.0;
     in property <float> minimum: 0.0;
     in property <float> maximum: 255.0;
+    property <bool> dragging: false;
     callback changed(float);
     height: 22px;
 
@@ -195,9 +198,17 @@ component GameSlider inherits Rectangle {
         height: parent.height;
         mouse-cursor: pointer;
         pointer-event(event) => {
-            if event.kind == PointerEventKind.down || event.kind == PointerEventKind.move {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.dragging = true;
                 let ratio = (self.mouse-x / self.width).clamp(0.0, 1.0);
                 root.changed(root.minimum + ratio * (root.maximum - root.minimum));
+            } else if event.kind == PointerEventKind.move && root.dragging && self.pressed {
+                let ratio = (self.mouse-x / self.width).clamp(0.0, 1.0);
+                root.changed(root.minimum + ratio * (root.maximum - root.minimum));
+            } else if event.kind == PointerEventKind.move && !self.pressed {
+                root.dragging = false;
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                root.dragging = false;
             }
         }
     }
@@ -381,18 +392,19 @@ component TabButton inherits Rectangle {
     callback clicked;
     height: 38px;
     border-radius: 9px;
-    background: root.active ? Theme.accent-soft : transparent;
+    background: root.active ? Theme.accent-soft : (tab-ta.has-hover ? Theme.panel-2 : transparent);
     border-width: 1px;
     border-color: root.active ? Theme.accent : transparent;
+    animate background { duration: 110ms; }
     Text {
         text: root.label;
-        color: root.active ? Theme.accent : Theme.muted;
+        color: root.active ? Theme.accent : (tab-ta.has-hover ? Theme.text : Theme.muted);
         font-size: 11px;
         font-weight: 800;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    tab-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component KeyCap inherits Rectangle {
@@ -408,11 +420,20 @@ component KeyCap inherits Rectangle {
     border-radius: 6px;
     background: root.selected ? Theme.accent-soft
         : !root.available ? Theme.panel
+        : key-ta.has-hover ? #2f343c
         : root.key-width > 40px ? Theme.panel-3
         : Theme.panel-2;
     border-width: 1px;
-    border-color: root.selected ? Theme.accent : Theme.border-hot;
-    animate background { duration: 120ms; }
+    border-color: root.selected ? Theme.accent : (key-ta.has-hover ? #f0c24a99 : Theme.border-hot);
+    animate background { duration: 110ms; }
+    animate border-color { duration: 110ms; }
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: key-ta.has-hover ? #ffffff26 : transparent;
+    }
     Rectangle {
         y: parent.height - 4px;
         height: 4px;
@@ -421,14 +442,14 @@ component KeyCap inherits Rectangle {
     }
     Text {
         text: root.label;
-        color: root.selected ? Theme.accent : (root.available ? Theme.text : Theme.dim);
+        color: root.selected ? Theme.accent : key-ta.has-hover ? #ffffff : (root.available ? Theme.text : Theme.dim);
         font-size: 8px;
         font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
     }
-    TouchArea {
+    key-ta := TouchArea {
         enabled: root.available;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
