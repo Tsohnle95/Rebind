@@ -529,6 +529,7 @@ component MouseBoard inherits Rectangle {
         height: parent.height;
         source: @image-url("mouse/body.png");
         image-fit: fill;
+        image-rendering: smooth;
     }
     for part in root.parts : Image {
         x: 0;
@@ -536,26 +537,32 @@ component MouseBoard inherits Rectangle {
         width: parent.width;
         height: parent.height;
         source: part.highlight;
-        opacity: root.selected-zone == part.id ? 0.32 : 0.0;
+        colorize: Theme.accent;
+        opacity: root.selected-zone == part.id ? 0.35 : 0.0;
         image-fit: fill;
+        image-rendering: smooth;
     }
-    Rectangle {
-        x: 113px;
-        y: 66px;
-        width: 24px;
-        height: 40px;
-        border-radius: 8px;
-        background: root.wheel-color;
-        opacity: 0.55;
-    }
-    Rectangle {
-        x: 112px;
-        y: 249px;
-        width: 26px;
-        height: 14px;
-        border-radius: 4px;
-        background: root.logo-color;
+    Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("mouse/rgb-wheel.png");
+        colorize: root.wheel-color;
         opacity: 0.85;
+        image-fit: fill;
+        image-rendering: smooth;
+    }
+    Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("mouse/rgb-logo.png");
+        colorize: root.logo-color;
+        opacity: 0.9;
+        image-fit: fill;
+        image-rendering: smooth;
     }
     for part in root.parts : TouchArea {
         x: part.left;
