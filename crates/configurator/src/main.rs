@@ -1491,6 +1491,74 @@ fn install_callbacks(
         }
     });
 
+    let bind_ui = ui.as_weak();
+    let bind_state = Arc::clone(state);
+    let bind_tx = commands.clone();
+    let bind_counter = Arc::clone(worker_commands);
+    let bind_capture = Arc::clone(capture_active);
+    let bind_target_state = Arc::clone(capture_target);
+    ui.on_bind_target(move |usage: i32, target_g: i32| {
+        let Some(ui) = bind_ui.upgrade() else {
+            return;
+        };
+        bind_capture.store(false, Ordering::SeqCst);
+        *bind_target_state.lock().unwrap() = None;
+        ui.set_capture_active(false);
+        let source_usage = u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0);
+        let source_g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
+        if target_g > 0 || usage <= 0 {
+            ui.set_status("Choose a normal key on the board as the target.".into());
+            return;
+        }
+        let target = u16::try_from(usage).unwrap_or(4);
+        let target_name = gkey::name_for_usage(target);
+        if source_g > 0 {
+            match source_g {
+                1 => ui.set_g1_macro(target_name.into()),
+                2 => ui.set_g2_macro(target_name.into()),
+                3 => ui.set_g3_macro(target_name.into()),
+                4 => ui.set_g4_macro(target_name.into()),
+                5 => ui.set_g5_macro(target_name.into()),
+                6 => ui.set_g6_macro(target_name.into()),
+                _ => {}
+            }
+            ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
+            ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
+            ui.invoke_start_g_remap();
+            return;
+        }
+        if source_usage == 0 {
+            ui.set_status("Select a key on the board before rebinding.".into());
+            return;
+        }
+        match bind_tx.try_send(Command::K95Map {
+            src: source_usage,
+            dst: u32::from(target),
+        }) {
+            Ok(()) => {
+                bind_counter.fetch_add(1, Ordering::Relaxed);
+                bind_state.lock().unwrap().busy = true;
+                ui.set_bind_result(
+                    format!(
+                        "{} bound to {} (host-only)",
+                        ui.get_selected_key_label(),
+                        target_name
+                    )
+                    .into(),
+                );
+                ui.set_status(
+                    format!(
+                        "Binding {} to {}...",
+                        ui.get_selected_key_label(),
+                        target_name
+                    )
+                    .into(),
+                );
+            }
+            Err(_) => ui.set_status("Worker busy; key not bound.".into()),
+        }
+    });
+
     let stop_ui = ui.as_weak();
     let stop_state = Arc::clone(state);
     let stop_tx = commands.clone();
