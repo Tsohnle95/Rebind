@@ -1282,6 +1282,15 @@ fn install_callbacks(
         }
     });
 
+    let edit_ui = ui.as_weak();
+    let edit_state = Arc::clone(state);
+    ui.on_edit_changed(move || {
+        if let Some(ui) = edit_ui.upgrade() {
+            sync_from_ui(&ui, &edit_state);
+            edit_state.lock().unwrap().dirty = true;
+        }
+    });
+
     let bind_ui = ui.as_weak();
     let bind_state = Arc::clone(state);
     let bind_tx = commands.clone();
@@ -1776,6 +1785,7 @@ fn request_readback(
 ) {
     let mut guard = state.lock().unwrap();
     if guard.busy
+        || guard.dirty
         || guard.selected_model() != Some(Model::Sensei310)
         || guard.active_preset.is_some()
     {
@@ -1800,10 +1810,12 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         guard.busy = false;
         changed = true;
         if let Some(readback) = event.readback {
-            guard.dpi1 = readback.dpi[0];
-            guard.dpi2 = readback.dpi[1];
-            guard.current_dpi = readback.dpi[usize::from(readback.active_preset)];
-            guard.active_preset = Some(readback.active_preset + 1);
+            if !guard.dirty {
+                guard.dpi1 = readback.dpi[0];
+                guard.dpi2 = readback.dpi[1];
+                guard.current_dpi = readback.dpi[usize::from(readback.active_preset)];
+                guard.active_preset = Some(readback.active_preset + 1);
+            }
         }
         let mut save_error = None;
         if event.ok {

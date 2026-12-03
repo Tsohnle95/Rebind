@@ -653,6 +653,7 @@ export component AppWindow inherits Window {
     callback begin-capture();
     callback cancel-capture();
     callback bind-target(int, int);
+    callback edit-changed();
     callback clear-keybind();
     callback refresh-binding(int, int);
     callback scan-gkeys();
@@ -953,8 +954,8 @@ export component AppWindow inherits Window {
                             }
                             VerticalBox {
                                 spacing: 14px;
-                                ColorCard { title: "LOGO"; red <=> root.logo-red; green <=> root.logo-green; blue <=> root.logo-blue; changed => { root.dirty = true; root.mouse-zone = 1; } }
-                                ColorCard { title: "WHEEL"; red <=> root.wheel-red; green <=> root.wheel-green; blue <=> root.wheel-blue; changed => { root.dirty = true; root.mouse-zone = 2; } }
+                                ColorCard { title: "LOGO"; red <=> root.logo-red; green <=> root.logo-green; blue <=> root.logo-blue; changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 1; } }
+                                ColorCard { title: "WHEEL"; red <=> root.wheel-red; green <=> root.wheel-green; blue <=> root.wheel-blue; changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 2; } }
                             }
                         }
 
@@ -972,8 +973,8 @@ export component AppWindow inherits Window {
                             }
                             VerticalBox {
                                 spacing: 14px;
-                                DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; } }
-                                DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; } }
+                                DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } }
+                                DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } }
                             }
                         }
                         }
@@ -1207,7 +1208,7 @@ export component AppWindow inherits Window {
                         SectionLabel { text: "KEYBOARD LIGHTING"; }
                         HorizontalBox {
                             spacing: 16px;
-                            ColorCard { title: "ALL KEYS"; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; } }
+                            ColorCard { title: "ALL KEYS"; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } }
                             Panel {
                                 width: 240px;
                                 VerticalBox {
@@ -1216,11 +1217,11 @@ export component AppWindow inherits Window {
                                     Text { text: "QUICK PALETTE"; color: Theme.muted; font-size: 10px; font-weight: 800; letter-spacing: 1px; }
                                     HorizontalBox {
                                         spacing: 8px;
-                                        Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; } }
-                                        Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; } }
-                                        Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; } }
-                                        Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; } }
-                                        Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; } }
+                                        Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
+                                        Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; root.edit-changed(); } }
+                                        Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; root.edit-changed(); } }
+                                        Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; root.edit-changed(); } }
+                                        Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
                                     }
                                     Text {
                                         text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
