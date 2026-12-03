@@ -371,6 +371,75 @@ fn profile_id_for(profiles: &ProfileStore, model: Model, name: &str) -> String {
     }
 }
 
+fn log_bind(line: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/periferal-bind.log")
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn apply_captured_key(
+    ui: &AppWindow,
+    keycode: u16,
+    target: Option<CaptureTarget>,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+    counter: &Arc<AtomicU64>,
+) {
+    if keycode == 53 {
+        ui.set_status("Key capture cancelled.".into());
+        return;
+    }
+    let Some(usage) = peripheral_host::input::usage_for_keycode(keycode) else {
+        ui.set_binding_current("Not bound".into());
+        ui.set_bind_result(format!("Keycode {keycode} has no HID mapping; nothing bound.").into());
+        return;
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let name = gkey::name_for_usage(usage);
+    log_bind(&format!(
+        "key-bind keycode={keycode} usage={usage:#x} source_usage={:#x} source_g={} target={name}",
+        target.usage, target.g
+    ));
+    if target.g > 0 {
+        match target.g {
+            1 => ui.set_g1_macro(name.into()),
+            2 => ui.set_g2_macro(name.into()),
+            3 => ui.set_g3_macro(name.into()),
+            4 => ui.set_g4_macro(name.into()),
+            5 => ui.set_g5_macro(name.into()),
+            6 => ui.set_g6_macro(name.into()),
+            _ => {}
+        }
+        ui.set_binding_current(format!("G{} → {name}", target.g).into());
+        ui.set_bind_result(format!("G{} bound to {name}", target.g).into());
+        ui.invoke_start_g_remap();
+    } else if target.usage > 0 {
+        match commands.try_send(Command::K95Map {
+            src: target.usage,
+            dst: u32::from(usage),
+        }) {
+            Ok(()) => {
+                counter.fetch_add(1, Ordering::Relaxed);
+                state.lock().unwrap().busy = true;
+                ui.set_binding_current(
+                    format!("{} → {name} (host-only)", ui.get_selected_key_label()).into(),
+                );
+                ui.set_bind_result(
+                    format!("{} bound to {name}", ui.get_selected_key_label()).into(),
+                );
+            }
+            Err(_) => ui.set_status("Worker busy; key not bound.".into()),
+        }
+    }
+}
+
 #[derive(Copy, Clone)]
 struct CaptureTarget {
     usage: u32,
@@ -756,54 +825,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     continue;
                 };
                 ui.set_capture_active(false);
-                if keycode == 53 {
-                    ui.set_status("Key capture cancelled.".into());
-                    continue;
-                }
-                let Some(usage) = peripheral_host::input::usage_for_keycode(keycode) else {
-                    ui.set_status(
-                        format!("Keycode {keycode} has no HID mapping; nothing bound.").into(),
-                    );
-                    continue;
-                };
-                let Some(target) = target else {
-                    continue;
-                };
-                if target.g > 0 {
-                    let name = gkey::name_for_usage(usage);
-                    match target.g {
-                        1 => ui.set_g1_macro(name.into()),
-                        2 => ui.set_g2_macro(name.into()),
-                        3 => ui.set_g3_macro(name.into()),
-                        4 => ui.set_g4_macro(name.into()),
-                        5 => ui.set_g5_macro(name.into()),
-                        6 => ui.set_g6_macro(name.into()),
-                        _ => {}
-                    }
-                    ui.set_status(
-                        format!("G{} set to {name}; press SET G-KEYS to activate.", target.g)
-                            .into(),
-                    );
-                } else {
-                    match key_tx.try_send(Command::K95Map {
-                        src: target.usage,
-                        dst: u32::from(usage),
-                    }) {
-                        Ok(()) => {
-                            key_counter.fetch_add(1, Ordering::Relaxed);
-                            key_state.lock().unwrap().busy = true;
-                            let name = gkey::name_for_usage(usage);
-                            ui.set_binding_current(
-                                format!("{} → {name} (host-only)", ui.get_selected_key_label())
-                                    .into(),
-                            );
-                            ui.set_bind_result(
-                                format!("{} bound to {name}", ui.get_selected_key_label()).into(),
-                            );
-                        }
-                        Err(_) => ui.set_status("Worker busy; key not bound.".into()),
-                    }
-                }
+                apply_captured_key(&ui, keycode, target, &key_state, &key_tx, &key_counter);
             }
         },
     );
@@ -1517,6 +1539,9 @@ fn install_callbacks(
         }
         let target = u16::try_from(usage).unwrap_or(4);
         let target_name = gkey::name_for_usage(target);
+        log_bind(&format!(
+            "click-bind source_usage={source_usage:#x} source_g={source_g} target={target_name}"
+        ));
         if source_g > 0 {
             match source_g {
                 1 => ui.set_g1_macro(target_name.into()),
