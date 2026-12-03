@@ -611,6 +611,21 @@ fn main() -> Result<(), slint::PlatformError> {
         &capture_active,
         &capture_target,
     );
+
+    if std::env::var_os("PERIFERAL_READ_SELFTEST").is_some() {
+        ui.set_selected_key_g(1);
+        ui.set_selected_key_label("G1".into());
+        ui.invoke_refresh_binding();
+        let report = format!(
+            "g1={:?} g2={:?} card={:?}",
+            ui.get_g1_macro(),
+            ui.get_g2_macro(),
+            ui.get_binding_current()
+        );
+        std::fs::write("/tmp/periferal-read-selftest.txt", &report).ok();
+        eprintln!("read-selftest: {report}");
+        return Ok(());
+    }
     start_refresh(&ui, &state);
 
     let initial_warning = {
@@ -1358,29 +1373,7 @@ fn install_callbacks(
         let Some(ui) = remap_ui.upgrade() else {
             return;
         };
-        if !peripheral_host::input::is_trusted() {
-            let _ = peripheral_host::input::request_trust();
-            ui.set_status(
-                "Grant Accessibility to this app in the macOS prompt, then press Start G-Key Remap again."
-                    .into(),
-            );
-            ui.set_g_remap_active(false);
-            return;
-        }
-        let state = remap_state.lock().unwrap();
-        let Some(control_path) = state.control_path() else {
-            ui.set_status("No writable K95 control collection.".into());
-            return;
-        };
-        let Some(keyboard_path) = state.k95_keyboard_path() else {
-            ui.set_status("K95 keyboard collection is missing.".into());
-            return;
-        };
-        drop(state);
         let was_active = ui.get_g_remap_active();
-        if was_active {
-            let _ = remap_tx.try_send(Command::K95RemapStop);
-        }
         let fields = [
             ui.get_g1_macro(),
             ui.get_g2_macro(),
@@ -1406,11 +1399,39 @@ fn install_callbacks(
                 return;
             }
         };
+        // Persist first: binding a key must survive even if Accessibility is not
+        // granted yet or the keyboard is not currently attached.
         {
             let mut state = remap_state.lock().unwrap();
             if let Err(error) = state.save_gkey_actions(actions.clone()) {
                 ui.set_status(format!("G-key macros not saved: {error}").into());
+                return;
             }
+        }
+        if !peripheral_host::input::is_trusted() {
+            let _ = peripheral_host::input::request_trust();
+            ui.set_g_remap_active(false);
+            ui.set_g_remap_text("Saved. Grant Accessibility to activate.".into());
+            ui.set_status(
+                "G-key macros saved. Grant Accessibility, then press SET G-KEYS to activate."
+                    .into(),
+            );
+            return;
+        }
+        let (control_path, keyboard_path) = {
+            let state = remap_state.lock().unwrap();
+            (state.control_path(), state.k95_keyboard_path())
+        };
+        let Some(control_path) = control_path else {
+            ui.set_status("G-key macros saved; no writable K95 control collection.".into());
+            return;
+        };
+        let Some(keyboard_path) = keyboard_path else {
+            ui.set_status("G-key macros saved; K95 keyboard collection is missing.".into());
+            return;
+        };
+        if was_active {
+            let _ = remap_tx.try_send(Command::K95RemapStop);
         }
         match remap_tx.try_send(Command::K95RemapStart {
             control_path,
@@ -1437,10 +1458,10 @@ fn install_callbacks(
                 );
             }
             Err(TrySendError::Full(_)) => {
-                ui.set_status("Worker busy; G-key remap not started.".into());
+                ui.set_status("Worker busy; G-key macros saved but not started.".into());
             }
             Err(TrySendError::Disconnected(_)) => {
-                ui.set_status("Device worker stopped.".into());
+                ui.set_status("Device worker stopped; G-key macros saved.".into());
             }
         }
     });
@@ -1771,7 +1792,9 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             guard.current_dpi = readback.dpi[usize::from(readback.active_preset)];
             guard.active_preset = Some(readback.active_preset + 1);
         }
+        let mut save_error = None;
         if event.ok {
+            let mut committed = false;
             if let Some(settings) = event.applied {
                 guard.logo = settings.logo;
                 guard.wheel = settings.wheel;
@@ -1779,14 +1802,19 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                 guard.dpi2 = settings.dpi_preset_2;
                 guard.last_applied = Some(Applied::Sensei(settings));
                 guard.dirty = false;
+                committed = true;
             }
             if event.k95_active == Some(true) {
                 guard.last_applied = Some(Applied::K95(event.k95_color.unwrap_or(guard.keyboard)));
                 guard.k95_active = true;
                 guard.dirty = false;
+                committed = true;
             }
             if event.k95_active == Some(false) {
                 guard.k95_active = false;
+            }
+            if committed && let Err(error) = guard.save_profile_for(event.model) {
+                save_error = Some(error);
             }
         }
         drop(guard);
@@ -1795,7 +1823,10 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         {
             ui.set_g_scan_active(false);
         }
-        ui.set_status(format!("{}: {}", event.model.display_name(), event.message).into());
+        let suffix = save_error
+            .map(|error| format!(" (profile save failed: {error})"))
+            .unwrap_or_default();
+        ui.set_status(format!("{}: {}{suffix}", event.model.display_name(), event.message).into());
     }
     if changed {
         sync_ui(ui, state);
