@@ -170,6 +170,7 @@ component GameSlider inherits Rectangle {
     height: 22px;
 
     Rectangle {
+        x: 0;
         y: parent.height / 2 - 2px;
         width: parent.width;
         height: 4px;
@@ -177,6 +178,7 @@ component GameSlider inherits Rectangle {
         background: Theme.panel-3;
     }
     Rectangle {
+        x: 0;
         y: parent.height / 2 - 2px;
         width: parent.width * ((root.value - root.minimum) / (root.maximum - root.minimum)).clamp(0.0, 1.0);
         height: 4px;
