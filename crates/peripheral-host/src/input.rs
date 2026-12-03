@@ -13,6 +13,62 @@ mod imp {
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
         fn AXIsProcessTrusted() -> bool;
+        fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(
+            allocator: *const c_void,
+            c_str: *const i8,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            count: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *const c_void;
+        static kCFBooleanTrue: *const c_void;
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+    }
+
+    /// Ask macOS to show the Accessibility consent prompt for this app. The app
+    /// is added to System Settings automatically when the user accepts.
+    pub fn request_trust() -> bool {
+        const UTF8: u32 = 0x0800_0100;
+        unsafe {
+            let key = CFStringCreateWithCString(
+                std::ptr::null(),
+                c"AXTrustedCheckOptionPrompt".as_ptr(),
+                UTF8,
+            );
+            if key.is_null() {
+                return false;
+            }
+            let keys = [key];
+            let values = [kCFBooleanTrue];
+            let dictionary = CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                std::ptr::addr_of!(kCFTypeDictionaryKeyCallBacks),
+                std::ptr::addr_of!(kCFTypeDictionaryValueCallBacks),
+            );
+            let trusted = if dictionary.is_null() {
+                false
+            } else {
+                let trusted = AXIsProcessTrustedWithOptions(dictionary);
+                CFRelease(dictionary);
+                trusted
+            };
+            CFRelease(key);
+            trusted
+        }
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -124,10 +180,15 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{is_trusted, key, keycode_for_usage};
+pub use imp::{is_trusted, key, keycode_for_usage, request_trust};
 
 #[cfg(not(target_os = "macos"))]
 pub fn is_trusted() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_trust() -> bool {
     false
 }
 

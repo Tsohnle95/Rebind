@@ -1225,6 +1225,15 @@ fn install_callbacks(
         let Some(ui) = remap_ui.upgrade() else {
             return;
         };
+        if !peripheral_host::input::is_trusted() {
+            let _ = peripheral_host::input::request_trust();
+            ui.set_status(
+                "Grant Accessibility to this app in the macOS prompt, then press Start G-Key Remap again."
+                    .into(),
+            );
+            ui.set_g_remap_active(false);
+            return;
+        }
         let state = remap_state.lock().unwrap();
         let Some(control_path) = state.control_path() else {
             ui.set_status("No writable K95 control collection.".into());
@@ -1277,6 +1286,7 @@ fn install_callbacks(
 
     let open_accessibility_ui = ui.as_weak();
     ui.on_open_accessibility(move || {
+        let _ = peripheral_host::input::request_trust();
         let open = std::process::Command::new("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
             .spawn();
