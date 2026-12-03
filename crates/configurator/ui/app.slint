@@ -412,12 +412,12 @@ export component AppWindow inherits Window {
     in-out property <bool> dirty: false;
     in-out property <bool> g-scan-active: false;
     in-out property <string> g-scan-text: "No G-key scan yet.";
-    in-out property <int> g1-target: 0;
-    in-out property <int> g2-target: 0;
-    in-out property <int> g3-target: 0;
-    in-out property <int> g4-target: 0;
-    in-out property <int> g5-target: 0;
-    in-out property <int> g6-target: 0;
+    in-out property <string> g1-macro: "a";
+    in-out property <string> g2-macro: "a";
+    in-out property <string> g3-macro: "a";
+    in-out property <string> g4-macro: "a";
+    in-out property <string> g5-macro: "a";
+    in-out property <string> g6-macro: "a";
     in-out property <bool> g-remap-active: false;
     in-out property <string> g-remap-text: "G-key binding is not running.";
 
@@ -785,27 +785,27 @@ export component AppWindow inherits Window {
                                 padding: 12px;
                                 spacing: 8px;
                                 Text {
-                                    text: "Pick targets, then press START G-KEY REMAP. The footer Apply changes lighting only; it does not start G-key binding.";
+                                    text: "Each G-key takes a macro: a key (b), a chord (cmd+shift+4), text (text:hello), or steps (cmd+c, cmd+v). Press START G-KEY REMAP; the footer Apply changes lighting only.";
                                     color: Theme.muted;
                                     font-size: 10px;
                                 }
                                 HorizontalBox {
-                                    spacing: 10px;
+                                    spacing: 8px;
                                     Text { text: "G1"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    ComboBox { model: root.target-names; current-index <=> root.g1-target; width: 130px; }
+                                    LineEdit { text <=> root.g1-macro; width: 150px; placeholder-text: "cmd+shift+4"; }
                                     Text { text: "G2"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    ComboBox { model: root.target-names; current-index <=> root.g2-target; width: 130px; }
+                                    LineEdit { text <=> root.g2-macro; width: 150px; placeholder-text: "cmd+c"; }
                                     Text { text: "G3"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    ComboBox { model: root.target-names; current-index <=> root.g3-target; width: 130px; }
+                                    LineEdit { text <=> root.g3-macro; width: 150px; placeholder-text: "text:hello"; }
                                 }
                                 HorizontalBox {
-                                    spacing: 10px;
+                                    spacing: 8px;
                                     Text { text: "G4"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    ComboBox { model: root.target-names; current-index <=> root.g4-target; width: 130px; }
+                                    LineEdit { text <=> root.g4-macro; width: 150px; placeholder-text: "cmd+c, cmd+v"; }
                                     Text { text: "G5"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    ComboBox { model: root.target-names; current-index <=> root.g5-target; width: 130px; }
+                                    LineEdit { text <=> root.g5-macro; width: 150px; placeholder-text: "shift+tab"; }
                                     Text { text: "G6"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    ComboBox { model: root.target-names; current-index <=> root.g6-target; width: 130px; }
+                                    LineEdit { text <=> root.g6-macro; width: 150px; placeholder-text: "b"; }
                                 }
                                 HorizontalBox {
                                     spacing: 8px;

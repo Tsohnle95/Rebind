@@ -6,6 +6,7 @@
 //! status is stated in the UI and tracked in STATUS.md.
 
 mod bench;
+mod gkey;
 mod worker;
 
 slint::include_modules!();
@@ -41,7 +42,10 @@ enum Applied {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct GKeyFile {
     schema: u32,
-    targets: Vec<usize>,
+    #[serde(default)]
+    targets: Option<Vec<usize>>,
+    #[serde(default)]
+    actions: Option<Vec<gkey::GAction>>,
 }
 
 struct AppState {
@@ -57,7 +61,7 @@ struct AppState {
     dpi2: u16,
     current_dpi: u16,
     active_preset: Option<u8>,
-    gkey_targets: [usize; 6],
+    gkey_actions: [gkey::GAction; 6],
     keyboard: Rgb,
     dirty: bool,
     k95_active: bool,
@@ -69,93 +73,6 @@ struct AppState {
     active_jobs: Arc<AtomicUsize>,
 }
 
-const TARGET_KEYS: &[(&str, u8)] = &[
-    ("A", 4),
-    ("B", 5),
-    ("C", 6),
-    ("D", 7),
-    ("E", 8),
-    ("F", 9),
-    ("G", 10),
-    ("H", 11),
-    ("I", 12),
-    ("J", 13),
-    ("K", 14),
-    ("L", 15),
-    ("M", 16),
-    ("N", 17),
-    ("O", 18),
-    ("P", 19),
-    ("Q", 20),
-    ("R", 21),
-    ("S", 22),
-    ("T", 23),
-    ("U", 24),
-    ("V", 25),
-    ("W", 26),
-    ("X", 27),
-    ("Y", 28),
-    ("Z", 29),
-    ("1", 30),
-    ("2", 31),
-    ("3", 32),
-    ("4", 33),
-    ("5", 34),
-    ("6", 35),
-    ("7", 36),
-    ("8", 37),
-    ("9", 38),
-    ("0", 39),
-    ("Enter", 40),
-    ("Esc", 41),
-    ("Backspace", 42),
-    ("Tab", 43),
-    ("Space", 44),
-    ("Minus", 45),
-    ("Equal", 46),
-    ("LeftBracket", 47),
-    ("RightBracket", 48),
-    ("Backslash", 49),
-    ("Semicolon", 51),
-    ("Quote", 52),
-    ("Grave", 50),
-    ("Comma", 54),
-    ("Period", 55),
-    ("Slash", 56),
-    ("CapsLock", 57),
-    ("F1", 58),
-    ("F2", 59),
-    ("F3", 60),
-    ("F4", 61),
-    ("F5", 62),
-    ("F6", 63),
-    ("F7", 64),
-    ("F8", 65),
-    ("F9", 66),
-    ("F10", 67),
-    ("F11", 68),
-    ("F12", 69),
-    ("Insert", 73),
-    ("Home", 74),
-    ("PageUp", 75),
-    ("Delete", 76),
-    ("End", 77),
-    ("PageDown", 78),
-    ("Right", 79),
-    ("Left", 80),
-    ("Down", 81),
-    ("Up", 82),
-    ("Menu", 101),
-    ("LeftCtrl", 224),
-    ("LeftShift", 225),
-    ("LeftAlt", 226),
-    ("LeftCmd", 227),
-    ("RightCtrl", 228),
-    ("RightShift", 229),
-    ("RightAlt", 230),
-    ("RightCmd", 231),
-];
-
 impl AppState {
     fn new() -> Self {
         Self::new_at(config_root())
@@ -164,16 +81,28 @@ impl AppState {
     fn new_at(root: PathBuf) -> Self {
         let profile_path = root.join("profiles.json");
         let gkey_path = root.join("gkeys.json");
-        let gkey_targets = load_json_opt::<GKeyFile>(&gkey_path)
+        let default_actions = || std::array::from_fn(|_| gkey::GAction::Key { usage: 4 });
+        let gkey_actions = load_json_opt::<GKeyFile>(&gkey_path)
             .ok()
             .flatten()
-            .filter(|file| file.schema == 1 && file.targets.len() == 6)
-            .map(|file| {
-                std::array::from_fn(|index| {
-                    file.targets[index].min(TARGET_KEYS.len().saturating_sub(1))
-                })
+            .and_then(|file| {
+                if let Some(actions) = file.actions.filter(|actions| actions.len() == 6) {
+                    Some(std::array::from_fn(|index| actions[index].clone()))
+                } else {
+                    file.targets
+                        .filter(|targets| targets.len() == 6)
+                        .map(|targets| {
+                            std::array::from_fn(|index| {
+                                let usage = gkey::TARGET_KEYS
+                                    .get(targets[index])
+                                    .map(|(_, usage)| u16::from(*usage))
+                                    .unwrap_or(4);
+                                gkey::GAction::Key { usage }
+                            })
+                        })
+                }
             })
-            .unwrap_or([0; 6]);
+            .unwrap_or_else(default_actions);
         let mut warnings = Vec::new();
         let profiles = match load_json_opt::<ProfileStore>(&profile_path) {
             Ok(Some(store)) => store,
@@ -209,7 +138,7 @@ impl AppState {
             dpi2: 1600,
             current_dpi: 800,
             active_preset: None,
-            gkey_targets,
+            gkey_actions,
             keyboard: Rgb::BLACK,
             dirty: false,
             k95_active: false,
@@ -281,19 +210,18 @@ impl AppState {
         self.last_applied = None;
     }
 
-    fn save_gkey_targets(&mut self, targets: [usize; 6]) -> Result<(), String> {
-        let targets: [usize; 6] =
-            std::array::from_fn(|index| targets[index].min(TARGET_KEYS.len() - 1));
+    fn save_gkey_actions(&mut self, actions: [gkey::GAction; 6]) -> Result<(), String> {
         let file = GKeyFile {
-            schema: 1,
-            targets: targets.to_vec(),
+            schema: 2,
+            targets: None,
+            actions: Some(actions.to_vec()),
         };
         let json = serde_json::to_string_pretty(&file)
             .map_err(|error| format!("serialize gkeys.json: {error}"))?;
         let path = self.profile_path.with_file_name("gkeys.json");
         write_atomic(&path, format!("{json}\n").as_bytes())
             .map_err(|error| format!("writing {}: {error}", path.display()))?;
-        self.gkey_targets = targets;
+        self.gkey_actions = actions;
         Ok(())
     }
 
@@ -534,7 +462,7 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
 
-    let target_names: Vec<slint::SharedString> = TARGET_KEYS
+    let target_names: Vec<slint::SharedString> = gkey::TARGET_KEYS
         .iter()
         .map(|(name, _)| slint::SharedString::from(*name))
         .collect();
@@ -542,6 +470,16 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::VecModel::from(target_names),
     )));
     let state = Arc::new(Mutex::new(AppState::new()));
+    {
+        let initial = state.lock().unwrap();
+        let actions = &initial.gkey_actions;
+        ui.set_g1_macro(actions[0].expression().into());
+        ui.set_g2_macro(actions[1].expression().into());
+        ui.set_g3_macro(actions[2].expression().into());
+        ui.set_g4_macro(actions[3].expression().into());
+        ui.set_g5_macro(actions[4].expression().into());
+        ui.set_g6_macro(actions[5].expression().into());
+    }
     let (mut worker, events) = match spawn_worker() {
         Ok((worker, events)) => (worker, events),
         Err(error) => {
@@ -1151,7 +1089,7 @@ fn install_callbacks(
         }
         let source = u32::try_from(ui.get_remap_source().max(1)).unwrap_or(4);
         let index = usize::try_from(ui.get_remap_target_index()).unwrap_or(0);
-        let target = TARGET_KEYS.get(index).copied().unwrap_or(("A", 4));
+        let target = gkey::TARGET_KEYS.get(index).copied().unwrap_or(("A", 4));
         match bind_tx.try_send(Command::K95Map {
             src: source,
             dst: u32::from(target.1),
@@ -1279,27 +1217,41 @@ fn install_callbacks(
             return;
         };
         drop(state);
-        let indices = [
-            ui.get_g1_target(),
-            ui.get_g2_target(),
-            ui.get_g3_target(),
-            ui.get_g4_target(),
-            ui.get_g5_target(),
-            ui.get_g6_target(),
+        let fields = [
+            ui.get_g1_macro(),
+            ui.get_g2_macro(),
+            ui.get_g3_macro(),
+            ui.get_g4_macro(),
+            ui.get_g5_macro(),
+            ui.get_g6_macro(),
         ];
-        let targets: [usize; 6] =
-            std::array::from_fn(|index| usize::try_from(indices[index]).unwrap_or(0));
-        {
-            let mut state = remap_state.lock().unwrap();
-            if let Err(error) = state.save_gkey_targets(targets) {
-                ui.set_status(format!("G-key targets not saved: {error}").into());
+        let mut parsed = Vec::with_capacity(6);
+        for (index, field) in fields.iter().enumerate() {
+            match gkey::GAction::parse(&field.to_string()) {
+                Ok(action) => parsed.push(action),
+                Err(error) => {
+                    ui.set_status(format!("G{} macro: {error}", index + 1).into());
+                    return;
+                }
             }
         }
-        let targets = g_targets_from_ui(&ui);
+        let actions: [gkey::GAction; 6] = match parsed.try_into() {
+            Ok(actions) => actions,
+            Err(_) => {
+                ui.set_status("Could not read the six G-key macros.".into());
+                return;
+            }
+        };
+        {
+            let mut state = remap_state.lock().unwrap();
+            if let Err(error) = state.save_gkey_actions(actions.clone()) {
+                ui.set_status(format!("G-key macros not saved: {error}").into());
+            }
+        }
         match remap_tx.try_send(Command::K95RemapStart {
             control_path,
             keyboard_path,
-            targets,
+            actions,
         }) {
             Ok(()) => {
                 ui.set_g_remap_active(true);
@@ -1432,22 +1384,6 @@ fn request_readback(
     }
 }
 
-fn g_targets_from_ui(ui: &AppWindow) -> [Option<u16>; 6] {
-    let indices = [
-        ui.get_g1_target(),
-        ui.get_g2_target(),
-        ui.get_g3_target(),
-        ui.get_g4_target(),
-        ui.get_g5_target(),
-        ui.get_g6_target(),
-    ];
-    std::array::from_fn(|index| {
-        TARGET_KEYS
-            .get(usize::try_from(indices[index]).unwrap_or(0))
-            .map(|(_, usage)| u16::from(*usage))
-    })
-}
-
 fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) {
     let mut changed = false;
     while let Ok(event) = events.try_recv() {
@@ -1509,13 +1445,7 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_dpi2(i32::from(state.dpi2));
     ui.set_current_dpi(i32::from(state.current_dpi));
     ui.set_active_preset(state.active_preset.map(i32::from).unwrap_or(0));
-    let g = state.gkey_targets;
-    ui.set_g1_target(g[0] as i32);
-    ui.set_g2_target(g[1] as i32);
-    ui.set_g3_target(g[2] as i32);
-    ui.set_g4_target(g[3] as i32);
-    ui.set_g5_target(g[4] as i32);
-    ui.set_g6_target(g[5] as i32);
+
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
@@ -1969,12 +1899,39 @@ mod tests {
     }
 
     #[test]
-    fn gkey_targets_persist_across_restart() {
+    fn gkey_actions_persist_across_restart() {
         let dir = temp_dir("gkeys");
         let mut app = AppState::new_at(dir.clone());
-        app.save_gkey_targets([1, 2, 3, 4, 0, 5]).unwrap();
+        let actions = [
+            gkey::GAction::Chord {
+                modifiers: gkey::MOD_CMD,
+                usage: 6,
+            },
+            gkey::GAction::Text {
+                text: "hello".into(),
+            },
+            gkey::GAction::Sequence {
+                steps: vec![
+                    gkey::Step {
+                        modifiers: 0,
+                        usage: 4,
+                    },
+                    gkey::Step {
+                        modifiers: gkey::MOD_SHIFT,
+                        usage: 5,
+                    },
+                ],
+            },
+        ];
+        let full: [gkey::GAction; 6] = std::array::from_fn(|index| {
+            actions
+                .get(index)
+                .cloned()
+                .unwrap_or(gkey::GAction::Key { usage: 4 })
+        });
+        app.save_gkey_actions(full.clone()).unwrap();
         let reopened = AppState::new_at(dir);
-        assert_eq!(reopened.gkey_targets, [1, 2, 3, 4, 0, 5]);
+        assert_eq!(reopened.gkey_actions, full);
     }
 
     #[test]

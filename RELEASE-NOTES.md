@@ -38,7 +38,7 @@ Defaults stored in the “Daily” profile: mouse logo + wheel `#00ff00`, DPI
 
 ## Keyboard customization
 
-The keyboard panel includes a clickable K95 layout, ordinary-key host remapping (Bind Key / Reset Host Maps), and a Start/Stop **Scan G-Keys** control. The scanner puts the keyboard into Corsair software input mode and reports which of G1–G6 are seen, then restores hardware mode. G-key binding is implemented host-side: in software mode, bits 120–125 are detected and the chosen key is injected on press/release. G1 -> B was physically confirmed. It requires macOS Accessibility permission, runs only while Start G-Key Remap is active, and restores hardware mode on stop.
+The keyboard panel includes a clickable K95 layout, ordinary-key host remapping (Bind Key / Reset Host Maps), and a Start/Stop **Scan G-Keys** control. The scanner puts the keyboard into Corsair software input mode and reports which of G1–G6 are seen, then restores hardware mode. G-key binding is implemented host-side: in software mode, bits 120–125 are detected and the action is injected. Each of G1–G6 accepts a macro expression: a key (`b`), a chord (`cmd+shift+4`), text (`text:hello`), or a sequence (`cmd+c, cmd+v`). Actions persist in `gkeys.json`. G1 -> B was physically confirmed; chords/text/sequences use the same event path. It requires macOS Accessibility permission, runs only while Start G-Key Remap is active, and restores hardware mode on stop.
 
 ## Behaviour to know
 

@@ -1,0 +1,322 @@
+//! G-key actions: parse, label, persist and inject.
+//!
+//! A G-key action is written as a short macro expression:
+//!   `b`                 single key
+//!   `cmd+shift+4`       chord (modifiers + key)
+//!   `text:hello world`  type text
+//!   `cmd+c, cmd+v`      sequence of keys/chords, comma separated
+//!
+//! G1-G6 are firmware bits 120-125 in Corsair software mode; this module only
+//! describes what to do when one is pressed.
+
+use serde::{Deserialize, Serialize};
+
+pub const MOD_CMD: u8 = 1;
+pub const MOD_CTRL: u8 = 2;
+pub const MOD_OPT: u8 = 4;
+pub const MOD_SHIFT: u8 = 8;
+
+pub const TARGET_KEYS: &[(&str, u8)] = &[
+    ("A", 4),
+    ("B", 5),
+    ("C", 6),
+    ("D", 7),
+    ("E", 8),
+    ("F", 9),
+    ("G", 10),
+    ("H", 11),
+    ("I", 12),
+    ("J", 13),
+    ("K", 14),
+    ("L", 15),
+    ("M", 16),
+    ("N", 17),
+    ("O", 18),
+    ("P", 19),
+    ("Q", 20),
+    ("R", 21),
+    ("S", 22),
+    ("T", 23),
+    ("U", 24),
+    ("V", 25),
+    ("W", 26),
+    ("X", 27),
+    ("Y", 28),
+    ("Z", 29),
+    ("1", 30),
+    ("2", 31),
+    ("3", 32),
+    ("4", 33),
+    ("5", 34),
+    ("6", 35),
+    ("7", 36),
+    ("8", 37),
+    ("9", 38),
+    ("0", 39),
+    ("Enter", 40),
+    ("Esc", 41),
+    ("Backspace", 42),
+    ("Tab", 43),
+    ("Space", 44),
+    ("Minus", 45),
+    ("Equal", 46),
+    ("LeftBracket", 47),
+    ("RightBracket", 48),
+    ("Backslash", 49),
+    ("Grave", 50),
+    ("Semicolon", 51),
+    ("Quote", 52),
+    ("Comma", 54),
+    ("Period", 55),
+    ("Slash", 56),
+    ("CapsLock", 57),
+    ("F1", 58),
+    ("F2", 59),
+    ("F3", 60),
+    ("F4", 61),
+    ("F5", 62),
+    ("F6", 63),
+    ("F7", 64),
+    ("F8", 65),
+    ("F9", 66),
+    ("F10", 67),
+    ("F11", 68),
+    ("F12", 69),
+    ("Insert", 73),
+    ("Home", 74),
+    ("PageUp", 75),
+    ("Delete", 76),
+    ("End", 77),
+    ("PageDown", 78),
+    ("Right", 79),
+    ("Left", 80),
+    ("Down", 81),
+    ("Up", 82),
+    ("Menu", 101),
+    ("LeftCtrl", 224),
+    ("LeftShift", 225),
+    ("LeftAlt", 226),
+    ("LeftCmd", 227),
+    ("RightCtrl", 228),
+    ("RightShift", 229),
+    ("RightAlt", 230),
+    ("RightCmd", 231),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub modifiers: u8,
+    pub usage: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GAction {
+    Key { usage: u16 },
+    Chord { modifiers: u8, usage: u16 },
+    Text { text: String },
+    Sequence { steps: Vec<Step> },
+}
+
+impl GAction {
+    pub fn parse(input: &str) -> Result<Self, String> {
+        let input = input.trim();
+        if input.is_empty() {
+            return Err("action is empty".into());
+        }
+        if let Some(text) = input.strip_prefix("text:") {
+            return Ok(Self::Text {
+                text: text.to_string(),
+            });
+        }
+        if input.contains(',') {
+            let steps = input
+                .split(',')
+                .map(|part| Self::parse_step(part.trim()))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Self::Sequence { steps });
+        }
+        if input.contains('+') {
+            let step = Self::parse_step(input)?;
+            return Ok(Self::Chord {
+                modifiers: step.modifiers,
+                usage: step.usage,
+            });
+        }
+        if let Ok(step) = Self::parse_step(input) {
+            return Ok(Self::Key { usage: step.usage });
+        }
+        // A bare word that is not a key name is typed as text.
+        Ok(Self::Text {
+            text: input.to_string(),
+        })
+    }
+
+    fn parse_step(input: &str) -> Result<Step, String> {
+        let parts: Vec<&str> = input.split('+').map(str::trim).collect();
+        let Some((key_name, modifier_names)) = parts.split_last() else {
+            return Err("empty step".into());
+        };
+        if key_name.is_empty() {
+            return Err("step ends with '+'".into());
+        }
+        let usage = usage_for_name(key_name).ok_or_else(|| format!("unknown key {key_name:?}"))?;
+        let mut modifiers = 0u8;
+        for name in modifier_names {
+            modifiers |= match name.to_ascii_lowercase().as_str() {
+                "cmd" | "command" => MOD_CMD,
+                "ctrl" | "control" => MOD_CTRL,
+                "opt" | "option" | "alt" => MOD_OPT,
+                "shift" => MOD_SHIFT,
+                other => return Err(format!("unknown modifier {other:?}")),
+            };
+        }
+        Ok(Step { modifiers, usage })
+    }
+
+    pub fn expression(&self) -> String {
+        match self {
+            Self::Key { usage } => name_for_usage(*usage).to_string(),
+            Self::Chord { modifiers, usage } => {
+                let mut parts = Vec::new();
+                if modifiers & MOD_CMD != 0 {
+                    parts.push("cmd".to_string());
+                }
+                if modifiers & MOD_CTRL != 0 {
+                    parts.push("ctrl".to_string());
+                }
+                if modifiers & MOD_OPT != 0 {
+                    parts.push("opt".to_string());
+                }
+                if modifiers & MOD_SHIFT != 0 {
+                    parts.push("shift".to_string());
+                }
+                parts.push(name_for_usage(*usage).to_string());
+                parts.join("+")
+            }
+            Self::Text { text } => format!("text:{text}"),
+            Self::Sequence { steps } => steps
+                .iter()
+                .map(|step| {
+                    Self::Chord {
+                        modifiers: step.modifiers,
+                        usage: step.usage,
+                    }
+                    .expression()
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Key { usage } => name_for_usage(*usage).to_string(),
+            Self::Chord { modifiers, usage } => {
+                let mut parts = Vec::new();
+                if modifiers & MOD_CMD != 0 {
+                    parts.push("Cmd".to_string());
+                }
+                if modifiers & MOD_CTRL != 0 {
+                    parts.push("Ctrl".to_string());
+                }
+                if modifiers & MOD_OPT != 0 {
+                    parts.push("Opt".to_string());
+                }
+                if modifiers & MOD_SHIFT != 0 {
+                    parts.push("Shift".to_string());
+                }
+                parts.push(name_for_usage(*usage).to_string());
+                parts.join("+")
+            }
+            Self::Text { text } => format!("Text \"{text}\""),
+            Self::Sequence { steps } => steps
+                .iter()
+                .map(|step| {
+                    Self::Chord {
+                        modifiers: step.modifiers,
+                        usage: step.usage,
+                    }
+                    .label()
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+}
+
+pub fn usage_for_name(name: &str) -> Option<u16> {
+    let name = name.trim();
+    TARGET_KEYS
+        .iter()
+        .find(|(label, _)| label.eq_ignore_ascii_case(name))
+        .map(|(_, usage)| u16::from(*usage))
+}
+
+pub fn name_for_usage(usage: u16) -> &'static str {
+    TARGET_KEYS
+        .iter()
+        .find(|(_, value)| u16::from(*value) == usage)
+        .map(|(label, _)| *label)
+        .unwrap_or("?")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_key_chord_text_and_sequence() {
+        assert_eq!(GAction::parse("b").unwrap(), GAction::Key { usage: 5 });
+        assert_eq!(
+            GAction::parse("cmd+shift+4").unwrap(),
+            GAction::Chord {
+                modifiers: MOD_CMD | MOD_SHIFT,
+                usage: 33,
+            }
+        );
+        assert_eq!(
+            GAction::parse("text:hello world").unwrap(),
+            GAction::Text {
+                text: "hello world".into()
+            }
+        );
+        assert_eq!(
+            GAction::parse("cmd+c, cmd+v").unwrap(),
+            GAction::Sequence {
+                steps: vec![
+                    Step {
+                        modifiers: MOD_CMD,
+                        usage: 6
+                    },
+                    Step {
+                        modifiers: MOD_CMD,
+                        usage: 25
+                    }
+                ]
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_single_word_becomes_text_and_labels_read() {
+        let action = GAction::parse("hello").unwrap();
+        assert_eq!(
+            action,
+            GAction::Text {
+                text: "hello".into()
+            }
+        );
+        assert_eq!(action.label(), "Text \"hello\"");
+        assert_eq!(
+            GAction::parse("cmd+shift+4").unwrap().label(),
+            "Cmd+Shift+4"
+        );
+    }
+
+    #[test]
+    fn bad_chord_is_an_error() {
+        assert!(GAction::parse("cmd+notakey").is_err());
+        assert!(GAction::parse("hyper+a").is_err());
+    }
+}

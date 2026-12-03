@@ -79,6 +79,12 @@ mod imp {
             key_down: bool,
         ) -> *mut c_void;
         fn CGEventPost(tap: u32, event: *const c_void);
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventKeyboardSetUnicodeString(
+            event: *mut c_void,
+            length: usize,
+            unicode_string: *const u16,
+        );
         fn CFRelease(value: *const c_void);
     }
 
@@ -164,23 +170,74 @@ mod imp {
         })
     }
 
+    // CGEventFlags values.
+    const FLAG_SHIFT: u64 = 1 << 17;
+    const FLAG_CONTROL: u64 = 1 << 18;
+    const FLAG_ALTERNATE: u64 = 1 << 19;
+    const FLAG_COMMAND: u64 = 1 << 20;
+
     pub fn key(usage: u16, down: bool) -> Result<(), String> {
+        key_with_flags(usage, down, 0)
+    }
+
+    /// Press/release a key with the app's modifier bits:
+    /// 1 = Command, 2 = Control, 4 = Option, 8 = Shift.
+    pub fn key_with_flags(usage: u16, down: bool, modifiers: u8) -> Result<(), String> {
         let keycode = keycode_for_usage(usage)
             .ok_or_else(|| format!("usage {usage:#04x} has no macOS keycode mapping"))?;
+        let mut flags = 0u64;
+        if modifiers & 1 != 0 {
+            flags |= FLAG_COMMAND;
+        }
+        if modifiers & 2 != 0 {
+            flags |= FLAG_CONTROL;
+        }
+        if modifiers & 4 != 0 {
+            flags |= FLAG_ALTERNATE;
+        }
+        if modifiers & 8 != 0 {
+            flags |= FLAG_SHIFT;
+        }
         unsafe {
             let event = CGEventCreateKeyboardEvent(std::ptr::null(), keycode, down);
             if event.is_null() {
                 return Err("could not create the key event".into());
+            }
+            if flags != 0 {
+                CGEventSetFlags(event, flags);
             }
             CGEventPost(HID_EVENT_TAP, event);
             CFRelease(event);
         }
         Ok(())
     }
+
+    /// Type a string through a single Unicode keyboard event.
+    pub fn text(text: &str) -> Result<(), String> {
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        if utf16.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            let event = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true);
+            if event.is_null() {
+                return Err("could not create the text event".into());
+            }
+            CGEventKeyboardSetUnicodeString(event, utf16.len(), utf16.as_ptr());
+            CGEventPost(HID_EVENT_TAP, event);
+            CFRelease(event);
+            let up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false);
+            if !up.is_null() {
+                CGEventPost(HID_EVENT_TAP, up);
+                CFRelease(up);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{is_trusted, key, keycode_for_usage, request_trust};
+pub use imp::{is_trusted, key, key_with_flags, keycode_for_usage, request_trust, text};
 
 #[cfg(not(target_os = "macos"))]
 pub fn is_trusted() -> bool {
@@ -195,4 +252,14 @@ pub fn request_trust() -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn key(_usage: u16, _down: bool) -> Result<(), String> {
     Err("key injection is macOS-only".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn key_with_flags(_usage: u16, _down: bool, _modifiers: u8) -> Result<(), String> {
+    Err("key injection is macOS-only".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn text(_text: &str) -> Result<(), String> {
+    Err("text injection is macOS-only".into())
 }

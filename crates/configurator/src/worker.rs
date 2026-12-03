@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::gkey::GAction;
 use peripheral_core::k95;
 use peripheral_core::sensei::{self, ButtonAction, ButtonMap, Settings};
 use peripheral_core::session::{Purpose, Session};
@@ -59,7 +60,7 @@ pub enum Command {
     K95RemapStart {
         control_path: String,
         keyboard_path: String,
-        targets: [Option<u16>; 6],
+        actions: [GAction; 6],
     },
     K95RemapStop,
     K95Color {
@@ -233,7 +234,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             Command::K95RemapStart {
                 control_path,
                 keyboard_path,
-                targets,
+                actions,
             } => {
                 if scan_stop.is_some() {
                     let _ = tx.send(Event {
@@ -261,13 +262,18 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     });
                     continue;
                 }
-                for usage in targets.iter().flatten() {
-                    if peripheral_host::input::keycode_for_usage(*usage).is_none() {
+                let usages = actions.iter().flat_map(|action| match action {
+                    GAction::Key { usage } | GAction::Chord { usage, .. } => vec![*usage],
+                    GAction::Sequence { steps } => steps.iter().map(|step| step.usage).collect(),
+                    GAction::Text { .. } => Vec::new(),
+                });
+                for usage in usages {
+                    if peripheral_host::input::keycode_for_usage(usage).is_none() {
                         let _ = tx.send(Event {
                             model: Model::K95Platinum,
                             ok: false,
                             message: format!(
-                                "G-key target usage {usage:#04x} has no macOS keycode mapping."
+                                "G-key action uses usage {usage:#04x}, which has no macOS keycode mapping."
                             ),
                             applied: None,
                             k95_active: None,
@@ -284,7 +290,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     keyboard_path,
                     tx.clone(),
                     stop,
-                    Some(targets),
+                    Some(actions),
                 ));
             }
             Command::K95RemapStop => {
@@ -684,11 +690,11 @@ fn spawn_scan(
     keyboard_path: String,
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
-    targets: Option<[Option<u16>; 6]>,
+    actions: Option<[GAction; 6]>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("k95-gkey-scan".into())
-        .spawn(move || scan_gkeys(&control_path, &keyboard_path, &tx, &stop, targets))
+        .spawn(move || scan_gkeys(&control_path, &keyboard_path, &tx, &stop, actions))
         .expect("spawn G-key scan thread")
 }
 
@@ -697,9 +703,9 @@ fn scan_gkeys(
     keyboard_path: &str,
     tx: &Sender<Event>,
     stop: &AtomicBool,
-    targets: Option<[Option<u16>; 6]>,
+    actions: Option<[GAction; 6]>,
 ) {
-    let remap = targets.is_some();
+    let remap = actions.is_some();
     use peripheral_core::k95;
     use peripheral_core::transport::ReportKind;
 
@@ -775,22 +781,80 @@ fn scan_gkeys(
                 }
                 if current != previous {
                     let mut labels = Vec::new();
-                    if let Some(map) = targets {
+                    if let Some(map) = &actions {
                         for index in 0..6 {
                             if current[index] == previous[index] {
                                 continue;
                             }
-                            if let Some(usage) = map[index] {
-                                if let Err(error) =
-                                    peripheral_host::input::key(usage, current[index])
-                                {
-                                    log_scan(&format!("G{} injection failed: {error}", index + 1));
-                                } else {
-                                    held[index] = current[index];
-                                    labels.push(format!("G{}->{usage:#04x}", index + 1));
+                            let action = &map[index];
+                            if current[index] {
+                                match action {
+                                    GAction::Key { usage } => {
+                                        if let Err(error) =
+                                            peripheral_host::input::key_with_flags(*usage, true, 0)
+                                        {
+                                            log_scan(&format!(
+                                                "G{} injection failed: {error}",
+                                                index + 1
+                                            ));
+                                        } else {
+                                            held[index] = true;
+                                        }
+                                    }
+                                    GAction::Chord { modifiers, usage } => {
+                                        if let Err(error) = peripheral_host::input::key_with_flags(
+                                            *usage, true, *modifiers,
+                                        ) {
+                                            log_scan(&format!(
+                                                "G{} injection failed: {error}",
+                                                index + 1
+                                            ));
+                                        } else {
+                                            held[index] = true;
+                                        }
+                                    }
+                                    GAction::Text { text } => {
+                                        if let Err(error) = peripheral_host::input::text(text) {
+                                            log_scan(&format!(
+                                                "G{} text failed: {error}",
+                                                index + 1
+                                            ));
+                                        }
+                                    }
+                                    GAction::Sequence { steps } => {
+                                        for step in steps {
+                                            let _ = peripheral_host::input::key_with_flags(
+                                                step.usage,
+                                                true,
+                                                step.modifiers,
+                                            );
+                                            std::thread::sleep(Duration::from_millis(12));
+                                            let _ = peripheral_host::input::key_with_flags(
+                                                step.usage,
+                                                false,
+                                                step.modifiers,
+                                            );
+                                            std::thread::sleep(Duration::from_millis(12));
+                                        }
+                                    }
                                 }
+                                labels.push(format!("G{}->{}", index + 1, action.label()));
                             } else {
-                                labels.push(format!("G{} unbound", index + 1));
+                                match action {
+                                    GAction::Key { usage } => {
+                                        let _ = peripheral_host::input::key_with_flags(
+                                            *usage, false, 0,
+                                        );
+                                        held[index] = false;
+                                    }
+                                    GAction::Chord { modifiers, usage } => {
+                                        let _ = peripheral_host::input::key_with_flags(
+                                            *usage, false, *modifiers,
+                                        );
+                                        held[index] = false;
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     }
@@ -839,8 +903,17 @@ fn scan_gkeys(
     }
     if remap {
         for (index, pressed) in held.iter().enumerate() {
-            if *pressed && let Some(usage) = targets.and_then(|map| map[index]) {
-                let _ = peripheral_host::input::key(usage, false);
+            if !*pressed {
+                continue;
+            }
+            match actions.as_ref().map(|map| &map[index]) {
+                Some(GAction::Key { usage }) => {
+                    let _ = peripheral_host::input::key_with_flags(*usage, false, 0);
+                }
+                Some(GAction::Chord { modifiers, usage }) => {
+                    let _ = peripheral_host::input::key_with_flags(*usage, false, *modifiers);
+                }
+                _ => {}
             }
         }
     }
