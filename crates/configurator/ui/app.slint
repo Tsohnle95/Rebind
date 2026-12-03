@@ -333,6 +333,26 @@ component Swatch inherits Rectangle {
     }
 }
 
+component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    height: 38px;
+    border-radius: 9px;
+    background: root.active ? Theme.accent-soft : transparent;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : transparent;
+    Text {
+        text: root.label;
+        color: root.active ? Theme.accent : Theme.muted;
+        font-size: 11px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 component KeyCap inherits Rectangle {
     in property <string> label;
     in property <length> key-width: 30px;
@@ -418,6 +438,11 @@ export component AppWindow inherits Window {
     in-out property <string> g4-macro: "a";
     in-out property <string> g5-macro: "a";
     in-out property <string> g6-macro: "a";
+    in-out property <int> sensei-page: 0;
+    in-out property <int> k95-page: 0;
+    in-out property <string> selected-key-label: "A";
+    in-out property <int> selected-key-usage: 4;
+    in-out property <int> selected-key-g: 0;
     in-out property <bool> g-remap-active: false;
     in-out property <string> g-remap-text: "G-key binding is not running.";
 
@@ -546,12 +571,12 @@ export component AppWindow inherits Window {
         { label: "Right", usage: 79, key-width: 34px, available: true },
     ];
     out property <[KeyDef]> key-rowG: [
-        { label: "G1", usage: 0, key-width: 54px, available: false },
-        { label: "G2", usage: 0, key-width: 54px, available: false },
-        { label: "G3", usage: 0, key-width: 54px, available: false },
-        { label: "G4", usage: 0, key-width: 54px, available: false },
-        { label: "G5", usage: 0, key-width: 54px, available: false },
-        { label: "G6", usage: 0, key-width: 54px, available: false },
+        { label: "G1", usage: 120, key-width: 54px, available: true },
+        { label: "G2", usage: 121, key-width: 54px, available: true },
+        { label: "G3", usage: 122, key-width: 54px, available: true },
+        { label: "G4", usage: 123, key-width: 54px, available: true },
+        { label: "G5", usage: 124, key-width: 54px, available: true },
+        { label: "G6", usage: 125, key-width: 54px, available: true },
     ];
 
     VerticalBox {
@@ -714,6 +739,14 @@ export component AppWindow inherits Window {
 
                     if root.is-sensei : VerticalBox {
                         spacing: 16px;
+                        HorizontalBox {
+                            spacing: 8px;
+                            TabButton { label: "LIGHTING"; active: root.sensei-page == 0; clicked => { root.sensei-page = 0; } }
+                            TabButton { label: "DPI"; active: root.sensei-page == 1; clicked => { root.sensei-page = 1; } }
+                            TabButton { label: "SIDE BUTTONS"; active: root.sensei-page == 2; clicked => { root.sensei-page = 2; } }
+                        }
+                        if root.sensei-page == 0 : VerticalBox {
+                            spacing: 16px;
                         SectionLabel { text: "LIGHTING"; }
                         HorizontalBox {
                             spacing: 16px;
@@ -721,12 +754,18 @@ export component AppWindow inherits Window {
                             ColorCard { title: "WHEEL"; red <=> root.wheel-red; green <=> root.wheel-green; blue <=> root.wheel-blue; changed => { root.dirty = true; } }
                         }
 
+                        }
+                        if root.sensei-page == 1 : VerticalBox {
+                            spacing: 16px;
                         SectionLabel { text: "SENSITIVITY"; }
                         HorizontalBox {
                             spacing: 16px;
                             DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; } }
                             DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; } }
                         }
+                        }
+                        if root.sensei-page == 2 : VerticalBox {
+                            spacing: 16px;
                         SectionLabel { text: "BUTTONS"; }
                         Panel {
                             VerticalBox {
@@ -775,10 +814,19 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                        }
                     }
 
                     if root.is-k95 : VerticalBox {
                         spacing: 16px;
+                        HorizontalBox {
+                            spacing: 8px;
+                            TabButton { label: "KEYBOARD"; active: root.k95-page == 0; clicked => { root.k95-page = 0; } }
+                            TabButton { label: "LIGHTING"; active: root.k95-page == 1; clicked => { root.k95-page = 1; } }
+                            TabButton { label: "MACROS"; active: root.k95-page == 2; clicked => { root.k95-page = 2; } }
+                        }
+                        if root.k95-page == 2 : VerticalBox {
+                            spacing: 16px;
                         SectionLabel { text: "G-KEY BINDINGS"; }
                         Panel {
                             VerticalBox {
@@ -851,6 +899,67 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        }
+                        if root.k95-page == 0 : VerticalBox {
+                            spacing: 16px;
+                        Panel {
+                            VerticalBox {
+                                padding: 12px;
+                                spacing: 6px;
+                                Rectangle { height: 1px; background: Theme.border; }
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    SectionLabel { text: "KEY INSPECTOR"; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: root.has-selection ? root.selected-key-label : "—"; color: Theme.accent; font-size: 16px; font-weight: 800; vertical-alignment: center; }
+                                }
+                                if root.selected-key-g == 0 : VerticalBox {
+                                    spacing: 6px;
+                                    Text { text: "HOST KEY REMAP (macOS)"; color: Theme.muted; font-size: 9px; font-weight: 800; }
+                                    HorizontalBox {
+                                        spacing: 8px;
+                                        Text { text: "TARGET"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                        ComboBox {
+                                            model: root.target-names;
+                                            current-index <=> root.remap-target-index;
+                                            width: 190px;
+                                            accessible-label: "Target key";
+                                        }
+                                        GameButton { label: "BIND KEY"; primary: true; btn-width: 104px; btn-height: 30px; enabled: !root.busy; clicked => { root.bind-key(); } }
+                                        GameButton { label: "RESET HOST MAPS"; ghost: true; btn-width: 142px; btn-height: 30px; enabled: !root.busy; clicked => { root.reset-host-mappings(); } }
+                                    }
+                                    Text {
+                                        text: "Host-only: applies immediately and ends when the keyboard reconnects. It does not change firmware; reset removes only mappings this app owns.";
+                                        color: Theme.dim;
+                                        font-size: 9px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                if root.selected-key-g > 0 : VerticalBox {
+                                    spacing: 6px;
+                                    Text { text: "G\{root.selected-key-g} MACRO"; color: Theme.muted; font-size: 9px; font-weight: 800; }
+                                    if root.selected-key-g == 1 : LineEdit { text <=> root.g1-macro; placeholder-text: "cmd+shift+4"; width: 100%; }
+                                    if root.selected-key-g == 2 : LineEdit { text <=> root.g2-macro; placeholder-text: "text:hello"; width: 100%; }
+                                    if root.selected-key-g == 3 : LineEdit { text <=> root.g3-macro; placeholder-text: "cmd+c"; width: 100%; }
+                                    if root.selected-key-g == 4 : LineEdit { text <=> root.g4-macro; placeholder-text: "cmd+c, cmd+v"; width: 100%; }
+                                    if root.selected-key-g == 5 : LineEdit { text <=> root.g5-macro; placeholder-text: "shift+tab"; width: 100%; }
+                                    if root.selected-key-g == 6 : LineEdit { text <=> root.g6-macro; placeholder-text: "b"; width: 100%; }
+                                    HorizontalBox {
+                                        spacing: 8px;
+                                        GameButton { label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS"; primary: true; btn-width: 142px; btn-height: 30px; enabled: !root.busy; clicked => { root.start-g-remap(); } }
+                                        GameButton { label: "STOP"; ghost: true; btn-width: 80px; btn-height: 30px; enabled: root.g-remap-active; clicked => { root.stop-g-remap(); } }
+                                        Text { text: root.g-remap-text; color: root.g-remap-active ? Theme.accent : Theme.dim; font-size: 9px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                    }
+                                    Text {
+                                        text: "Key, chord, text: or comma-separated steps. SET activates the listener; STOP restores hardware input mode.";
+                                        color: Theme.dim;
+                                        font-size: 9px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
                         SectionLabel { text: "KEYBOARD"; }
                         Panel {
                             VerticalBox {
@@ -862,19 +971,19 @@ export component AppWindow inherits Window {
                                     Rectangle { horizontal-stretch: 1; }
                                     Text { text: "G1–G6 are firmware macro keys"; color: Theme.warning; font-size: 9px; font-weight: 700; }
                                 }
-                                HorizontalBox { spacing: 3px; for key in root.key-row1 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row2 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row3 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row4 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row5 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-rowF : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row1 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row2 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row3 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row4 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-row5 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; for key in root.key-rowF : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
                                 HorizontalBox { spacing: 3px;
-                                    for key in root.key-rowNav : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.remap-source == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; } }
+                                    for key in root.key-rowNav : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } }
                                 }
                                 HorizontalBox {
                                     spacing: 8px;
                                     Text { text: "G-KEYS"; color: Theme.warning; font-size: 9px; font-weight: 800; vertical-alignment: center; }
-                                    for key in root.key-rowG : KeyCap { label: key.label; key-width: key.key-width; available: false; selected: false; }
+                                    for key in root.key-rowG : KeyCap { label: key.label; key-width: key.key-width; available: true; selected: root.selected-key-g == (key.usage - 119); clicked => { root.selected-key-g = key.usage - 119; root.selected-key-label = key.label; root.selected-key-usage = 0; } }
                                     Text { text: "firmware macro keys"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
                                     GameButton {
                                         label: root.g-scan-active ? "STOP SCAN" : "SCAN G-KEYS";
@@ -898,29 +1007,12 @@ export component AppWindow inherits Window {
                                     font-weight: 700;
                                     wrap: word-wrap;
                                 }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    Text { text: "SOURCE"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
-                                    Text { text: root.remap-source-label; color: Theme.accent; font-size: 13px; font-weight: 800; vertical-alignment: center; }
-                                    Text { text: "TARGET"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
-                                    ComboBox {
-                                        model: root.target-names;
-                                        current-index <=> root.remap-target-index;
-                                        width: 150px;
-                                        accessible-label: "Target key";
-                                    }
-                                    GameButton { label: "BIND KEY"; primary: true; btn-width: 104px; btn-height: 30px; enabled: !root.busy; clicked => { root.bind-key(); } }
-                                    GameButton { label: "RESET HOST MAPS"; ghost: true; btn-width: 142px; btn-height: 30px; enabled: !root.busy; clicked => { root.reset-host-mappings(); } }
-                                }
-                                Text {
-                                    text: "Host-only remap: applies immediately, ends when the keyboard reconnects or the session ends. It does not change firmware. G1–G6 are handled inside the keyboard firmware, so macOS cannot see or bind them as ordinary keys; that needs a Corsair hardware-macro command set.";
-                                    color: Theme.dim;
-                                    font-size: 9px;
-                                    wrap: word-wrap;
-                                }
                             }
                         }
 
+                        }
+                        if root.k95-page == 1 : VerticalBox {
+                            spacing: 16px;
                         SectionLabel { text: "KEYBOARD LIGHTING"; }
                         HorizontalBox {
                             spacing: 16px;
@@ -959,6 +1051,7 @@ export component AppWindow inherits Window {
                             color: Theme.dim;
                             font-size: 10px;
                             wrap: word-wrap;
+                        }
                         }
                     }
 
