@@ -612,20 +612,6 @@ fn main() -> Result<(), slint::PlatformError> {
         &capture_target,
     );
 
-    if std::env::var_os("PERIFERAL_READ_SELFTEST").is_some() {
-        ui.set_selected_key_g(1);
-        ui.set_selected_key_label("G1".into());
-        ui.invoke_refresh_binding();
-        let report = format!(
-            "g1={:?} g2={:?} card={:?}",
-            ui.get_g1_macro(),
-            ui.get_g2_macro(),
-            ui.get_binding_current()
-        );
-        std::fs::write("/tmp/periferal-read-selftest.txt", &report).ok();
-        eprintln!("read-selftest: {report}");
-        return Ok(());
-    }
     start_refresh(&ui, &state);
 
     let initial_warning = {
