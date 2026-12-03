@@ -792,13 +792,13 @@ fn main() -> Result<(), slint::PlatformError> {
                         Ok(()) => {
                             key_counter.fetch_add(1, Ordering::Relaxed);
                             key_state.lock().unwrap().busy = true;
-                            ui.set_status(
-                                format!(
-                                    "Binding {} to {}...",
-                                    ui.get_selected_key_label(),
-                                    gkey::name_for_usage(usage)
-                                )
-                                .into(),
+                            let name = gkey::name_for_usage(usage);
+                            ui.set_binding_current(
+                                format!("{} → {name} (host-only)", ui.get_selected_key_label())
+                                    .into(),
+                            );
+                            ui.set_bind_result(
+                                format!("{} bound to {name}", ui.get_selected_key_label()).into(),
                             );
                         }
                         Err(_) => ui.set_status("Worker busy; key not bound.".into()),
@@ -1502,10 +1502,15 @@ fn install_callbacks(
             return;
         };
         bind_capture.store(false, Ordering::SeqCst);
-        *bind_target_state.lock().unwrap() = None;
+        let captured_source = bind_target_state.lock().unwrap().take();
         ui.set_capture_active(false);
-        let source_usage = u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0);
-        let source_g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
+        let (source_usage, source_g) = match captured_source {
+            Some(target) => (target.usage, target.g),
+            None => (
+                u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0),
+                usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0),
+            ),
+        };
         if target_g > 0 || usage <= 0 {
             ui.set_status("Choose a normal key on the board as the target.".into());
             return;
