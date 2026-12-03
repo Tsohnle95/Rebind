@@ -38,6 +38,12 @@ enum Applied {
     K95(Rgb),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GKeyFile {
+    schema: u32,
+    targets: Vec<usize>,
+}
+
 struct AppState {
     inventory: Inventory,
     selected: Option<usize>,
@@ -51,6 +57,7 @@ struct AppState {
     dpi2: u16,
     current_dpi: u16,
     active_preset: Option<u8>,
+    gkey_targets: [usize; 6],
     keyboard: Rgb,
     dirty: bool,
     k95_active: bool,
@@ -156,6 +163,17 @@ impl AppState {
 
     fn new_at(root: PathBuf) -> Self {
         let profile_path = root.join("profiles.json");
+        let gkey_path = root.join("gkeys.json");
+        let gkey_targets = load_json_opt::<GKeyFile>(&gkey_path)
+            .ok()
+            .flatten()
+            .filter(|file| file.schema == 1 && file.targets.len() == 6)
+            .map(|file| {
+                std::array::from_fn(|index| {
+                    file.targets[index].min(TARGET_KEYS.len().saturating_sub(1))
+                })
+            })
+            .unwrap_or([0; 6]);
         let mut warnings = Vec::new();
         let profiles = match load_json_opt::<ProfileStore>(&profile_path) {
             Ok(Some(store)) => store,
@@ -191,6 +209,7 @@ impl AppState {
             dpi2: 1600,
             current_dpi: 800,
             active_preset: None,
+            gkey_targets,
             keyboard: Rgb::BLACK,
             dirty: false,
             k95_active: false,
@@ -260,6 +279,22 @@ impl AppState {
         }
         self.dirty = false;
         self.last_applied = None;
+    }
+
+    fn save_gkey_targets(&mut self, targets: [usize; 6]) -> Result<(), String> {
+        let targets: [usize; 6] =
+            std::array::from_fn(|index| targets[index].min(TARGET_KEYS.len() - 1));
+        let file = GKeyFile {
+            schema: 1,
+            targets: targets.to_vec(),
+        };
+        let json = serde_json::to_string_pretty(&file)
+            .map_err(|error| format!("serialize gkeys.json: {error}"))?;
+        let path = self.profile_path.with_file_name("gkeys.json");
+        write_atomic(&path, format!("{json}\n").as_bytes())
+            .map_err(|error| format!("writing {}: {error}", path.display()))?;
+        self.gkey_targets = targets;
+        Ok(())
     }
 
     fn load_profile_named(&mut self, name: &str) -> Result<(), String> {
@@ -1244,6 +1279,22 @@ fn install_callbacks(
             return;
         };
         drop(state);
+        let indices = [
+            ui.get_g1_target(),
+            ui.get_g2_target(),
+            ui.get_g3_target(),
+            ui.get_g4_target(),
+            ui.get_g5_target(),
+            ui.get_g6_target(),
+        ];
+        let targets: [usize; 6] =
+            std::array::from_fn(|index| usize::try_from(indices[index]).unwrap_or(0));
+        {
+            let mut state = remap_state.lock().unwrap();
+            if let Err(error) = state.save_gkey_targets(targets) {
+                ui.set_status(format!("G-key targets not saved: {error}").into());
+            }
+        }
         let targets = g_targets_from_ui(&ui);
         match remap_tx.try_send(Command::K95RemapStart {
             control_path,
@@ -1458,6 +1509,13 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_dpi2(i32::from(state.dpi2));
     ui.set_current_dpi(i32::from(state.current_dpi));
     ui.set_active_preset(state.active_preset.map(i32::from).unwrap_or(0));
+    let g = state.gkey_targets;
+    ui.set_g1_target(g[0] as i32);
+    ui.set_g2_target(g[1] as i32);
+    ui.set_g3_target(g[2] as i32);
+    ui.set_g4_target(g[3] as i32);
+    ui.set_g5_target(g[4] as i32);
+    ui.set_g6_target(g[5] as i32);
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
@@ -1908,6 +1966,15 @@ mod tests {
         ));
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn gkey_targets_persist_across_restart() {
+        let dir = temp_dir("gkeys");
+        let mut app = AppState::new_at(dir.clone());
+        app.save_gkey_targets([1, 2, 3, 4, 0, 5]).unwrap();
+        let reopened = AppState::new_at(dir);
+        assert_eq!(reopened.gkey_targets, [1, 2, 3, 4, 0, 5]);
     }
 
     #[test]
