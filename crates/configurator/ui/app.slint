@@ -491,6 +491,16 @@ component KeyCap inherits Rectangle {
     }
 }
 
+struct MousePart {
+    id: int,
+    label: string,
+    left: length,
+    top: length,
+    width: length,
+    height: length,
+    highlight: image,
+}
+
 component MouseBoard inherits Rectangle {
     in-out property <int> selected-zone: 1;
     in property <color> logo-color: #00ff00;
@@ -500,151 +510,61 @@ component MouseBoard inherits Rectangle {
     width: 250px;
     height: 330px;
 
-    Path {
-        x: 15px;
-        y: 10px;
-        width: 220px;
-        height: 300px;
-        commands: "M 110 4 C 55 4 26 55 26 120 C 26 205 55 292 110 296 C 165 292 194 205 194 120 C 194 55 165 4 110 4 Z";
-        fill: @linear-gradient(180deg, #2a2d33 0%, #191b1f 55%, #121417 100%);
-        stroke: Theme.border-hot;
-        stroke-width: 1px;
+    property <[MousePart]> parts: [
+        { id: 8, label: "Left click", left: 55px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-left.png") },
+        { id: 9, label: "Right click", left: 124px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-right.png") },
+        { id: 3, label: "Left side button 1", left: 52px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-left-1.png") },
+        { id: 4, label: "Left side button 2", left: 48px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-left-2.png") },
+        { id: 5, label: "Right side button 1", left: 174px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-right-1.png") },
+        { id: 6, label: "Right side button 2", left: 178px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-right-2.png") },
+        { id: 7, label: "CPI button", left: 108px, top: 118px, width: 34px, height: 24px, highlight: @image-url("mouse/focus-cpi.png") },
+        { id: 2, label: "Scroll wheel", left: 108px, top: 56px, width: 34px, height: 58px, highlight: @image-url("mouse/focus-wheel.png") },
+        { id: 1, label: "Logo", left: 100px, top: 242px, width: 50px, height: 32px, highlight: @image-url("mouse/focus-logo.png") },
+    ];
+
+    Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("mouse/body.png");
+        image-fit: fill;
     }
-    Path {
-        x: 15px;
-        y: 10px;
-        width: 220px;
-        height: 300px;
-        commands: "M 110 4 L 110 96 M 26 96 L 194 96";
-        stroke: #0c0d0f;
-        stroke-width: 2px;
-    }
-    Rectangle {
-        x: 112px;
-        y: 36px;
-        width: 26px;
-        height: 50px;
-        border-radius: 13px;
-        background: root.wheel-color;
-        border-width: 2px;
-        border-color: root.selected-zone == 2 ? Theme.accent : #0c0d0f;
-    }
-    Rectangle {
-        x: 117px;
-        y: 92px;
-        width: 16px;
-        height: 7px;
-        border-radius: 3px;
-        background: Theme.panel-3;
-        border-width: 1px;
-        border-color: root.selected-zone == 7 ? Theme.accent : Theme.border;
-    }
-    Rectangle {
-        x: 55px;
-        y: 28px;
-        width: 52px;
-        height: 64px;
-        border-radius: 18px;
-        background: #ffffff05;
-        border-width: 1px;
-        border-color: root.selected-zone == 8 ? Theme.accent : #ffffff12;
+    for part in root.parts : Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: part.highlight;
+        opacity: root.selected-zone == part.id ? 0.32 : 0.0;
+        image-fit: fill;
     }
     Rectangle {
         x: 113px;
-        y: 28px;
-        width: 52px;
-        height: 64px;
-        border-radius: 18px;
-        background: #ffffff05;
-        border-width: 1px;
-        border-color: root.selected-zone == 9 ? Theme.accent : #ffffff12;
+        y: 66px;
+        width: 24px;
+        height: 40px;
+        border-radius: 8px;
+        background: root.wheel-color;
+        opacity: 0.55;
     }
     Rectangle {
-        x: 122px;
-        y: 0px;
-        width: 6px;
+        x: 112px;
+        y: 249px;
+        width: 26px;
         height: 14px;
-        border-radius: 3px;
-        background: Theme.panel-3;
-    }
-    Rectangle { x: 30px; y: 204px; width: 8px; height: 1px; background: #ffffff18; }
-    Rectangle { x: 30px; y: 210px; width: 8px; height: 1px; background: #ffffff18; }
-    Rectangle { x: 30px; y: 216px; width: 8px; height: 1px; background: #ffffff18; }
-    Rectangle { x: 212px; y: 204px; width: 8px; height: 1px; background: #ffffff18; }
-    Rectangle { x: 212px; y: 210px; width: 8px; height: 1px; background: #ffffff18; }
-    Rectangle { x: 212px; y: 216px; width: 8px; height: 1px; background: #ffffff18; }
-    Text { x: 88px; y: 288px; text: "SENSEI 310"; color: Theme.dim; font-size: 7px; font-weight: 700; letter-spacing: 1px; }
-    Rectangle {
-        x: 100px;
-        y: 174px;
-        width: 50px;
-        height: 50px;
-        border-radius: 25px;
+        border-radius: 4px;
         background: root.logo-color;
-        border-width: 2px;
-        border-color: root.selected-zone == 1 ? Theme.accent : transparent;
+        opacity: 0.85;
     }
-    Rectangle {
-        x: 110px;
-        y: 184px;
-        width: 30px;
-        height: 30px;
-        border-radius: 15px;
-        background: #17191d;
+    for part in root.parts : TouchArea {
+        x: part.left;
+        y: part.top;
+        width: part.width;
+        height: part.height;
+        mouse-cursor: pointer;
+        clicked => { root.zone(part.id); }
     }
-    Rectangle {
-        x: 22px;
-        y: 136px;
-        width: 11px;
-        height: 28px;
-        border-radius: 4px;
-        background: Theme.panel-3;
-        border-width: 1px;
-        border-color: root.selected-zone == 3 ? Theme.accent : Theme.border;
-    }
-    Rectangle {
-        x: 22px;
-        y: 172px;
-        width: 11px;
-        height: 28px;
-        border-radius: 4px;
-        background: Theme.panel-3;
-        border-width: 1px;
-        border-color: root.selected-zone == 4 ? Theme.accent : Theme.border;
-    }
-    Rectangle {
-        x: 207px;
-        y: 136px;
-        width: 11px;
-        height: 28px;
-        border-radius: 4px;
-        background: Theme.panel-3;
-        border-width: 1px;
-        border-color: root.selected-zone == 5 ? Theme.accent : Theme.border;
-    }
-    Rectangle {
-        x: 207px;
-        y: 172px;
-        width: 11px;
-        height: 28px;
-        border-radius: 4px;
-        background: Theme.panel-3;
-        border-width: 1px;
-        border-color: root.selected-zone == 6 ? Theme.accent : Theme.border;
-    }
-    Text { x: 14px; y: 306px; text: "L1/L2"; color: Theme.dim; font-size: 7px; font-weight: 700; }
-    Text { x: 208px; y: 306px; text: "R1/R2"; color: Theme.dim; font-size: 7px; font-weight: 700; }
-    Text { x: 104px; y: 306px; text: "LOGO"; color: Theme.dim; font-size: 8px; font-weight: 700; }
-    Text { x: 108px; y: 16px; text: "WHEEL"; color: Theme.dim; font-size: 8px; font-weight: 700; }
-    TouchArea { x: 104px; y: 28px; width: 46px; height: 64px; mouse-cursor: pointer; clicked => { root.zone(2); } }
-    TouchArea { x: 86px; y: 158px; width: 80px; height: 80px; mouse-cursor: pointer; clicked => { root.zone(1); } }
-    TouchArea { x: 14px; y: 124px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(3); } }
-    TouchArea { x: 14px; y: 164px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(4); } }
-    TouchArea { x: 200px; y: 124px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(5); } }
-    TouchArea { x: 200px; y: 164px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(6); } }
-    TouchArea { x: 105px; y: 84px; width: 30px; height: 20px; mouse-cursor: pointer; clicked => { root.zone(7); } }
-    TouchArea { x: 55px; y: 28px; width: 50px; height: 64px; mouse-cursor: pointer; clicked => { root.zone(8); } }
-    TouchArea { x: 113px; y: 28px; width: 52px; height: 64px; mouse-cursor: pointer; clicked => { root.zone(9); } }
 }
 
 component MouseCallout inherits Rectangle {
@@ -1079,32 +999,32 @@ export component AppWindow inherits Window {
                                             height: 360px;
                                             Path {
                                                 x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 125 150 L 142 150";
+                                                commands: "M 125 150 L 180 150";
                                                 stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot;
                                                 stroke-width: 2px;
                                             }
                                             Path {
                                                 x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 125 196 L 142 196";
+                                                commands: "M 125 183 L 180 183";
                                                 stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot;
                                                 stroke-width: 2px;
                                             }
                                             Path {
                                                 x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 355 150 L 327 150";
+                                                commands: "M 355 150 L 300 150";
                                                 stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot;
                                                 stroke-width: 2px;
                                             }
                                             Path {
                                                 x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 355 196 L 327 196";
+                                                commands: "M 355 183 L 300 183";
                                                 stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot;
                                                 stroke-width: 2px;
                                             }
-                                            Rectangle { x: 140px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
-                                            Rectangle { x: 140px; y: 193px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
-                                            Rectangle { x: 325px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
-                                            Rectangle { x: 325px; y: 193px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 7 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 178px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 178px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 298px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 298px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 7 ? Theme.accent : Theme.border-hot; }
                                             MouseBoard {
                                                 x: 120px;
                                                 y: 0;
@@ -1123,10 +1043,18 @@ export component AppWindow inherits Window {
                                                     if z == 9 { root.button-index = 2; }
                                                 }
                                             }
+                                            Rectangle { x: 172px; y: 128px; width: 24px; height: 44px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
+                                            Rectangle { x: 168px; y: 164px; width: 24px; height: 42px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
+                                            Rectangle { x: 294px; y: 128px; width: 24px; height: 44px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
+                                            Rectangle { x: 298px; y: 164px; width: 24px; height: 42px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 7 ? Theme.accent : transparent; }
+                                            Rectangle { x: 182px; y: 147px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 178px; y: 181px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 302px; y: 147px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 306px; y: 181px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 7 ? Theme.accent : Theme.border-hot; }
                                             MouseCallout { x: 0; y: 130px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
-                                            MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
+                                            MouseCallout { x: 0; y: 163px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
                                             MouseCallout { x: 355px; y: 130px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
-                                            MouseCallout { x: 355px; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
+                                            MouseCallout { x: 355px; y: 163px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
                                         }
                                     }
                                 }
