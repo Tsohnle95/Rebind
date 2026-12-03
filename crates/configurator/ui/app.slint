@@ -299,27 +299,15 @@ component ColorCard inherits Panel {
     }
 }
 
-component DpiInput inherits Rectangle {
-    in-out property <int> value: 800;
-    in property <length> input-width: 200px;
-    in property <length> text-size: 40px;
-    property <string> draft: "";
-    callback changed(int);
+component DpiInput inherits SpinBox {
+    in property <length> input-width: 160px;
     width: root.input-width;
-    height: root.text-size + 14px;
-
-    init => { root.draft = "\{root.value}"; }
-    changed value => { root.draft = "\{root.value}"; }
-
-    LineEdit {
-        text <=> root.draft;
-        input-type: number;
-        font-size: root.text-size;
-        accepted(text) => {
-            let parsed = text.to_float().clamp(100.0, 12000.0);
-            root.changed((parsed / 100.0).round() * 100);
-        }
-    }
+    height: 36px;
+    minimum: 100;
+    maximum: 12000;
+    step-size: 100;
+    callback changed(int);
+    edited(v) => { root.changed(v); }
 }
 
 component DpiCard inherits Panel {
@@ -364,11 +352,8 @@ component DpiCard inherits Panel {
             DpiInput {
                 value: root.value;
                 input-width: 170px;
-                text-size: 32px;
                 changed(v) => { root.value = v; root.changed(); }
             }
-            Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: bottom; }
-            Text { text: "TYPE + ENTER"; color: Theme.dim; font-size: 8px; font-weight: 700; vertical-alignment: bottom; }
         }
         GameSlider {
             value: root.value * 1.0;
@@ -966,10 +951,8 @@ export component AppWindow inherits Window {
                                     DpiInput {
                                         value: root.current-dpi;
                                         input-width: 118px;
-                                        text-size: 20px;
                                         changed(v) => { root.current-dpi = v; }
                                     }
-                                    Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: center; }
                                 }
                             }
                             Rectangle { horizontal-stretch: 1; }
