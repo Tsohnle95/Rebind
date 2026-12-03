@@ -59,6 +59,8 @@ struct AppState {
     wheel: Rgb,
     dpi1: u16,
     dpi2: u16,
+    dpi3: Option<u16>,
+    dpi4: Option<u16>,
     current_dpi: u16,
     active_preset: Option<u8>,
     gkey_actions: [gkey::GAction; 6],
@@ -136,6 +138,8 @@ impl AppState {
             wheel: Rgb::BLACK,
             dpi1: 800,
             dpi2: 1600,
+            dpi3: None,
+            dpi4: None,
             current_dpi: 800,
             active_preset: None,
             gkey_actions,
@@ -192,6 +196,8 @@ impl AppState {
                     self.wheel = settings.wheel;
                     self.dpi1 = settings.dpi_preset_1;
                     self.dpi2 = settings.dpi_preset_2;
+                    self.dpi3 = settings.dpi_preset_3;
+                    self.dpi4 = settings.dpi_preset_4;
                 }
                 Settings::K95Platinum(settings) => {
                     self.keyboard = settings.static_color;
@@ -305,6 +311,8 @@ impl AppState {
                 wheel: self.wheel,
                 dpi_preset_1: self.dpi1,
                 dpi_preset_2: self.dpi2,
+                dpi_preset_3: self.dpi3,
+                dpi_preset_4: self.dpi4,
             }),
             Model::K95Platinum => Settings::K95Platinum(K95Settings {
                 static_color: self.keyboard,
@@ -1769,6 +1777,9 @@ fn sync_from_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     );
     state.dpi1 = dpi(ui.get_dpi1());
     state.dpi2 = dpi(ui.get_dpi2());
+    let count = ui.get_preset_count().clamp(2, 4);
+    state.dpi3 = (count >= 3).then(|| dpi(ui.get_dpi3()));
+    state.dpi4 = (count >= 4).then(|| dpi(ui.get_dpi4()));
     let name = ui.get_profile_name().to_string();
     if !name.trim().is_empty() {
         state.profile_name = name;
@@ -1874,6 +1885,15 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_wheel_blue(i32::from(state.wheel.b));
     ui.set_dpi1(i32::from(state.dpi1));
     ui.set_dpi2(i32::from(state.dpi2));
+    ui.set_dpi3(i32::from(state.dpi3.unwrap_or(2400)));
+    ui.set_dpi4(i32::from(state.dpi4.unwrap_or(3200)));
+    ui.set_preset_count(if state.dpi4.is_some() {
+        4
+    } else if state.dpi3.is_some() {
+        3
+    } else {
+        2
+    });
     ui.set_current_dpi(i32::from(state.current_dpi));
     ui.set_active_preset(state.active_preset.map(i32::from).unwrap_or(0));
 
@@ -2425,6 +2445,19 @@ mod tests {
         assert_eq!(binding_label(67, 0, &actions, &mappings), "F10 → PageUp");
         assert_eq!(binding_label(68, 0, &actions, &mappings), "Not bound");
         assert_eq!(binding_label(0, 0, &actions, &[]), "Not bound");
+    }
+
+    #[test]
+    fn extra_dpi_presets_round_trip() {
+        let dir = temp_dir("dpi-extra");
+        let mut app = AppState::new_at(dir.clone());
+        app.dpi3 = Some(2400);
+        app.dpi4 = Some(3200);
+        app.save_profile_for(Model::Sensei310).unwrap();
+        let mut reopened = AppState::new_at(dir);
+        reopened.load_profile(Model::Sensei310);
+        assert_eq!(reopened.dpi3, Some(2400));
+        assert_eq!(reopened.dpi4, Some(3200));
     }
 
     #[test]

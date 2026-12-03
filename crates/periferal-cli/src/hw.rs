@@ -968,6 +968,8 @@ pub fn profile_save(options: &crate::Options) -> Result<(), String> {
             wheel: options.wheel.unwrap_or(Rgb::BLACK),
             dpi_preset_1: options.dpi1.unwrap_or(800),
             dpi_preset_2: options.dpi2.unwrap_or(1600),
+            dpi_preset_3: None,
+            dpi_preset_4: None,
         });
         let profile = Profile::new("default-sensei-310", name.clone(), settings);
         store.upsert(profile).map_err(|error| error.to_string())?;

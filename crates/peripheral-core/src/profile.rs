@@ -44,6 +44,10 @@ pub struct SenseiSettings {
     pub wheel: Rgb,
     pub dpi_preset_1: u16,
     pub dpi_preset_2: u16,
+    #[serde(default)]
+    pub dpi_preset_3: Option<u16>,
+    #[serde(default)]
+    pub dpi_preset_4: Option<u16>,
 }
 
 impl Default for SenseiSettings {
@@ -53,6 +57,8 @@ impl Default for SenseiSettings {
             wheel: Rgb::BLACK,
             dpi_preset_1: 800,
             dpi_preset_2: 1600,
+            dpi_preset_3: None,
+            dpi_preset_4: None,
         }
     }
 }
@@ -124,6 +130,21 @@ impl Profile {
                             field: label,
                             value: u32::from(dpi),
                             step: 100,
+                        });
+                    }
+                }
+                for (label, dpi) in [
+                    ("dpi_preset_3", sensei.dpi_preset_3),
+                    ("dpi_preset_4", sensei.dpi_preset_4),
+                ] {
+                    if let Some(dpi) = dpi
+                        && !(100..=12_000).contains(&dpi)
+                    {
+                        return Err(CodecError::OutOfRange {
+                            field: label,
+                            value: i64::from(dpi),
+                            min: 100,
+                            max: 12_000,
                         });
                     }
                 }
@@ -231,6 +252,8 @@ mod tests {
                 wheel: Rgb::BLUE,
                 dpi_preset_1: dpi1,
                 dpi_preset_2: dpi2,
+                dpi_preset_3: None,
+                dpi_preset_4: None,
             }),
         )
     }
