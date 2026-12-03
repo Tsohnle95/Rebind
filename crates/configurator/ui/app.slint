@@ -299,6 +299,29 @@ component ColorCard inherits Panel {
     }
 }
 
+component DpiInput inherits Rectangle {
+    in-out property <int> value: 800;
+    in property <length> input-width: 200px;
+    in property <length> text-size: 40px;
+    property <string> draft: "";
+    callback changed(int);
+    width: root.input-width;
+    height: root.text-size + 14px;
+
+    init => { root.draft = "\{root.value}"; }
+    changed value => { root.draft = "\{root.value}"; }
+
+    LineEdit {
+        text <=> root.draft;
+        input-type: number;
+        font-size: root.text-size;
+        accepted(text) => {
+            let parsed = text.to_float().clamp(100.0, 12000.0);
+            root.changed((parsed / 100.0).round() * 100);
+        }
+    }
+}
+
 component DpiCard inherits Panel {
     in property <string> title;
     in property <bool> active;
@@ -336,18 +359,14 @@ component DpiCard inherits Panel {
                 }
             }
         }
-        Text {
-            text: "\{root.value}";
-            color: Theme.text;
-            font-size: 40px;
-            font-weight: 800;
-        }
-        Text {
-            text: "DPI";
-            color: Theme.dim;
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 1px;
+        HorizontalBox {
+            spacing: 6px;
+            DpiInput {
+                value: root.value;
+                changed(v) => { root.value = v; root.changed(); }
+            }
+            Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: bottom; }
+            Text { text: "TYPE + ENTER"; color: Theme.dim; font-size: 8px; font-weight: 700; vertical-alignment: bottom; }
         }
         GameSlider {
             value: root.value * 1.0;
@@ -516,8 +535,43 @@ component MouseBoard inherits Rectangle {
         border-radius: 3px;
         background: Theme.panel-3;
         border-width: 1px;
-        border-color: Theme.border;
+        border-color: root.selected-zone == 7 ? Theme.accent : Theme.border;
     }
+    Rectangle {
+        x: 55px;
+        y: 28px;
+        width: 52px;
+        height: 64px;
+        border-radius: 18px;
+        background: #ffffff05;
+        border-width: 1px;
+        border-color: #ffffff12;
+    }
+    Rectangle {
+        x: 113px;
+        y: 28px;
+        width: 52px;
+        height: 64px;
+        border-radius: 18px;
+        background: #ffffff05;
+        border-width: 1px;
+        border-color: #ffffff12;
+    }
+    Rectangle {
+        x: 122px;
+        y: 0px;
+        width: 6px;
+        height: 14px;
+        border-radius: 3px;
+        background: Theme.panel-3;
+    }
+    Rectangle { x: 30px; y: 204px; width: 8px; height: 1px; background: #ffffff18; }
+    Rectangle { x: 30px; y: 210px; width: 8px; height: 1px; background: #ffffff18; }
+    Rectangle { x: 30px; y: 216px; width: 8px; height: 1px; background: #ffffff18; }
+    Rectangle { x: 212px; y: 204px; width: 8px; height: 1px; background: #ffffff18; }
+    Rectangle { x: 212px; y: 210px; width: 8px; height: 1px; background: #ffffff18; }
+    Rectangle { x: 212px; y: 216px; width: 8px; height: 1px; background: #ffffff18; }
+    Text { x: 88px; y: 288px; text: "SENSEI 310"; color: Theme.dim; font-size: 7px; font-weight: 700; letter-spacing: 1px; }
     Rectangle {
         x: 100px;
         y: 174px;
@@ -556,13 +610,37 @@ component MouseBoard inherits Rectangle {
         border-width: 1px;
         border-color: root.selected-zone == 4 ? Theme.accent : Theme.border;
     }
-    Text { x: 18px; y: 306px; text: "SIDE"; color: Theme.dim; font-size: 8px; font-weight: 700; }
+    Rectangle {
+        x: 207px;
+        y: 136px;
+        width: 11px;
+        height: 28px;
+        border-radius: 4px;
+        background: Theme.panel-3;
+        border-width: 1px;
+        border-color: root.selected-zone == 5 ? Theme.accent : Theme.border;
+    }
+    Rectangle {
+        x: 207px;
+        y: 172px;
+        width: 11px;
+        height: 28px;
+        border-radius: 4px;
+        background: Theme.panel-3;
+        border-width: 1px;
+        border-color: root.selected-zone == 6 ? Theme.accent : Theme.border;
+    }
+    Text { x: 14px; y: 306px; text: "BACK/FWD"; color: Theme.dim; font-size: 7px; font-weight: 700; }
+    Text { x: 208px; y: 306px; text: "PGDN/PGUP"; color: Theme.dim; font-size: 7px; font-weight: 700; }
     Text { x: 104px; y: 306px; text: "LOGO"; color: Theme.dim; font-size: 8px; font-weight: 700; }
     Text { x: 108px; y: 16px; text: "WHEEL"; color: Theme.dim; font-size: 8px; font-weight: 700; }
     TouchArea { x: 104px; y: 28px; width: 46px; height: 64px; mouse-cursor: pointer; clicked => { root.zone(2); } }
     TouchArea { x: 86px; y: 158px; width: 80px; height: 80px; mouse-cursor: pointer; clicked => { root.zone(1); } }
     TouchArea { x: 14px; y: 124px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(3); } }
     TouchArea { x: 14px; y: 164px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(4); } }
+    TouchArea { x: 200px; y: 124px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(5); } }
+    TouchArea { x: 200px; y: 164px; width: 32px; height: 44px; mouse-cursor: pointer; clicked => { root.zone(6); } }
+    TouchArea { x: 105px; y: 84px; width: 30px; height: 20px; mouse-cursor: pointer; clicked => { root.zone(7); } }
 }
 
 export component AppWindow inherits Window {
@@ -905,7 +983,12 @@ export component AppWindow inherits Window {
                                 HorizontalBox {
                                     spacing: 6px;
                                     Text { text: "CURRENT"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
-                                    Text { text: "\{root.current-dpi}"; color: Theme.accent; font-size: 22px; font-weight: 800; }
+                                    DpiInput {
+                                        value: root.current-dpi;
+                                        input-width: 130px;
+                                        text-size: 24px;
+                                        changed(v) => { root.current-dpi = v; }
+                                    }
                                     Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: bottom; }
                                 }
                                 HorizontalBox {
@@ -982,67 +1065,70 @@ export component AppWindow inherits Window {
                         }
                         if root.sensei-page == 2 : VerticalBox {
                             spacing: 16px;
-                        SectionLabel { text: "BUTTONS"; }
-                        HorizontalBox {
-                            spacing: 20px;
-                            MouseBoard {
-                                selected-zone <=> root.mouse-zone;
-                                logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                zone(z) => {
-                                    root.mouse-zone = z;
-                                    if z == 3 { root.button-index = 4; }
-                                    if z == 4 { root.button-index = 5; }
+                            SectionLabel { text: "BUTTONS"; }
+                            HorizontalBox {
+                                spacing: 16px;
+                                MouseBoard {
+                                    selected-zone <=> root.mouse-zone;
+                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    zone(z) => {
+                                        root.mouse-zone = z;
+                                        if z == 3 { root.button-index = 4; }
+                                        if z == 4 { root.button-index = 5; }
+                                        if z == 5 { root.button-index = 6; }
+                                        if z == 6 { root.button-index = 7; }
+                                        if z == 7 { root.button-index = 8; }
+                                    }
+                                }
+                                Panel {
+                                    VerticalBox {
+                                        padding: 14px;
+                                        spacing: 8px;
+                                        Text { text: "Choose a button, then its action."; color: Theme.muted; font-size: 11px; }
+                                        HorizontalBox {
+                                            spacing: 6px;
+                                            ButtonCell { label: "LEFT"; selected: root.button-index == 1; horizontal-stretch: 1; clicked => { root.button-index = 1; } }
+                                            ButtonCell { label: "RIGHT"; selected: root.button-index == 2; horizontal-stretch: 1; clicked => { root.button-index = 2; } }
+                                            ButtonCell { label: "MIDDLE"; selected: root.button-index == 3; horizontal-stretch: 1; clicked => { root.button-index = 3; } }
+                                            ButtonCell { label: "BACK"; selected: root.button-index == 4; horizontal-stretch: 1; clicked => { root.button-index = 4; } }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 6px;
+                                            ButtonCell { label: "FORWARD"; selected: root.button-index == 5; horizontal-stretch: 1; clicked => { root.button-index = 5; } }
+                                            ButtonCell { label: "PAGE DN"; selected: root.button-index == 6; horizontal-stretch: 1; clicked => { root.button-index = 6; } }
+                                            ButtonCell { label: "PAGE UP"; selected: root.button-index == 7; horizontal-stretch: 1; clicked => { root.button-index = 7; } }
+                                            ButtonCell { label: "DPI"; selected: root.button-index == 8; horizontal-stretch: 1; clicked => { root.button-index = 8; } }
+                                        }
+                                        Rectangle { height: 1px; background: Theme.border; }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            Text { text: "ACTION"; color: Theme.muted; font-size: 10px; font-weight: 800; vertical-alignment: center; }
+                                            ComboBox {
+                                                model: ["Keyboard key", "Mouse button", "DPI switch", "Disabled"];
+                                                current-index <=> root.button-kind;
+                                                width: 160px;
+                                                accessible-label: "Side button action";
+                                            }
+                                            Text { text: "USAGE / BUTTON"; color: Theme.muted; font-size: 10px; font-weight: 800; vertical-alignment: center; }
+                                            SpinBox {
+                                                width: 96px;
+                                                minimum: 1;
+                                                maximum: 255;
+                                                value <=> root.button-value;
+                                                enabled: root.button-kind == 0 || root.button-kind == 1;
+                                                accessible-label: "Keyboard usage or mouse button";
+                                            }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            Rectangle { horizontal-stretch: 1; }
+                                            GameButton { label: "SEND MAP"; primary: true; btn-width: 116px; btn-height: 32px; enabled: !root.busy; clicked => { root.send-button(); } }
+                                            GameButton { label: "DEFAULT"; ghost: true; btn-width: 96px; btn-height: 32px; enabled: !root.busy; clicked => { root.reset-button(); } }
+                                        }
+                                    }
                                 }
                             }
-                        Panel {
-                            VerticalBox {
-                                padding: 16px;
-                                spacing: 10px;
-                                Text {
-                                    text: "Select a side button, choose an action, then send the full eight-button map.";
-                                    color: Theme.muted;
-                                    font-size: 11px;
-                                }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    ButtonCell { label: "LEFT"; selected: root.button-index == 1; clicked => { root.button-index = 1; } }
-                                    ButtonCell { label: "RIGHT"; selected: root.button-index == 2; clicked => { root.button-index = 2; } }
-                                    ButtonCell { label: "MIDDLE"; selected: root.button-index == 3; clicked => { root.button-index = 3; } }
-                                    ButtonCell { label: "BACK"; selected: root.button-index == 4; clicked => { root.button-index = 4; } }
-                                }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    ButtonCell { label: "FORWARD"; selected: root.button-index == 5; clicked => { root.button-index = 5; } }
-                                    ButtonCell { label: "PAGE DN"; selected: root.button-index == 6; clicked => { root.button-index = 6; } }
-                                    ButtonCell { label: "PAGE UP"; selected: root.button-index == 7; clicked => { root.button-index = 7; } }
-                                    ButtonCell { label: "DPI"; selected: root.button-index == 8; clicked => { root.button-index = 8; } }
-                                }
-                                HorizontalBox {
-                                    spacing: 10px;
-                                    Text { text: "ACTION"; color: Theme.muted; font-size: 10px; font-weight: 800; vertical-alignment: center; }
-                                    ComboBox {
-                                        model: ["Keyboard key", "Mouse button", "DPI switch", "Disabled"];
-                                        current-index <=> root.button-kind;
-                                        width: 150px;
-                                        accessible-label: "Side button action";
-                                    }
-                                    Text { text: "USAGE / BUTTON"; color: Theme.muted; font-size: 10px; font-weight: 800; vertical-alignment: center; }
-                                    SpinBox {
-                                        width: 96px;
-                                        minimum: 1;
-                                        maximum: 255;
-                                        value <=> root.button-value;
-                                        enabled: root.button-kind == 0 || root.button-kind == 1;
-                                        accessible-label: "Keyboard usage or mouse button";
-                                    }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    GameButton { label: "SEND MAP"; primary: true; btn-width: 116px; enabled: !root.busy; clicked => { root.send-button(); } }
-                                    GameButton { label: "DEFAULT"; ghost: true; btn-width: 96px; enabled: !root.busy; clicked => { root.reset-button(); } }
-                                }
-                            }
-                        }
-                        }
                         }
                     }
 
