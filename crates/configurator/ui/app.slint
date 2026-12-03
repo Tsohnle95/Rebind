@@ -785,7 +785,7 @@ export component AppWindow inherits Window {
                                 padding: 12px;
                                 spacing: 8px;
                                 Text {
-                                    text: "Bind each firmware G-key to a single key. The listener runs only while started and restores hardware input mode on stop.";
+                                    text: "Pick targets, then press START G-KEY REMAP. The footer Apply changes lighting only; it does not start G-key binding.";
                                     color: Theme.muted;
                                     font-size: 10px;
                                 }
@@ -1022,7 +1022,7 @@ export component AppWindow inherits Window {
                     clicked => { root.undo(); }
                 }
                 GameButton {
-                    label: "APPLY";
+                    label: root.is-k95 ? "APPLY LIGHTING" : "APPLY";
                     primary: true;
                     btn-width: 138px;
                     enabled: root.has-selection && !root.busy;
