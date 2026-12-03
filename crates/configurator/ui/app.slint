@@ -309,6 +309,7 @@ component DpiCard inherits Panel {
     in property <bool> active;
     in-out property <int> value;
     callback changed;
+    callback apply-preset(int);
 
     VerticalBox {
         padding: 14px;
@@ -324,6 +325,7 @@ component DpiCard inherits Panel {
                 letter-spacing: 1px;
             }
             Rectangle { horizontal-stretch: 1; }
+            GameButton { label: "USE"; ghost: true; btn-width: 58px; btn-height: 24px; clicked => { root.apply-preset(root.value); } }
             if root.active : Rectangle {
                 width: 62px;
                 height: 22px;
@@ -1051,10 +1053,10 @@ export component AppWindow inherits Window {
                             }
                             VerticalBox {
                                 spacing: 14px;
-                                DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } }
-                                DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } }
-                                if root.preset-count >= 3 : DpiCard { title: "PRESET 3"; value <=> root.dpi3; active: false; changed => { root.dirty = true; root.edit-changed(); } }
-                                if root.preset-count >= 4 : DpiCard { title: "PRESET 4"; value <=> root.dpi4; active: false; changed => { root.dirty = true; root.edit-changed(); } }
+                                DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                if root.preset-count >= 3 : DpiCard { title: "PRESET 3"; value <=> root.dpi3; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                if root.preset-count >= 4 : DpiCard { title: "PRESET 4"; value <=> root.dpi4; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
                                 HorizontalBox {
                                     spacing: 8px;
                                     GameButton {
@@ -1083,6 +1085,12 @@ export component AppWindow inherits Window {
                                             root.edit-changed();
                                         }
                                     }
+                                }
+                                Text {
+                                    text: "USE applies a preset to the mouse. Presets 3–4 are app-side; the mouse CPI button only cycles its two onboard presets.";
+                                    color: Theme.dim;
+                                    font-size: 9px;
+                                    wrap: word-wrap;
                                 }
                             }
                         }
