@@ -674,9 +674,23 @@ fn main() -> Result<(), slint::PlatformError> {
         },
     );
 
+    let stray_timer = slint::Timer::default();
+    let mut stray_ticks = 0u32;
+    stray_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(1_000),
+        move || {
+            if stray_ticks >= 5 {
+                return;
+            }
+            stray_ticks += 1;
+            close_stray_windows();
+        },
+    );
     let result = ui.run();
     drop(readback_timer);
     drop(placement_watchdog);
+    drop(stray_timer);
     state
         .lock()
         .unwrap()
@@ -1470,6 +1484,32 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
             .into(),
     );
 }
+
+/// Slint/winit can leave an empty-title 500x500 helper window when the app is
+/// launched as a bundle. Close only that window; the titled main window and any
+/// smaller popups are left alone.
+#[cfg(target_os = "macos")]
+fn close_stray_windows() {
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::MainThreadMarker;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    for window in app.windows().iter() {
+        if !window.title().to_string().is_empty() {
+            continue;
+        }
+        let frame = window.frame();
+        if frame.size.width <= 520.0 && frame.size.height <= 520.0 {
+            window.orderOut(None);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn close_stray_windows() {}
 
 #[cfg(target_os = "macos")]
 fn list_screens() -> Vec<(String, f64, f64, f64, f64)> {
