@@ -1522,6 +1522,7 @@ fn install_callbacks(
                 6 => ui.set_g6_macro(target_name.into()),
                 _ => {}
             }
+            ui.set_binding_current(format!("G{source_g} → {target_name}").into());
             ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
             ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
             ui.invoke_start_g_remap();
@@ -1538,6 +1539,14 @@ fn install_callbacks(
             Ok(()) => {
                 bind_counter.fetch_add(1, Ordering::Relaxed);
                 bind_state.lock().unwrap().busy = true;
+                ui.set_binding_current(
+                    format!(
+                        "{} → {} (host-only)",
+                        ui.get_selected_key_label(),
+                        target_name
+                    )
+                    .into(),
+                );
                 ui.set_bind_result(
                     format!(
                         "{} bound to {} (host-only)",
@@ -1556,6 +1565,87 @@ fn install_callbacks(
                 );
             }
             Err(_) => ui.set_status("Worker busy; key not bound.".into()),
+        }
+    });
+
+    let refresh_ui = ui.as_weak();
+    let refresh_state = Arc::clone(state);
+    ui.on_refresh_binding(move || {
+        let Some(ui) = refresh_ui.upgrade() else {
+            return;
+        };
+        let usage = u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0);
+        let g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
+        let _ = &refresh_state;
+        let text = if g > 0 {
+            let expression = match g {
+                1 => ui.get_g1_macro().to_string(),
+                2 => ui.get_g2_macro().to_string(),
+                3 => ui.get_g3_macro().to_string(),
+                4 => ui.get_g4_macro().to_string(),
+                5 => ui.get_g5_macro().to_string(),
+                6 => ui.get_g6_macro().to_string(),
+                _ => String::new(),
+            };
+            if expression.is_empty() || expression == "text:" {
+                "Not bound".to_string()
+            } else {
+                expression
+            }
+        } else if usage > 0 {
+            match peripheral_host::hostkeymap::mapping_for_source(usage) {
+                Ok(Some(mapping)) => format!(
+                    "{} → {}",
+                    gkey::name_for_usage(usage as u16),
+                    gkey::name_for_usage(mapping.dst_usage() as u16)
+                ),
+                _ => "Not bound".to_string(),
+            }
+        } else {
+            "Not bound".to_string()
+        };
+        ui.set_binding_current(text.into());
+    });
+
+    let clear_ui = ui.as_weak();
+    let clear_state = Arc::clone(state);
+    let clear_tx = commands.clone();
+    let clear_counter = Arc::clone(worker_commands);
+    ui.on_clear_keybind(move || {
+        let Some(ui) = clear_ui.upgrade() else {
+            return;
+        };
+        let g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
+        if g > 0 {
+            match g {
+                1 => ui.set_g1_macro("text:".into()),
+                2 => ui.set_g2_macro("text:".into()),
+                3 => ui.set_g3_macro("text:".into()),
+                4 => ui.set_g4_macro("text:".into()),
+                5 => ui.set_g5_macro("text:".into()),
+                6 => ui.set_g6_macro("text:".into()),
+                _ => {}
+            }
+            ui.set_binding_current("Not bound".into());
+            ui.set_bind_result(format!("G{g} binding cleared").into());
+            ui.invoke_start_g_remap();
+            return;
+        }
+        let usage = u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0);
+        if usage == 0 {
+            ui.set_status("Select a key first.".into());
+            return;
+        }
+        let label = ui.get_selected_key_label();
+        match clear_tx.try_send(Command::K95Unmap { src: usage }) {
+            Ok(()) => {
+                clear_counter.fetch_add(1, Ordering::Relaxed);
+                clear_state.lock().unwrap().busy = true;
+                ui.set_binding_current("Not bound".into());
+                ui.set_bind_result(format!("{label} keybind cleared").into());
+                ui.set_status(format!("Clearing the binding for {label}...").into());
+            }
+            Err(_) => ui.set_status("Worker busy; binding not cleared.".into()),
         }
     });
 

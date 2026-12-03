@@ -248,6 +248,51 @@ pub fn apply(new: &[KeyMapping]) -> Result<Vec<KeyMapping>, String> {
     Ok(canonical)
 }
 
+/// Current target for a source usage, if any.
+#[cfg(target_os = "macos")]
+pub fn mapping_for_source(src_usage: u32) -> Result<Option<KeyMapping>, String> {
+    Ok(read_mappings()?
+        .into_iter()
+        .find(|mapping| mapping.src_usage() == src_usage))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn mapping_for_source(_src_usage: u32) -> Result<Option<KeyMapping>, String> {
+    Err("host key remapping is implemented for macOS only".into())
+}
+
+/// Remove only this app's mapping(s) whose source is `src_usage`.
+#[cfg(target_os = "macos")]
+pub fn remove_source(src_usage: u32) -> Result<bool, String> {
+    let mut owned = load_owned()?;
+    let current = read_mappings()?;
+    let doomed: Vec<KeyMapping> = owned
+        .mappings
+        .iter()
+        .copied()
+        .filter(|mapping| mapping.src_usage() == src_usage)
+        .collect();
+    if doomed.is_empty() {
+        return Ok(false);
+    }
+    let remaining: Vec<KeyMapping> = current
+        .iter()
+        .filter(|mapping| !doomed.iter().any(|doomed| same_mapping(doomed, mapping)))
+        .copied()
+        .collect();
+    write_mappings(&remaining)?;
+    owned
+        .mappings
+        .retain(|mapping| mapping.src_usage() != src_usage);
+    save_owned(&owned)?;
+    Ok(true)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn remove_source(_src_usage: u32) -> Result<bool, String> {
+    Err("host key remapping is implemented for macOS only".into())
+}
+
 /// Remove every mapping this app created. Returns how many were removed.
 pub fn restore() -> Result<usize, String> {
     let owned = load_owned()?;

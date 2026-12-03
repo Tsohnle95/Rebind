@@ -52,6 +52,9 @@ pub enum Command {
         dst: u32,
     },
     K95MapReset,
+    K95Unmap {
+        src: u32,
+    },
     K95ScanStart {
         control_path: String,
         keyboard_path: String,
@@ -195,6 +198,10 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             }
             Command::K95MapReset => {
                 let event = k95_map_reset();
+                let _ = tx.send(event);
+            }
+            Command::K95Unmap { src } => {
+                let event = k95_unmap(src);
                 let _ = tx.send(event);
             }
             Command::K95ScanStart {
@@ -921,6 +928,53 @@ fn scan_gkeys(
     let _ = tx.send(event(
         "G-key scan/remap stopped; hardware input mode restored.".into(),
     ));
+}
+
+#[cfg(target_os = "macos")]
+fn k95_unmap(src: u32) -> Event {
+    use peripheral_host::hostkeymap;
+    match hostkeymap::remove_source(src) {
+        Ok(true) => Event {
+            model: Model::K95Platinum,
+            ok: true,
+            message: format!("Cleared the host binding for usage {src:#04x}."),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            readback: None,
+        },
+        Ok(false) => Event {
+            model: Model::K95Platinum,
+            ok: true,
+            message: format!("Usage {src:#04x} had no app-owned host binding."),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            readback: None,
+        },
+        Err(error) => Event {
+            model: Model::K95Platinum,
+            ok: false,
+            message: format!("clearing the binding failed: {error}"),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            readback: None,
+        },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn k95_unmap(_src: u32) -> Event {
+    Event {
+        model: Model::K95Platinum,
+        ok: false,
+        message: "host key mapping is macOS-only".into(),
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+    }
 }
 
 fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
