@@ -225,6 +225,15 @@ impl AppState {
         Ok(())
     }
 
+    fn set_gkey_action(&mut self, index: usize, action: gkey::GAction) -> Result<(), String> {
+        if index >= 6 {
+            return Err("G-key index out of range".into());
+        }
+        let mut actions = self.gkey_actions.clone();
+        actions[index] = action;
+        self.save_gkey_actions(actions)
+    }
+
     fn load_profile_named(&mut self, name: &str) -> Result<(), String> {
         let model = self
             .selected_model()
@@ -408,15 +417,15 @@ fn apply_captured_key(
         target.usage, target.g
     ));
     if target.g > 0 {
-        match target.g {
-            1 => ui.set_g1_macro(name.into()),
-            2 => ui.set_g2_macro(name.into()),
-            3 => ui.set_g3_macro(name.into()),
-            4 => ui.set_g4_macro(name.into()),
-            5 => ui.set_g5_macro(name.into()),
-            6 => ui.set_g6_macro(name.into()),
-            _ => {}
+        let action = gkey::GAction::Key { usage };
+        {
+            let mut guard = state.lock().unwrap();
+            if let Err(error) = guard.set_gkey_action(target.g - 1, action) {
+                ui.set_bind_result(format!("G{} not saved: {error}", target.g).into());
+                return;
+            }
         }
+        sync_gkey_fields(ui, state);
         ui.set_binding_current(format!("G{} → {name}", target.g).into());
         ui.set_bind_result(format!("G{} bound to {name}", target.g).into());
         ui.invoke_start_g_remap();
@@ -855,6 +864,16 @@ fn main() -> Result<(), slint::PlatformError> {
         println!("self-check: window shown, inventory applied, worker joined");
     }
     result
+}
+
+fn sync_gkey_fields(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
+    let actions = state.lock().unwrap().gkey_actions.clone();
+    ui.set_g1_macro(actions[0].expression().into());
+    ui.set_g2_macro(actions[1].expression().into());
+    ui.set_g3_macro(actions[2].expression().into());
+    ui.set_g4_macro(actions[3].expression().into());
+    ui.set_g5_macro(actions[4].expression().into());
+    ui.set_g6_macro(actions[5].expression().into());
 }
 
 fn install_callbacks(
@@ -1550,15 +1569,16 @@ fn install_callbacks(
             "click-bind source_usage={source_usage:#x} source_g={source_g} target={target_name}"
         ));
         if source_g > 0 {
-            match source_g {
-                1 => ui.set_g1_macro(target_name.into()),
-                2 => ui.set_g2_macro(target_name.into()),
-                3 => ui.set_g3_macro(target_name.into()),
-                4 => ui.set_g4_macro(target_name.into()),
-                5 => ui.set_g5_macro(target_name.into()),
-                6 => ui.set_g6_macro(target_name.into()),
-                _ => {}
+            let action = gkey::GAction::Key { usage: target };
+            {
+                let mut state = bind_state.lock().unwrap();
+                if let Err(error) = state.set_gkey_action(source_g - 1, action) {
+                    ui.set_bind_result(format!("G{source_g} not saved: {error}").into());
+                    ui.set_status(format!("G{source_g} not saved: {error}").into());
+                    return;
+                }
             }
+            sync_gkey_fields(&ui, &bind_state);
             ui.set_binding_current(format!("G{source_g} → {target_name}").into());
             ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
             ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
@@ -1654,15 +1674,17 @@ fn install_callbacks(
         };
         let g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
         if g > 0 {
-            match g {
-                1 => ui.set_g1_macro("text:".into()),
-                2 => ui.set_g2_macro("text:".into()),
-                3 => ui.set_g3_macro("text:".into()),
-                4 => ui.set_g4_macro("text:".into()),
-                5 => ui.set_g5_macro("text:".into()),
-                6 => ui.set_g6_macro("text:".into()),
-                _ => {}
+            let action = gkey::GAction::Text {
+                text: String::new(),
+            };
+            {
+                let mut state = clear_state.lock().unwrap();
+                if let Err(error) = state.set_gkey_action(g - 1, action) {
+                    ui.set_bind_result(format!("G{g} not cleared: {error}").into());
+                    return;
+                }
             }
+            sync_gkey_fields(&ui, &clear_state);
             ui.set_binding_current("Not bound".into());
             ui.set_bind_result(format!("G{g} binding cleared").into());
             ui.invoke_start_g_remap();
@@ -2350,6 +2372,59 @@ mod tests {
         app.save_gkey_actions(full.clone()).unwrap();
         let reopened = AppState::new_at(dir);
         assert_eq!(reopened.gkey_actions, full);
+    }
+
+    #[test]
+    fn setting_one_g_slot_does_not_touch_the_others() {
+        let dir = temp_dir("gkeys-isolated");
+        let mut app = AppState::new_at(dir.clone());
+
+        app.set_gkey_action(0, gkey::GAction::Key { usage: 75 })
+            .unwrap(); // G1 -> PageUp
+        app.set_gkey_action(1, gkey::GAction::Key { usage: 78 })
+            .unwrap(); // G2 -> PageDown
+        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 75 });
+        assert_eq!(app.gkey_actions[1], gkey::GAction::Key { usage: 78 });
+        assert_eq!(app.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+
+        // Setting G2 again must not rewrite G1.
+        app.set_gkey_action(1, gkey::GAction::Key { usage: 75 })
+            .unwrap();
+        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 75 });
+        assert_eq!(app.gkey_actions[1], gkey::GAction::Key { usage: 75 });
+        assert_eq!(app.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+
+        let reopened = AppState::new_at(dir);
+        assert_eq!(reopened.gkey_actions[0], gkey::GAction::Key { usage: 75 });
+        assert_eq!(reopened.gkey_actions[1], gkey::GAction::Key { usage: 75 });
+        assert_eq!(reopened.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+    }
+
+    #[test]
+    fn clearing_one_g_slot_does_not_touch_the_others() {
+        let dir = temp_dir("gkeys-clear-isolated");
+        let mut app = AppState::new_at(dir.clone());
+        app.set_gkey_action(0, gkey::GAction::Key { usage: 75 })
+            .unwrap();
+        app.set_gkey_action(1, gkey::GAction::Key { usage: 78 })
+            .unwrap();
+        app.set_gkey_action(
+            0,
+            gkey::GAction::Text {
+                text: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            app.gkey_actions[0],
+            gkey::GAction::Text {
+                text: String::new()
+            }
+        );
+        assert_eq!(app.gkey_actions[1], gkey::GAction::Key { usage: 78 });
+        assert_eq!(app.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+        let reopened = AppState::new_at(dir);
+        assert_eq!(reopened.gkey_actions[1], gkey::GAction::Key { usage: 78 });
     }
 
     #[test]
