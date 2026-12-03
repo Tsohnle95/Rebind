@@ -363,6 +363,8 @@ component DpiCard inherits Panel {
             spacing: 6px;
             DpiInput {
                 value: root.value;
+                input-width: 170px;
+                text-size: 32px;
                 changed(v) => { root.value = v; root.changed(); }
             }
             Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: bottom; }
@@ -730,7 +732,7 @@ export component AppWindow inherits Window {
     in-out property <string> g4-macro: "a";
     in-out property <string> g5-macro: "a";
     in-out property <string> g6-macro: "a";
-    in-out property <int> sensei-page: 0;
+    in-out property <int> sensei-page: 1;
     in-out property <int> k95-page: 0;
     in-out property <string> selected-key-label: "A";
     in-out property <int> selected-key-usage: 4;
@@ -997,50 +999,6 @@ export component AppWindow inherits Window {
                     padding: 18px;
                     spacing: 13px;
 
-                    Panel {
-                        HorizontalBox {
-                            padding: 14px;
-                            spacing: 14px;
-                            DeviceGlyph { mouse: root.is-sensei; }
-                            VerticalBox {
-                                spacing: 3px;
-                                Text {
-                                    text: root.has-selection ? root.device-title : "NO DEVICE SELECTED";
-                                    color: Theme.text;
-                                    font-size: 21px;
-                                    font-weight: 800;
-                                }
-                                Text {
-                                    text: root.has-selection ? "USB CONNECTED  ·  READY FOR COMMANDS" : "Pick a device on the left to begin";
-                                    color: root.has-selection ? Theme.success : Theme.dim;
-                                    font-size: 10px;
-                                    font-weight: 700;
-                                    letter-spacing: 1px;
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            if root.is-sensei : VerticalBox {
-                                spacing: 3px;
-                                HorizontalBox {
-                                    spacing: 6px;
-                                    Text { text: "CURRENT"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
-                                    DpiInput {
-                                        value: root.current-dpi;
-                                        input-width: 100px;
-                                        text-size: 22px;
-                                        changed(v) => { root.current-dpi = v; }
-                                    }
-                                    Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: bottom; }
-                                }
-                                HorizontalBox {
-                                    spacing: 6px;
-                                    GameButton { label: "READ"; ghost: true; btn-width: 82px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
-                                    GameButton { label: "SET CURRENT"; primary: true; btn-width: 116px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
-                                }
-                            }
-                        }
-                    }
-
                     if root.is-sensei : VerticalBox {
                         spacing: 16px;
                         HorizontalBox {
@@ -1071,6 +1029,26 @@ export component AppWindow inherits Window {
                         if root.sensei-page == 1 : VerticalBox {
                             spacing: 16px;
                         SectionLabel { text: "SENSITIVITY"; }
+                        HorizontalBox {
+                            spacing: 10px;
+                            VerticalBox {
+                                spacing: 2px;
+                                Text { text: "CURRENT DPI"; color: Theme.muted; font-size: 9px; font-weight: 800; }
+                                HorizontalBox {
+                                    spacing: 6px;
+                                    DpiInput {
+                                        value: root.current-dpi;
+                                        input-width: 118px;
+                                        text-size: 20px;
+                                        changed(v) => { root.current-dpi = v; }
+                                    }
+                                    Text { text: "DPI"; color: Theme.dim; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            GameButton { label: "READ"; ghost: true; btn-width: 82px; btn-height: 30px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                            GameButton { label: "SET CURRENT"; primary: true; btn-width: 116px; btn-height: 30px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                        }
                         HorizontalBox {
                             spacing: 20px;
                             MouseBoard {
