@@ -1101,30 +1101,6 @@ export component AppWindow inherits Window {
                                         Text { text: "Click a side button, or any button on the mouse."; color: Theme.muted; font-size: 11px; }
                                         Rectangle {
                                             height: 360px;
-                                            Path {
-                                                x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 150 150 L 180 150";
-                                                stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot;
-                                                stroke-width: 2px;
-                                            }
-                                            Path {
-                                                x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 150 183 L 180 183";
-                                                stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot;
-                                                stroke-width: 2px;
-                                            }
-                                            Path {
-                                                x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 350 150 L 300 150";
-                                                stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot;
-                                                stroke-width: 2px;
-                                            }
-                                            Path {
-                                                x: 0; y: 0; width: 500px; height: 360px;
-                                                commands: "M 350 183 L 300 183";
-                                                stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot;
-                                                stroke-width: 2px;
-                                            }
                                             Rectangle { x: 178px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
                                             Rectangle { x: 178px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
                                             Rectangle { x: 298px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
@@ -1147,22 +1123,22 @@ export component AppWindow inherits Window {
                                                     if z == 9 { root.button-index = 2; }
                                                 }
                                             }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 150 150 L 180 150"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 150 183 L 180 183"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 350 150 L 300 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; commands: "M 350 183 L 300 183"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Rectangle { x: 172px; y: 128px; width: 24px; height: 44px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
-                                            Rectangle { x: 168px; y: 164px; width: 24px; height: 42px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
-                                            Rectangle { x: 294px; y: 128px; width: 24px; height: 44px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
-                                            Rectangle { x: 298px; y: 164px; width: 24px; height: 42px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 7 ? Theme.accent : transparent; }
-                                            Rectangle { x: 182px; y: 147px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 150 140 L 174 146"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 150 196 L 174 186"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 350 140 L 300 146"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 350 196 L 300 186"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                            Rectangle { x: 172px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
+                                            Rectangle { x: 168px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
+                                            Rectangle { x: 294px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
+                                            Rectangle { x: 298px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 7 ? Theme.accent : transparent; }
+                                            Rectangle { x: 182px; y: 145px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
                                             Rectangle { x: 178px; y: 181px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
-                                            Rectangle { x: 302px; y: 147px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
+                                            Rectangle { x: 302px; y: 145px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
                                             Rectangle { x: 306px; y: 181px; width: 7px; height: 7px; border-radius: 4px; background: root.button-index == 7 ? Theme.accent : Theme.border-hot; }
-                                            MouseCallout { x: 0; y: 130px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
-                                            MouseCallout { x: 0; y: 163px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
-                                            MouseCallout { x: 350px; y: 130px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
-                                            MouseCallout { x: 350px; y: 163px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
+                                            MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
+                                            MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
+                                            MouseCallout { x: 350px; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
+                                            MouseCallout { x: 350px; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
                                         }
                                     }
                                 }
