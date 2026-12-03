@@ -361,11 +361,21 @@ component KeyCap inherits Rectangle {
     callback clicked;
 
     width: root.key-width;
-    height: 28px;
-    border-radius: 5px;
-    background: root.selected ? Theme.accent-soft : Theme.panel-2;
+    height: 30px;
+    border-radius: 6px;
+    background: root.selected ? Theme.accent-soft
+        : !root.available ? Theme.panel
+        : root.key-width > 40px ? Theme.panel-3
+        : Theme.panel-2;
     border-width: 1px;
-    border-color: root.selected ? Theme.accent : Theme.border;
+    border-color: root.selected ? Theme.accent : Theme.border-hot;
+    animate background { duration: 120ms; }
+    Rectangle {
+        y: parent.height - 4px;
+        height: 4px;
+        border-radius: 3px;
+        background: #00000055;
+    }
     Text {
         text: root.label;
         color: root.selected ? Theme.accent : (root.available ? Theme.text : Theme.dim);
@@ -904,9 +914,8 @@ export component AppWindow inherits Window {
                             spacing: 16px;
                         Panel {
                             VerticalBox {
-                                padding: 12px;
-                                spacing: 6px;
-                                Rectangle { height: 1px; background: Theme.border; }
+                                padding: 10px;
+                                spacing: 4px;
                                 HorizontalBox {
                                     spacing: 8px;
                                     SectionLabel { text: "KEY INSPECTOR"; }
@@ -928,12 +937,6 @@ export component AppWindow inherits Window {
                                         GameButton { label: "BIND KEY"; primary: true; btn-width: 104px; btn-height: 30px; enabled: !root.busy; clicked => { root.bind-key(); } }
                                         GameButton { label: "RESET HOST MAPS"; ghost: true; btn-width: 142px; btn-height: 30px; enabled: !root.busy; clicked => { root.reset-host-mappings(); } }
                                     }
-                                    Text {
-                                        text: "Host-only: applies immediately and ends when the keyboard reconnects. It does not change firmware; reset removes only mappings this app owns.";
-                                        color: Theme.dim;
-                                        font-size: 9px;
-                                        wrap: word-wrap;
-                                    }
                                 }
                                 if root.selected-key-g > 0 : VerticalBox {
                                     spacing: 6px;
@@ -950,12 +953,6 @@ export component AppWindow inherits Window {
                                         GameButton { label: "STOP"; ghost: true; btn-width: 80px; btn-height: 30px; enabled: root.g-remap-active; clicked => { root.stop-g-remap(); } }
                                         Text { text: root.g-remap-text; color: root.g-remap-active ? Theme.accent : Theme.dim; font-size: 9px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                                     }
-                                    Text {
-                                        text: "Key, chord, text: or comma-separated steps. SET activates the listener; STOP restores hardware input mode.";
-                                        color: Theme.dim;
-                                        font-size: 9px;
-                                        wrap: word-wrap;
-                                    }
                                 }
                             }
                         }
@@ -967,21 +964,22 @@ export component AppWindow inherits Window {
                                 spacing: 4px;
                                 HorizontalBox {
                                     spacing: 8px;
-                                    Text { text: "Click a key, choose a target, then BIND KEY."; color: Theme.muted; font-size: 10px; }
+                                    Text { text: "The keyboard is the control surface. Select a key above to edit it."; color: Theme.muted; font-size: 10px; }
                                     Rectangle { horizontal-stretch: 1; }
-                                    Text { text: "G1–G6 are firmware macro keys"; color: Theme.warning; font-size: 9px; font-weight: 700; }
+
                                 }
-                                HorizontalBox { spacing: 3px; for key in root.key-row1 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row2 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row3 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row4 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-row5 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
-                                HorizontalBox { spacing: 3px; for key in root.key-rowF : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; alignment: center; for key in root.key-row1 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; alignment: center; for key in root.key-row2 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; alignment: center; for key in root.key-row3 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; alignment: center; for key in root.key-row4 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; alignment: center; for key in root.key-row5 : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
+                                HorizontalBox { spacing: 3px; alignment: center; for key in root.key-rowF : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } } }
                                 HorizontalBox { spacing: 3px;
                                     for key in root.key-rowNav : KeyCap { label: key.label; key-width: key.key-width; available: key.available; selected: root.selected-key-usage == key.usage; clicked => { root.remap-source = key.usage; root.remap-source-label = key.label; root.selected-key-usage = key.usage; root.selected-key-label = key.label; root.selected-key-g = 0; } }
                                 }
                                 HorizontalBox {
                                     spacing: 8px;
+                                    alignment: center;
                                     Text { text: "G-KEYS"; color: Theme.warning; font-size: 9px; font-weight: 800; vertical-alignment: center; }
                                     for key in root.key-rowG : KeyCap { label: key.label; key-width: key.key-width; available: true; selected: root.selected-key-g == (key.usage - 119); clicked => { root.selected-key-g = key.usage - 119; root.selected-key-label = key.label; root.selected-key-usage = 0; } }
                                     Text { text: "firmware macro keys"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
