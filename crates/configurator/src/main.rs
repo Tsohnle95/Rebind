@@ -459,7 +459,7 @@ fn install_key_capture(
 
     unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-            NSEventMask::KeyDown,
+            NSEventMask::KeyDown | NSEventMask::FlagsChanged,
             &RcBlock::new(move |event: NonNull<NSEvent>| {
                 if active.swap(false, Ordering::SeqCst) {
                     let _ = tx.send(event.as_ref().keyCode());
