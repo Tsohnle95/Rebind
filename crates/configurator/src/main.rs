@@ -1329,6 +1329,24 @@ fn install_callbacks(
         }
     });
 
+    let clear_button_ui = ui.as_weak();
+    let clear_button_state = Arc::clone(state);
+    let clear_button_tx = commands.clone();
+    let clear_button_counter = Arc::clone(worker_commands);
+    ui.on_clear_button(move || {
+        if let Some(ui) = clear_button_ui.upgrade() {
+            let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
+            apply_button_action(
+                &ui,
+                &clear_button_state,
+                &clear_button_tx,
+                &clear_button_counter,
+                index,
+                peripheral_core::sensei::ButtonAction::Disabled,
+            );
+        }
+    });
+
     let begin_button_ui = ui.as_weak();
     let begin_button_target = Arc::clone(button_capture);
     let begin_button_flag = Arc::clone(capture_active);

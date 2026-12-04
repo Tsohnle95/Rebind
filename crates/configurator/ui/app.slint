@@ -636,13 +636,15 @@ export component AppWindow inherits Window {
     in-out property <int> button-value: 4;
     in-out property <string> button-binding: "";
     in-out property <bool> button-capture-active: false;
+    in-out property <bool> button-card-open: true;
     callback refresh-button();
     callback begin-button-capture();
     callback cancel-button-capture();
     callback set-button-mouse(int);
     callback set-button-dpi();
     callback set-button-disabled();
-    changed button-index => { root.refresh-button(); }
+    callback clear-button();
+    changed button-index => { root.refresh-button(); root.button-card-open = true; }
     in-out property <int> kb-red: 0;
     in-out property <int> kb-green: 0;
     in-out property <int> kb-blue: 0;
@@ -1159,28 +1161,24 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                Panel {
+                                if root.button-card-open : Panel {
                                     width: 270px;
+                                    height: 280px;
                                     VerticalBox {
                                         padding: 16px;
                                         spacing: 10px;
-                                        Text { text: "BUTTON"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                        Text { text: root.button-label(root.button-index); color: Theme.accent; font-size: 17px; font-weight: 800; }
-                                        Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                        Text { text: root.button-binding; color: Theme.text; font-size: 15px; font-weight: 700; }
-                                        GameButton { label: "SET NEW BINDING"; primary: true; btn-width: 210px; btn-height: 34px; enabled: !root.busy; clicked => { root.begin-button-capture(); } }
-                                        Text { text: "Press a key on the keyboard to bind it."; color: Theme.dim; font-size: 9px; wrap: word-wrap; }
                                         HorizontalBox {
-                                            spacing: 6px;
-                                            GameButton { label: "MOUSE 1"; ghost: true; btn-width: 62px; btn-height: 28px; clicked => { root.set-button-mouse(1); } }
-                                            GameButton { label: "MOUSE 2"; ghost: true; btn-width: 62px; btn-height: 28px; clicked => { root.set-button-mouse(2); } }
-                                            GameButton { label: "DPI"; ghost: true; btn-width: 54px; btn-height: 28px; clicked => { root.set-button-dpi(); } }
-                                            GameButton { label: "OFF"; ghost: true; btn-width: 54px; btn-height: 28px; clicked => { root.set-button-disabled(); } }
+                                            spacing: 8px;
+                                            SectionLabel { text: "BUTTON BINDING"; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Text { text: root.button-label(root.button-index); color: Theme.accent; font-size: 13px; font-weight: 800; vertical-alignment: center; }
+                                            GameButton { label: "×"; ghost: true; btn-width: 28px; btn-height: 24px; clicked => { root.button-card-open = false; } }
                                         }
-                                        Rectangle { height: 1px; background: Theme.border; }
-                                        GameButton { label: "SEND MAP"; ghost: true; btn-width: 210px; btn-height: 34px; enabled: !root.busy; clicked => { root.send-button(); } }
-                                        GameButton { label: "DEFAULT"; ghost: true; btn-width: 210px; btn-height: 32px; enabled: !root.busy; clicked => { root.reset-button(); } }
-                                        Text { text: "Sends the complete eight-button map."; color: Theme.dim; font-size: 9px; wrap: word-wrap; }
+                                        Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
+                                        Text { text: root.button-binding; color: Theme.text; font-size: 17px; font-weight: 700; }
+                                        GameButton { label: "SET NEW BINDING"; primary: true; btn-width: 210px; btn-height: 34px; enabled: !root.busy; clicked => { root.begin-button-capture(); } }
+                                        GameButton { label: "CLEAR BINDING"; ghost: true; btn-width: 210px; btn-height: 32px; enabled: !root.busy; clicked => { root.clear-button(); } }
+                                        Text { text: "Click any button on the mouse, then press a key to bind it."; color: Theme.dim; font-size: 9px; wrap: word-wrap; }
                                     }
                                 }
                             }
