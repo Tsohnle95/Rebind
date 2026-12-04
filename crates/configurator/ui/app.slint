@@ -2729,20 +2729,33 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if root.bind-result != "" : Rectangle {
+                        // The bind result lives in a reserved, fixed-height
+                        // region. Showing the message only paints inside it, so
+                        // the keyboard diagram and the cards below never move.
+                        if root.inspector-open : Rectangle {
                             height: 42px;
+                            clip: true;
                             border-radius: Theme.radius-well;
-                            background: @linear-gradient(90deg, #7bd88f1f 0%, #7bd88f0a 100%);
-                            border-width: 1px;
+                            background: root.bind-result != "" ? @linear-gradient(90deg, #7bd88f1f 0%, #7bd88f0a 100%) : transparent;
+                            border-width: root.bind-result != "" ? 1px : 0px;
                             border-color: #7bd88f99;
                             Rectangle {
+                                visible: root.bind-result != "";
                                 x: 12px;
                                 y: 1px;
                                 width: max(parent.width - 24px, 0px);
                                 height: 1px;
                                 background: #7bd88f40;
                             }
-                            Text { text: root.bind-result; color: Theme.success; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
+                            Text {
+                                visible: root.bind-result != "";
+                                text: root.bind-result;
+                                color: Theme.success;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
                         }
                         SectionLabel { label: "KEYBOARD"; }
                         Rectangle {

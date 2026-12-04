@@ -83,6 +83,130 @@ struct GKeyFile {
     actions: Option<Vec<gkey::GAction>>,
 }
 
+/// One device row in a form that can be compared without touching Slint.
+///
+/// The generated `DeviceEntry` holds `SharedString`s (not `Send`), and handing
+/// Slint a fresh `ModelRc` resets the list view even when the content is
+/// identical. The cache therefore compares this plain snapshot and only builds
+/// the Slint model when something actually changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DeviceListEntry {
+    name: String,
+    detail: String,
+    ready: bool,
+    mouse: bool,
+}
+
+impl DeviceListEntry {
+    fn to_slint(&self) -> crate::DeviceEntry {
+        crate::DeviceEntry {
+            name: self.name.clone().into(),
+            detail: self.detail.clone().into(),
+            ready: self.ready,
+            mouse: self.mouse,
+        }
+    }
+}
+
+/// Every list `sync_ui` publishes, in plain Rust form.
+#[derive(Clone, Debug, PartialEq)]
+struct ModelSnapshot {
+    devices: Vec<DeviceListEntry>,
+    saved_profiles: Vec<String>,
+    saved_colors: Vec<Rgb>,
+    target_names: Vec<&'static str>,
+}
+
+/// The lists that actually changed during one publication pass.
+#[derive(Default)]
+struct PublishedChanges {
+    devices: Option<Vec<DeviceListEntry>>,
+    saved_profiles: Option<Vec<String>>,
+    saved_colors: Option<Vec<Rgb>>,
+    target_names: Option<Vec<&'static str>>,
+}
+
+impl PublishedChanges {
+    #[cfg(test)]
+    fn rebuilds(&self) -> usize {
+        [
+            self.devices.is_some(),
+            self.saved_profiles.is_some(),
+            self.saved_colors.is_some(),
+            self.target_names.is_some(),
+        ]
+        .into_iter()
+        .filter(|changed| *changed)
+        .count()
+    }
+}
+
+/// Last vector published to one Slint model property.
+///
+/// `publish` returns `Some(next)` only when the content differs, so the caller
+/// can skip `ModelRc` construction entirely. `rebuilds` counts real model
+/// rebuilds, which is what the steady-state test asserts stays at zero.
+struct Published<T> {
+    last: Option<Vec<T>>,
+    rebuilds: usize,
+}
+
+impl<T> Default for Published<T> {
+    fn default() -> Self {
+        Self {
+            last: None,
+            rebuilds: 0,
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> Published<T> {
+    fn publish(&mut self, next: Vec<T>) -> Option<Vec<T>> {
+        let changed = publish_if_changed(&mut self.last, next);
+        if changed.is_some() {
+            self.rebuilds += 1;
+        }
+        changed
+    }
+}
+
+/// The single gate every list publication goes through: return `Some(next)`
+/// only when `next` differs from the cached content.
+///
+/// Element order is part of the content: reordering a list is a real change
+/// (the panel must draw the new order), while re-sending the same order is a
+/// no-op that must not re-instantiate the Slint view.
+fn publish_if_changed<T: PartialEq + Clone>(
+    cache: &mut Option<Vec<T>>,
+    next: Vec<T>,
+) -> Option<Vec<T>> {
+    if cache.as_ref() == Some(&next) {
+        return None;
+    }
+    *cache = Some(next.clone());
+    Some(next)
+}
+
+/// Cache for every model list the window owns.
+#[derive(Default)]
+struct PublishedModels {
+    devices: Published<DeviceListEntry>,
+    saved_profiles: Published<String>,
+    saved_colors: Published<Rgb>,
+    target_names: Published<&'static str>,
+}
+
+impl PublishedModels {
+    fn publish(&mut self, next: ModelSnapshot) -> PublishedChanges {
+        PublishedChanges {
+            devices: self.devices.publish(next.devices),
+            saved_profiles: self.saved_profiles.publish(next.saved_profiles),
+            saved_colors: self.saved_colors.publish(next.saved_colors),
+            target_names: self.target_names.publish(next.target_names),
+        }
+    }
+}
+
 struct AppState {
     inventory: Inventory,
     selected: Option<usize>,
@@ -128,6 +252,13 @@ struct AppState {
     profile_name: String,
     profile_warning: String,
     first_inventory_at: Option<Instant>,
+    /// Last model contents published to Slint. A steady-state sync compares
+    /// against these and builds no `ModelRc` at all.
+    published: PublishedModels,
+    /// An ACTIVE remap was asked to restart and the worker has not confirmed
+    /// or failed the replacement yet. The superseded session's `RemapStopped`
+    /// must not clear the badge while this is set.
+    remap_rebind_pending: bool,
     shutting_down: Arc<AtomicBool>,
     active_jobs: Arc<AtomicUsize>,
 }
@@ -305,6 +436,8 @@ impl AppState {
             profile_name: "Default".to_string(),
             profile_warning: warnings.join(" "),
             first_inventory_at: None,
+            published: PublishedModels::default(),
+            remap_rebind_pending: false,
             shutting_down: Arc::new(AtomicBool::new(false)),
             active_jobs: Arc::new(AtomicUsize::new(0)),
         }
@@ -1002,14 +1135,10 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
 
-    let target_names: Vec<slint::SharedString> = gkey::TARGET_KEYS
-        .iter()
-        .map(|(name, _)| slint::SharedString::from(*name))
-        .collect();
-    ui.set_target_names(slint::ModelRc::from(std::rc::Rc::new(
-        slint::VecModel::from(target_names),
-    )));
     let state = Arc::new(Mutex::new(AppState::new()));
+    // Publish the static target list and the empty device/profile sets through
+    // the same cache `sync_ui` uses; later syncs then compare and skip them.
+    publish_models(&ui, &mut state.lock().unwrap());
     {
         let initial = state.lock().unwrap();
         let actions = &initial.gkey_actions;
@@ -1484,6 +1613,106 @@ fn should_auto_start_remap(
     trusted && !stopped_by_user && has_gkey_binding(actions)
 }
 
+/// One badge-relevant event: the first comes from the request path, the rest
+/// from the worker's `GkeyState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemapEvent {
+    /// A remap start was queued. `current == Active` means this replaces a
+    /// live session instead of starting the first one.
+    Requested,
+    /// The worker opened the collection: the session is live.
+    Started,
+    /// The worker retired a session.
+    Stopped,
+    /// The worker refused or lost the session.
+    Failed,
+    /// The worker proved macOS denied Input Monitoring.
+    InputMonitoringMissing,
+}
+
+/// The badge + in-flight-rebind state after one event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RemapOutcome {
+    status: RemapStatus,
+    /// A replacement session was requested but has not confirmed yet. While
+    /// this is set the badge must keep showing the old ACTIVE session.
+    rebind_pending: bool,
+}
+
+impl RemapOutcome {
+    fn active(self) -> bool {
+        self.status == RemapStatus::Active
+    }
+}
+
+/// The failure half of [`remap_status`], shared with [`remap_transition`] so a
+/// failed rebind cannot disagree with what `sync_ui` draws.
+fn failed_remap_status(
+    trusted: bool,
+    has_binding: bool,
+    input_monitoring_needed: bool,
+) -> RemapStatus {
+    if !trusted && has_binding {
+        RemapStatus::PermissionNeeded
+    } else if input_monitoring_needed {
+        RemapStatus::InputMonitoringNeeded
+    } else {
+        RemapStatus::Inactive
+    }
+}
+
+/// Pure badge transition.
+///
+/// The flash this prevents: a rebind asks the worker to replace a live remap,
+/// the worker retires the old scan (sending `RemapStopped`) and only then opens
+/// the replacement (`RemapStarted`). Applying that retirement immediately
+/// bounces the badge ACTIVE -> INACTIVE -> ACTIVE and reflows the card. Instead
+/// `Requested` marks the rebind pending, the superseded `Stopped` is a no-op,
+/// and only `Started` / `Failed` settle the new session.
+fn remap_transition(
+    current: RemapStatus,
+    rebind_pending: bool,
+    event: RemapEvent,
+    trusted: bool,
+    input_monitoring_needed: bool,
+    has_binding: bool,
+) -> RemapOutcome {
+    match event {
+        RemapEvent::Requested if current == RemapStatus::Active => RemapOutcome {
+            status: RemapStatus::Active,
+            rebind_pending: true,
+        },
+        // A first start (or a retry from a denied state) keeps whatever the
+        // badge already says until the worker reports a real outcome.
+        RemapEvent::Requested => RemapOutcome {
+            status: current,
+            rebind_pending: false,
+        },
+        RemapEvent::Started => RemapOutcome {
+            status: RemapStatus::Active,
+            rebind_pending: false,
+        },
+        // The worker retires the previous session before it starts the
+        // replacement; that stop belongs to the session being replaced.
+        RemapEvent::Stopped if rebind_pending => RemapOutcome {
+            status: current,
+            rebind_pending: true,
+        },
+        RemapEvent::Stopped => RemapOutcome {
+            status: RemapStatus::Inactive,
+            rebind_pending: false,
+        },
+        RemapEvent::Failed => RemapOutcome {
+            status: failed_remap_status(trusted, has_binding, input_monitoring_needed),
+            rebind_pending: false,
+        },
+        RemapEvent::InputMonitoringMissing => RemapOutcome {
+            status: RemapStatus::InputMonitoringNeeded,
+            rebind_pending: false,
+        },
+    }
+}
+
 /// Which of ACTIVE / INACTIVE / PERMISSION NEEDED / INPUT MONITORING NEEDED
 /// the window must show. Active always wins. A lost Accessibility grant is the
 /// first blocker (the worker refuses to start at all), so it wins over a stale
@@ -1497,12 +1726,8 @@ fn remap_status(
 ) -> RemapStatus {
     if active {
         RemapStatus::Active
-    } else if !trusted && has_gkey_binding(actions) {
-        RemapStatus::PermissionNeeded
-    } else if input_monitoring_needed {
-        RemapStatus::InputMonitoringNeeded
     } else {
-        RemapStatus::Inactive
+        failed_remap_status(trusted, has_gkey_binding(actions), input_monitoring_needed)
     }
 }
 
@@ -1545,6 +1770,8 @@ fn announce_permission_needed(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
         // before it ever tries to read report 0x03, so a stale Input Monitoring
         // flag must not outrank the grant the user has to fix first.
         state.input_monitoring_needed = false;
+        // A failed start settles any rebind that was waiting for confirmation.
+        state.remap_rebind_pending = false;
         let prompt = !state.remap_trust_prompted;
         state.remap_trust_prompted = true;
         prompt
@@ -1587,6 +1814,7 @@ fn maybe_auto_start_remap(
             // Leaving the keyboard ends this selection; returning to it is a
             // new one and may auto-activate again.
             state.remap_auto_selection = None;
+            state.remap_rebind_pending = false;
             return;
         }
         let Some(identity) = state.selected_row().map(|row| row.identity.clone()) else {
@@ -1641,11 +1869,13 @@ fn queue_remap_start(
         (state.control_path(), state.k95_scan_candidates())
     };
     let Some(control_path) = control_path else {
+        state.lock().unwrap().remap_rebind_pending = false;
         ui.set_status("G-key macros saved; no writable K95 control collection.".into());
         push_remap_state(ui, state);
         return;
     };
     if candidates.is_empty() {
+        state.lock().unwrap().remap_rebind_pending = false;
         ui.set_status("G-key macros saved; the K95 has no readable collection to scan.".into());
         push_remap_state(ui, state);
         return;
@@ -1653,31 +1883,54 @@ fn queue_remap_start(
     match tx.try_send(Command::K95RemapStart {
         control_path,
         candidates,
-        actions,
+        actions: actions.clone(),
     }) {
         Ok(()) => {
+            // The worker only reports the remap as active after it has opened
+            // the keyboard collection. For a first start that means the badge
+            // waits in its current state; for a rebind it must stay ACTIVE and
+            // mark the replacement pending, because the worker will retire the
+            // superseded session before the new one confirms.
+            let outcome = {
+                let mut guard = state.lock().unwrap();
+                let trusted = peripheral_host::input::is_trusted();
+                let current =
+                    remap_status(trusted, guard.input_monitoring_needed, replacing, &actions);
+                let outcome = remap_transition(
+                    current,
+                    guard.remap_rebind_pending,
+                    RemapEvent::Requested,
+                    trusted,
+                    guard.input_monitoring_needed,
+                    has_gkey_binding(&actions),
+                );
+                guard.remap_rebind_pending = outcome.rebind_pending;
+                outcome
+            };
+            ui.set_g_remap_active(outcome.active());
+            ui.set_g_remap_state(outcome.status.code());
             let text = if replacing {
                 "Updating G-key macros..."
             } else {
                 "Activating G-key macros..."
             };
-            // Do not set `g_remap_active` here: the worker only reports the
-            // remap as active after it has opened the keyboard collection.
-            // Its start event turns the flag on and its failure event turns it
-            // off, so the window cannot claim a remap that never started.
-            // The badge is INACTIVE while the start is in flight (or stays
-            // ACTIVE when an already-running remap is being updated).
+            // Keep the ACTIVE card's detail line unchanged during a rebind: the
+            // worker's superseded stop is ignored, and rewriting the text here
+            // would still reflow the card (and everything below it).
             if !replacing {
-                ui.set_g_remap_state(RemapStatus::Inactive.code());
+                ui.set_g_remap_text(text.into());
             }
-            ui.set_g_remap_text(text.into());
             ui.set_status(text.into());
         }
         Err(TrySendError::Full(_)) => {
+            // The replacement never reached the worker, so no superseded stop
+            // is coming; stop holding the badge for it.
+            state.lock().unwrap().remap_rebind_pending = false;
             ui.set_status("Worker busy; G-key macros saved but not started.".into());
             push_remap_state(ui, state);
         }
         Err(TrySendError::Disconnected(_)) => {
+            state.lock().unwrap().remap_rebind_pending = false;
             ui.set_g_remap_active(false);
             ui.set_g_remap_text(
                 "G-key remap is not running: the device worker stopped. Press SET G-KEYS to retry."
@@ -2667,7 +2920,13 @@ fn install_callbacks(
         };
         // Record the intent before queuing: even if the worker is busy, the
         // automatic path must not quietly start the remap again.
-        stop_remap_state.lock().unwrap().remap_stopped_by_user = true;
+        {
+            let mut state = stop_remap_state.lock().unwrap();
+            state.remap_stopped_by_user = true;
+            // A deliberate Stop settles any in-flight rebind; the badge is off
+            // from this point and must not be held by a superseded stop.
+            state.remap_rebind_pending = false;
+        }
         match stop_remap_tx.try_send(Command::K95RemapStop) {
             Ok(()) => {
                 ui.set_g_remap_active(false);
@@ -3039,14 +3298,58 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         // The worker states the G-key session state explicitly. Trusting it
         // (instead of the optimistic click) is what makes a failed remap show
         // as failed and clears "active" instead of claiming to work.
-        let permission_failure = event.gkey == Some(worker::GkeyState::RemapFailed)
-            && !peripheral_host::input::is_trusted();
+        let trusted = peripheral_host::input::is_trusted();
+        let permission_failure = event.gkey == Some(worker::GkeyState::RemapFailed) && !trusted;
         let input_monitoring_failure =
             event.gkey == Some(worker::GkeyState::InputMonitoringRequired);
+        // A `RemapStopped` that retires the session a rebind is replacing must
+        // not touch the badge, its detail line or the status line.
+        let mut superseded_stop = false;
         if let Some(gkey_state) = event.gkey {
-            let (scan_active, remap_active) = gkey_state.activity();
+            let (scan_active, _) = gkey_state.activity();
             ui.set_g_scan_active(scan_active);
-            ui.set_g_remap_active(remap_active);
+            // Route every remap event through one pure transition so the badge
+            // stays ACTIVE across the superseded session's stop.
+            let remap_event = match gkey_state {
+                worker::GkeyState::RemapStarted => Some(RemapEvent::Started),
+                worker::GkeyState::RemapStopped => Some(RemapEvent::Stopped),
+                worker::GkeyState::RemapFailed => Some(RemapEvent::Failed),
+                worker::GkeyState::InputMonitoringRequired => {
+                    Some(RemapEvent::InputMonitoringMissing)
+                }
+                _ => None,
+            };
+            if let Some(remap_event) = remap_event {
+                if matches!(gkey_state, worker::GkeyState::InputMonitoringRequired) {
+                    state.lock().unwrap().input_monitoring_needed = true;
+                }
+                let (current, input_monitoring_needed, pending, actions) = {
+                    let guard = state.lock().unwrap();
+                    (
+                        remap_status(
+                            trusted,
+                            guard.input_monitoring_needed,
+                            ui.get_g_remap_active(),
+                            &guard.gkey_actions,
+                        ),
+                        guard.input_monitoring_needed,
+                        guard.remap_rebind_pending,
+                        guard.gkey_actions.clone(),
+                    )
+                };
+                let outcome = remap_transition(
+                    current,
+                    pending,
+                    remap_event,
+                    trusted,
+                    input_monitoring_needed,
+                    has_gkey_binding(&actions),
+                );
+                superseded_stop = matches!(remap_event, RemapEvent::Stopped) && pending;
+                state.lock().unwrap().remap_rebind_pending = outcome.rebind_pending;
+                ui.set_g_remap_active(outcome.active());
+                ui.set_g_remap_state(outcome.status.code());
+            }
             // A started session opened a real `0x03` transport, which proves
             // the grant is present now; clear any earlier denial.
             if matches!(
@@ -3066,9 +3369,13 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                 worker::GkeyState::RemapStarted => {
                     ui.set_g_remap_text("G1-G6 remap active.".into())
                 }
-                worker::GkeyState::RemapStopped => ui.set_g_remap_text(
-                    "G-key remap is not running. Press SET G-KEYS to activate.".into(),
-                ),
+                worker::GkeyState::RemapStopped => {
+                    if !superseded_stop {
+                        ui.set_g_remap_text(
+                            "G-key remap is not running. Press SET G-KEYS to activate.".into(),
+                        );
+                    }
+                }
                 worker::GkeyState::RemapFailed => {
                     if permission_failure {
                         // A lost/absent permission must say the remap is OFF
@@ -3096,7 +3403,7 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             ui.set_status(REMAP_PERMISSION_STATUS.into());
         } else if input_monitoring_failure {
             ui.set_status(input_monitoring_status().into());
-        } else {
+        } else if !superseded_stop {
             ui.set_status(
                 format!("{}: {}{suffix}", event.model.display_name(), event.message).into(),
             );
@@ -3108,7 +3415,7 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
 }
 
 fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
-    let state = state.lock().unwrap();
+    let mut state = state.lock().unwrap();
     let model = state.selected_model();
     ui.set_has_selection(model.is_some());
     ui.set_is_sensei(model == Some(Model::Sensei310));
@@ -3148,20 +3455,6 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
-    // The quick palette belongs to the selected device; switching devices
-    // swaps the whole saved set.
-    let saved: Vec<slint::Color> = model
-        .map(|model| {
-            state
-                .profiles
-                .palette(model)
-                .iter()
-                .copied()
-                .map(rgb_to_slint)
-                .collect()
-        })
-        .unwrap_or_default();
-    ui.set_saved_colors(slint::ModelRc::from(Rc::new(slint::VecModel::from(saved))));
     ui.set_k95_lighting_active(state.k95_active);
     ui.set_save_available(matches!(
         state.last_applied,
@@ -3170,20 +3463,6 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_dirty(state.dirty);
     ui.set_profile_name(state.profile_name.clone().into());
     ui.set_profile_hint(state.profile_hint().into());
-    let saved_names: Vec<slint::SharedString> = state
-        .selected_model()
-        .map(|model| {
-            state
-                .profiles
-                .names_for(model)
-                .into_iter()
-                .map(|name| name.into())
-                .collect()
-        })
-        .unwrap_or_default();
-    ui.set_saved_profiles(slint::ModelRc::from(Rc::new(slint::VecModel::from(
-        saved_names,
-    ))));
     ui.set_last_applied(last_applied_text(&state).into());
     ui.set_details(
         state
@@ -3199,6 +3478,70 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
             .unwrap_or_default()
             .into(),
     );
+    // List properties are rebuilt only when their content changed. A fresh
+    // `ModelRc` on every sync used to reset those views five times a second and
+    // during the burst of syncs a key bind triggers.
+    publish_models(ui, &mut state);
+}
+
+/// Device rows in the plain form the publication cache compares.
+fn device_entries(inventory: &Inventory) -> Vec<DeviceListEntry> {
+    inventory
+        .devices
+        .iter()
+        .map(|device| DeviceListEntry {
+            name: device.name.clone(),
+            detail: format!("{} · {}", device.usb_id, state_label(device)),
+            ready: device.state == DeviceState::Ready,
+            mouse: matches!(device.model, Model::Sensei310),
+        })
+        .collect()
+}
+
+/// The static G-key target list. Borrowed `&'static str`s keep the per-sync
+/// comparison allocation-free; the `SharedString`s are built only on a change.
+fn target_name_list() -> Vec<&'static str> {
+    gkey::TARGET_KEYS
+        .iter()
+        .map(|(name, _usage)| *name)
+        .collect()
+}
+
+/// Build the current model snapshot and publish only the lists that differ
+/// from what Slint already has.
+fn publish_models(ui: &AppWindow, state: &mut AppState) {
+    let snapshot = {
+        let model = state.selected_model();
+        ModelSnapshot {
+            devices: device_entries(&state.inventory),
+            saved_profiles: model
+                .map(|model| state.profiles.names_for(model))
+                .unwrap_or_default(),
+            // The quick palette belongs to the selected device; switching
+            // devices swaps the whole saved set.
+            saved_colors: model
+                .map(|model| state.profiles.palette(model).to_vec())
+                .unwrap_or_default(),
+            target_names: target_name_list(),
+        }
+    };
+    let changes = state.published.publish(snapshot);
+    if let Some(entries) = changes.devices {
+        let rows: Vec<crate::DeviceEntry> = entries.iter().map(DeviceListEntry::to_slint).collect();
+        ui.set_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+    }
+    if let Some(names) = changes.saved_profiles {
+        let rows: Vec<slint::SharedString> = names.into_iter().map(Into::into).collect();
+        ui.set_saved_profiles(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+    }
+    if let Some(colors) = changes.saved_colors {
+        let rows: Vec<slint::Color> = colors.into_iter().map(rgb_to_slint).collect();
+        ui.set_saved_colors(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+    }
+    if let Some(names) = changes.target_names {
+        let rows: Vec<slint::SharedString> = names.into_iter().map(Into::into).collect();
+        ui.set_target_names(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+    }
 }
 
 /// Slint/winit can leave an empty-title 500x500 helper window when the app is
@@ -3400,16 +3743,6 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)
                         != guard.selected_model();
-                    let entries: Vec<crate::DeviceEntry> = inventory
-                        .devices
-                        .iter()
-                        .map(|device| crate::DeviceEntry {
-                            name: device.name.clone().into(),
-                            detail: format!("{} · {}", device.usb_id, state_label(device)).into(),
-                            ready: device.state == DeviceState::Ready,
-                            mouse: matches!(device.model, Model::Sensei310),
-                        })
-                        .collect();
                     guard.inventory = inventory;
                     guard.selected = next_selected;
                     if identity_changed {
@@ -3419,6 +3752,7 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         guard.k95_active = false;
                         guard.last_applied = None;
                         guard.pending_button = false;
+                        guard.remap_rebind_pending = false;
                     }
                     if model_changed {
                         guard.pending_button = false;
@@ -3435,9 +3769,6 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         // old acknowledgement must not authorise a flash write.
                         ui.set_save_ack(false);
                     }
-                    ui.set_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(
-                        entries,
-                    ))));
                     sync_ui(&ui, &state);
                     if !ui.get_g_scan_active() && !ui.get_g_remap_active() {
                         ui.set_status(
@@ -4040,6 +4371,193 @@ mod tests {
                 "app.slint is missing the {label} badge"
             );
         }
+    }
+
+    /// Republishing the same vector must not build a new Slint model; only a
+    /// content or order change may. This is the gate every list now uses.
+    #[test]
+    fn republishing_identical_models_is_a_no_op() {
+        let mut cache: Option<Vec<String>> = None;
+        let names = vec!["Default".to_string(), "Daily".to_string()];
+
+        assert_eq!(
+            publish_if_changed(&mut cache, names.clone()),
+            Some(names.clone()),
+            "the first publication must build the model"
+        );
+        for _ in 0..10 {
+            assert_eq!(
+                publish_if_changed(&mut cache, names.clone()),
+                None,
+                "an identical list must not rebuild the Slint model"
+            );
+        }
+
+        let mut renamed = names.clone();
+        renamed[1] = "Night".to_string();
+        assert_eq!(
+            publish_if_changed(&mut cache, renamed.clone()),
+            Some(renamed.clone()),
+            "a changed element must be published"
+        );
+        assert_eq!(publish_if_changed(&mut cache, renamed), None);
+
+        let reordered = vec![names[1].clone(), names[0].clone()];
+        assert_eq!(
+            publish_if_changed(&mut cache, reordered.clone()),
+            Some(reordered.clone()),
+            "element order is part of the content"
+        );
+        assert_eq!(publish_if_changed(&mut cache, reordered), None);
+    }
+
+    /// Drive the cached publication path with unchanged state: after the first
+    /// pass every list is a no-op, and only a list whose content changed is
+    /// rebuilt.
+    #[test]
+    fn a_steady_state_sync_builds_no_models() {
+        let snapshot = ModelSnapshot {
+            devices: vec![DeviceListEntry {
+                name: "Corsair K95 RGB Platinum".to_string(),
+                detail: "1b1c:1b11 · ready".to_string(),
+                ready: true,
+                mouse: false,
+            }],
+            saved_profiles: vec!["Default".to_string()],
+            saved_colors: vec![Rgb::new(34, 230, 255), Rgb::new(255, 45, 149)],
+            target_names: vec!["A", "B", "C"],
+        };
+        let mut published = PublishedModels::default();
+        assert_eq!(
+            published.publish(snapshot.clone()).rebuilds(),
+            4,
+            "the first sync must publish every list once"
+        );
+
+        for tick in 0..25 {
+            let changes = published.publish(snapshot.clone());
+            assert_eq!(
+                changes.rebuilds(),
+                0,
+                "steady-state sync {tick} rebuilt a Slint model"
+            );
+        }
+
+        let mut changed = snapshot.clone();
+        changed.saved_colors.push(Rgb::new(56, 245, 165));
+        let changes = published.publish(changed);
+        assert_eq!(
+            changes.rebuilds(),
+            1,
+            "only the list whose content changed may rebuild"
+        );
+        assert!(changes.saved_colors.is_some());
+        assert!(changes.devices.is_none());
+        assert!(changes.saved_profiles.is_none());
+        assert!(changes.target_names.is_none());
+    }
+
+    /// The rebind flash regression: while a live remap is being replaced the
+    /// badge must stay ACTIVE until the worker confirms or fails the new
+    /// session. Extends the badge mapping above with the transition table that
+    /// `queue_remap_start` and `drain_events` drive.
+    #[test]
+    fn rebinding_does_not_flash_the_remap_off() {
+        // ACTIVE + restart requested -> ACTIVE, replacement pending.
+        let requested = remap_transition(
+            RemapStatus::Active,
+            false,
+            RemapEvent::Requested,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(requested.status, RemapStatus::Active);
+        assert!(requested.rebind_pending);
+        assert!(requested.active());
+
+        // The superseded session's stop arrives: the badge must not move.
+        let held = remap_transition(
+            RemapStatus::Active,
+            true,
+            RemapEvent::Stopped,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(held.status, RemapStatus::Active);
+        assert!(held.rebind_pending);
+        assert!(held.active());
+
+        // The replacement confirms: still ACTIVE, now settled.
+        let confirmed = remap_transition(
+            RemapStatus::Active,
+            true,
+            RemapEvent::Started,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(confirmed.status, RemapStatus::Active);
+        assert!(!confirmed.rebind_pending);
+        assert!(confirmed.active());
+
+        // A failure still leaves ACTIVE immediately, with the right blocker.
+        let failed = remap_transition(
+            RemapStatus::Active,
+            true,
+            RemapEvent::Failed,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(failed.status, RemapStatus::Inactive);
+        assert!(!failed.rebind_pending);
+        assert!(!failed.active());
+        let denied = remap_transition(
+            RemapStatus::Active,
+            true,
+            RemapEvent::Failed,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(denied.status, RemapStatus::PermissionNeeded);
+        assert!(!denied.active());
+        let monitoring = remap_transition(
+            RemapStatus::Active,
+            true,
+            RemapEvent::InputMonitoringMissing,
+            true,
+            true,
+            true,
+        );
+        assert_eq!(monitoring.status, RemapStatus::InputMonitoringNeeded);
+        assert!(!monitoring.active());
+
+        // A first start still waits on its current badge until the worker
+        // confirms; a stop with no rebind pending still turns the badge off.
+        let starting = remap_transition(
+            RemapStatus::Inactive,
+            false,
+            RemapEvent::Requested,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(starting.status, RemapStatus::Inactive);
+        assert!(!starting.rebind_pending);
+        let stopped = remap_transition(
+            RemapStatus::Active,
+            false,
+            RemapEvent::Stopped,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(stopped.status, RemapStatus::Inactive);
+        assert!(!stopped.rebind_pending);
+        assert!(!stopped.active());
     }
 
     #[test]
