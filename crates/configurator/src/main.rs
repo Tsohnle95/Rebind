@@ -18,13 +18,14 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use peripheral_core::ids::CollectionRole;
 use peripheral_core::profile::{
     K95Settings, MAX_PALETTE_COLORS, Profile, ProfileStore,
     SenseiSettings as SenseiProfileSettings, Settings,
 };
 use peripheral_core::sensei::Settings as SenseiSettings;
 use peripheral_core::{Model, Rgb};
-use peripheral_host::discover::{AccessState, DeviceRow, DeviceState, Inventory};
+use peripheral_host::discover::{AccessState, CollectionView, DeviceRow, DeviceState, Inventory};
 use peripheral_host::notify::{DeviceEvent, DeviceWatcher};
 use peripheral_host::store::{config_root, load_json_opt, write_atomic};
 use peripheral_host::{HidapiTransport, classify, collect};
@@ -113,6 +114,44 @@ struct AppState {
     first_inventory_at: Option<Instant>,
     shutting_down: Arc<AtomicBool>,
     active_jobs: Arc<AtomicUsize>,
+}
+
+/// Build the scan candidate list for one device's collections. Vendor first
+/// (usage page `0xFFC2` — the collection Corsair software-mode reports travel
+/// on), then any Keyboard-role collection. Duplicate paths are collapsed so the
+/// same handle is never probed twice. Kept free so the ordering is testable
+/// without a live device.
+fn scan_candidates_for(collections: &[CollectionView]) -> Vec<(String, String)> {
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    let mut push = |collection: &CollectionView| {
+        if candidates
+            .iter()
+            .any(|(path, _)| path == &collection.raw.path)
+        {
+            return;
+        }
+        let label = format!(
+            "{} usage {:04x}:{:04x}, interface {}",
+            collection.role.label(),
+            collection.usage_page,
+            collection.usage,
+            collection.interface_number
+        );
+        candidates.push((collection.raw.path.clone(), label));
+    };
+    for collection in collections
+        .iter()
+        .filter(|collection| collection.usage_page == peripheral_core::k95::VENDOR_USAGE_PAGE)
+    {
+        push(collection);
+    }
+    for collection in collections
+        .iter()
+        .filter(|collection| collection.role == CollectionRole::Keyboard)
+    {
+        push(collection);
+    }
+    candidates
 }
 
 impl AppState {
@@ -385,19 +424,16 @@ impl AppState {
         Ok(())
     }
 
-    /// The keyboard collection a scan/remap reads its 0x03 reports from, plus
-    /// the usage/interface description the worker logs when it opens it. The
-    /// path alone is not enough to tell a wrong collection from a silent one.
-    fn k95_keyboard_target(&self) -> Option<(String, String)> {
-        let collection = self
-            .selected_row()?
-            .collections_for(peripheral_core::ids::CollectionRole::Keyboard)
-            .next()?;
-        let label = format!(
-            "usage {:04x}:{:04x}, interface {}",
-            collection.usage_page, collection.usage, collection.interface_number
-        );
-        Some((collection.raw.path.clone(), label))
+    /// Candidate transports a G-key scan/remap should probe, best guess first:
+    /// the keyboard's vendor collection (usage page `0xFFC2`, the interface
+    /// that carries Corsair software-mode reports), then the Keyboard-role
+    /// collection the old scan read exclusively. The path alone is not enough
+    /// to tell a wrong collection from a silent one, so each entry carries the
+    /// usage/interface description the worker logs and shows.
+    fn k95_scan_candidates(&self) -> Vec<(String, String)> {
+        self.selected_row()
+            .map(|row| scan_candidates_for(&row.collections))
+            .unwrap_or_default()
     }
 
     fn profile_hint(&self) -> String {
@@ -1357,22 +1393,21 @@ fn queue_remap_start(
         );
         return;
     }
-    let (control_path, keyboard_target) = {
+    let (control_path, candidates) = {
         let state = state.lock().unwrap();
-        (state.control_path(), state.k95_keyboard_target())
+        (state.control_path(), state.k95_scan_candidates())
     };
     let Some(control_path) = control_path else {
         ui.set_status("G-key macros saved; no writable K95 control collection.".into());
         return;
     };
-    let Some((keyboard_path, keyboard_label)) = keyboard_target else {
-        ui.set_status("G-key macros saved; K95 keyboard collection is missing.".into());
+    if candidates.is_empty() {
+        ui.set_status("G-key macros saved; the K95 has no readable collection to scan.".into());
         return;
-    };
+    }
     match tx.try_send(Command::K95RemapStart {
         control_path,
-        keyboard_path,
-        keyboard_label,
+        candidates,
         actions,
     }) {
         Ok(()) => {
@@ -2248,15 +2283,15 @@ fn install_callbacks(
             ui.set_status("No writable K95 control collection.".into());
             return;
         };
-        let Some((keyboard_path, keyboard_label)) = state.k95_keyboard_target() else {
-            ui.set_status("K95 keyboard collection is missing.".into());
+        let candidates = state.k95_scan_candidates();
+        if candidates.is_empty() {
+            ui.set_status("K95 has no readable collection to scan.".into());
             return;
-        };
+        }
         drop(state);
         match scan_tx.try_send(Command::K95ScanStart {
             control_path,
-            keyboard_path,
-            keyboard_label,
+            candidates,
         }) {
             Ok(()) => {
                 // The worker's ScanStarted event sets the active state once the
@@ -3276,6 +3311,7 @@ fn access_text(access: &AccessState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peripheral_host::discover::RawCollection;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -3309,6 +3345,64 @@ mod tests {
             control: None,
         });
         app.selected = Some(app.inventory.devices.len() - 1);
+    }
+
+    /// One measured K95 collection, enough to exercise the candidate builder
+    /// without opening any hardware.
+    fn k95_collection(usage_page: u16, usage: u16, path: &str) -> RawCollection {
+        RawCollection {
+            vendor_id: peripheral_core::ids::K95_PLATINUM.vendor,
+            product_id: peripheral_core::ids::K95_PLATINUM.product,
+            product: Some("Corsair K95 RGB Platinum".into()),
+            manufacturer: Some("Corsair".into()),
+            release_number: 0,
+            usage_page,
+            usage,
+            interface_number: if usage_page == 0xffc2 { 1 } else { 0 },
+            bus: "Usb".into(),
+            serial_present: true,
+            serial_token: Some("test-token".into()),
+            path: path.into(),
+        }
+    }
+
+    /// The scan must try the vendor collection (where Corsair software-mode
+    /// `0x03` reports are expected) before the boot-keyboard collection the
+    /// old code read exclusively.
+    #[test]
+    fn scan_candidates_probe_the_vendor_collection_before_the_keyboard() {
+        let inventory = classify(&[
+            k95_collection(0x0001, 0x0006, "keyboard-path"),
+            k95_collection(0xffc2, 0x0004, "vendor-path"),
+        ]);
+        let row = inventory
+            .device(Model::K95Platinum)
+            .expect("the fixture is a K95");
+        let candidates = scan_candidates_for(&row.collections);
+
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].0, "vendor-path");
+        assert!(candidates[0].1.starts_with("vendor"), "{:?}", candidates[0]);
+        assert!(
+            candidates[0].1.contains("ffc2:0004"),
+            "the label must name the usage: {:?}",
+            candidates[0]
+        );
+        assert_eq!(candidates[1].0, "keyboard-path");
+        assert!(candidates[1].1.contains("0001:0006"), "{:?}", candidates[1]);
+    }
+
+    /// A device missing the vendor collection still gets the keyboard
+    /// candidate, so the fallback is a list rather than an all-or-nothing open.
+    #[test]
+    fn scan_candidates_keep_the_keyboard_when_the_vendor_collection_is_absent() {
+        let inventory = classify(&[k95_collection(0x0001, 0x0006, "only-keyboard")]);
+        let row = inventory
+            .device(Model::K95Platinum)
+            .expect("the fixture is a K95");
+        let candidates = scan_candidates_for(&row.collections);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, "only-keyboard");
     }
 
     #[test]

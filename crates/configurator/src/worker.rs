@@ -16,9 +16,14 @@ use crate::gkey::GAction;
 use peripheral_core::k95;
 use peripheral_core::sensei::{self, ButtonMap, Settings};
 use peripheral_core::session::{Purpose, Session};
-use peripheral_core::transport::{Report, Transport};
+use peripheral_core::transport::{Report, ReportKind, Transport, TransportError};
 use peripheral_core::{Model, Rgb};
 use peripheral_host::HidapiTransport;
+
+/// One `(path, label)` transport the G-key scan may read `0x03` reports from,
+/// best guess first. The UI builds this list (vendor collection, then the
+/// keyboard collection) and the worker probes them in order.
+pub type ScanCandidates = Vec<(String, String)>;
 
 pub enum Command {
     SenseiApply {
@@ -56,14 +61,12 @@ pub enum Command {
     },
     K95ScanStart {
         control_path: String,
-        keyboard_path: String,
-        keyboard_label: String,
+        candidates: ScanCandidates,
     },
     K95ScanStop,
     K95RemapStart {
         control_path: String,
-        keyboard_path: String,
-        keyboard_label: String,
+        candidates: ScanCandidates,
         actions: [GAction; 6],
     },
     K95RemapStop,
@@ -123,11 +126,12 @@ pub struct Readback {
 
 /// Opens a transport for a host-local device path. Production uses HIDAPI;
 /// tests inject a recorder so the exact packet sequence can be asserted
-/// without hardware.
-pub type TransportFactory = Box<dyn Fn(&str) -> Result<Box<dyn Transport>, String> + Send + Sync>;
+/// without hardware. The scan clones the `Arc` so its thread can open
+/// candidate transports while the worker keeps serving other commands.
+pub type TransportFactory = Arc<dyn Fn(&str) -> Result<Box<dyn Transport>, String> + Send + Sync>;
 
 fn default_factory() -> TransportFactory {
-    Box::new(|path| {
+    Arc::new(|path| {
         HidapiTransport::open(path)
             .map(|transport| Box::new(transport) as Box<dyn Transport>)
             .map_err(|error| error.to_string())
@@ -186,6 +190,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
     let mut k95_transport: Option<Box<dyn Transport>> = None;
     let mut scan_stop: Option<Arc<AtomicBool>> = None;
     let mut scan_join: Option<std::thread::JoinHandle<()>> = None;
+    // Set whenever a scan is joined, so the next one enters software mode only
+    // after the firmware has had time to finish the previous mode switch.
+    let mut scan_settle_until: Option<Instant> = None;
 
     while let Ok(command) = rx.recv() {
         match command {
@@ -231,10 +238,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             }
             Command::K95ScanStart {
                 control_path,
-                keyboard_path,
-                keyboard_label,
+                candidates,
             } => {
-                if scan_stop.is_some() {
+                if scan_thread_running(&scan_join) {
                     let _ = tx.send(Event {
                         model: Model::K95Platinum,
                         ok: false,
@@ -251,24 +257,32 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     });
                     continue;
                 }
+                // Reap a scan that failed and exited on its own; its handles
+                // must be joined and its mode switch given the settle time
+                // before this retry enters software mode.
+                if stop_scan(&mut scan_stop, &mut scan_join) {
+                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                }
+                settle_before_scan(&mut scan_settle_until);
                 let stop = Arc::new(AtomicBool::new(false));
                 scan_stop = Some(Arc::clone(&stop));
                 scan_join = Some(spawn_scan(
+                    Arc::clone(&factory),
                     control_path,
-                    keyboard_path,
-                    keyboard_label,
+                    candidates,
                     tx.clone(),
                     stop,
                     None,
                 ));
             }
             Command::K95ScanStop => {
-                stop_scan(&mut scan_stop, &mut scan_join);
+                if stop_scan(&mut scan_stop, &mut scan_join) {
+                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                }
             }
             Command::K95RemapStart {
                 control_path,
-                keyboard_path,
-                keyboard_label,
+                candidates,
                 actions,
             } => {
                 // A new map replaces whatever is running. Tear the old scan
@@ -276,8 +290,12 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 // handles inside the joined thread) before anything new can
                 // open the same collections. Doing this here, on the worker
                 // thread, is what keeps a rebind restart from racing the
-                // keyboard collection open.
-                stop_scan(&mut scan_stop, &mut scan_join);
+                // keyboard collection open. The settle time then lets the
+                // firmware finish the mode switch before the new scan enters
+                // software mode again.
+                if stop_scan(&mut scan_stop, &mut scan_join) {
+                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                }
                 if !peripheral_host::input::is_trusted() {
                     let _ = tx.send(Event {
                         model: Model::K95Platinum,
@@ -319,19 +337,22 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     });
                     continue;
                 }
+                settle_before_scan(&mut scan_settle_until);
                 let stop = Arc::new(AtomicBool::new(false));
                 scan_stop = Some(Arc::clone(&stop));
                 scan_join = Some(spawn_scan(
+                    Arc::clone(&factory),
                     control_path,
-                    keyboard_path,
-                    keyboard_label,
+                    candidates,
                     tx.clone(),
                     stop,
                     Some(actions),
                 ));
             }
             Command::K95RemapStop => {
-                stop_scan(&mut scan_stop, &mut scan_join);
+                if stop_scan(&mut scan_stop, &mut scan_join) {
+                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                }
             }
             Command::K95Color { path, color } => {
                 if k95_transport.is_none() {
@@ -428,17 +449,40 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
     }
 }
 
+/// True while the scan thread is still alive. A scan that failed on its own
+/// leaves its handles behind; [`stop_scan`] reaps those before a retry.
+fn scan_thread_running(scan_join: &Option<std::thread::JoinHandle<()>>) -> bool {
+    scan_join.as_ref().is_some_and(|join| !join.is_finished())
+}
+
 /// Stop and join the one scan thread. Joining here is what guarantees its HID
 /// handles are dropped before a replacement scan opens the same collections.
+/// Returns `true` when a scan was actually running, which is the signal that
+/// the mode switch needs a settle pause before the next entry.
 fn stop_scan(
     scan_stop: &mut Option<Arc<AtomicBool>>,
     scan_join: &mut Option<std::thread::JoinHandle<()>>,
-) {
+) -> bool {
+    let mut stopped = false;
     if let Some(stop) = scan_stop.take() {
         stop.store(true, Ordering::SeqCst);
+        stopped = true;
     }
     if let Some(join) = scan_join.take() {
         let _ = join.join();
+        stopped = true;
+    }
+    stopped
+}
+
+/// Wait out the settle time left by a scan that was just joined. A no-op when
+/// enough time already passed (or no scan has run yet).
+fn settle_before_scan(scan_settle_until: &mut Option<Instant>) {
+    if let Some(deadline) = scan_settle_until.take() {
+        let now = Instant::now();
+        if deadline > now {
+            std::thread::sleep(deadline.duration_since(now));
+        }
     }
 }
 
@@ -724,53 +768,91 @@ fn k95_map_reset() -> Event {
 /// control writes, keyboard open attempts, the first reports, read errors and
 /// the reason the loop exited. Never write serial numbers to it.
 fn log_scan(message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/periferal-gkey-scan.log")
+    // Unit tests must not append to the owner's diagnostic log; probe tests
+    // capture their lines through an injected sink instead.
+    #[cfg(test)]
     {
-        let _ = writeln!(file, "{message}");
+        let _ = message;
     }
-    eprintln!("{message}");
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("/tmp/periferal-gkey-scan.log")
+        {
+            let _ = writeln!(file, "{message}");
+        }
+        eprintln!("{message}");
+    }
 }
 
-/// How many times the keyboard collection is opened before the remap is
-/// declared dead. macOS can keep a shared collection busy for a moment after
-/// the previous scan dropped it, which a rebind-triggered restart hits.
-const KEYBOARD_OPEN_ATTEMPTS: usize = 5;
-const KEYBOARD_OPEN_RETRY_DELAY: Duration = Duration::from_millis(150);
-/// If the collection opens but no input report arrives in this window, log it
-/// once: an open-but-silent collection is otherwise indistinguishable from a
-/// dead remap.
+/// How many times a candidate transport is opened before it is skipped.
+/// macOS can keep a shared collection busy for a moment after the previous
+/// scan dropped it, which a rebind-triggered restart hits.
+const CANDIDATE_OPEN_ATTEMPTS: usize = 5;
+const CANDIDATE_OPEN_RETRY_DELAY: Duration = Duration::from_millis(150);
+/// Settle pause after a previous scan was joined, before the replacement
+/// enters software mode. The old scan leaves software mode on its way out;
+/// re-entering too fast is one way the new scan reads nothing.
+const SCAN_SETTLE: Duration = Duration::from_millis(200);
+/// How long one candidate has to deliver a `0x03` report after software mode
+/// is entered. A candidate that stays silent is not the G-key transport.
+const PROBE_WINDOW: Duration = Duration::from_millis(1500);
+/// Upper bound on one blocking read while probing.
+const PROBE_READ_TIMEOUT: Duration = Duration::from_millis(100);
+/// Small pause after an immediate timeout so a scripted transport cannot spin.
+const PROBE_RETRY_PAUSE: Duration = Duration::from_millis(2);
+/// If the chosen collection then goes silent, log it once: an open-but-silent
+/// collection is otherwise indistinguishable from a dead remap.
 const FIRST_REPORT_WINDOW: Duration = Duration::from_secs(2);
+/// A first probe that finds no `0x03` retries the software-mode entry once.
+const ENTER_ATTEMPTS: usize = 2;
 
 fn spawn_scan(
+    factory: TransportFactory,
     control_path: String,
-    keyboard_path: String,
-    keyboard_label: String,
+    candidates: ScanCandidates,
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
     actions: Option<[GAction; 6]>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("k95-gkey-scan".into())
-        .spawn(move || {
-            scan_gkeys(
-                &control_path,
-                &keyboard_path,
-                &keyboard_label,
-                &tx,
-                &stop,
-                actions,
-            )
-        })
+        .spawn(move || scan_gkeys(&factory, &control_path, &candidates, &tx, &stop, actions))
         .expect("spawn G-key scan thread")
+}
+
+/// Enter software input mode one write at a time and log every step: a
+/// half-programmed keyboard must never look like total silence again.
+fn enter_software_mode(control: &mut dyn Transport, label: &str) -> bool {
+    let enter = k95::encode_enter_software_mode();
+    for (index, report) in enter.iter().enumerate() {
+        let command = report.payload.first().copied().unwrap_or(0);
+        match control.write(report) {
+            Ok(()) => log_scan(&format!(
+                "G-key {label}: software-mode write {}/{} ok (command {command:#04x})",
+                index + 1,
+                enter.len()
+            )),
+            Err(error) => {
+                log_scan(&format!(
+                    "G-key {label}: software-mode write {}/{} failed: {error}",
+                    index + 1,
+                    enter.len()
+                ));
+                return false;
+            }
+        }
+        std::thread::sleep(k95::COMMAND_GAP);
+    }
+    true
 }
 
 /// Best-effort return to hardware input mode. Failures are logged rather than
 /// fatal: the session is already ending and the log must show what happened.
-fn leave_software_mode(control: &mut HidapiTransport, label: &str) {
+fn leave_software_mode(control: &mut dyn Transport, label: &str) {
     for (index, report) in k95::encode_leave_software_mode().iter().enumerate() {
         if let Err(error) = control.write(report) {
             log_scan(&format!(
@@ -782,28 +864,34 @@ fn leave_software_mode(control: &mut HidapiTransport, label: &str) {
     }
 }
 
-/// Open the keyboard collection, retrying briefly so a just-closed shared
+/// Open one candidate transport, retrying briefly so a just-closed shared
 /// collection can settle before the replacement scan claims it again.
-fn open_keyboard(path: &str, label: &str, keyboard_label: &str) -> Result<HidapiTransport, String> {
-    log_scan(&format!(
-        "G-key {label}: opening keyboard collection {path} ({keyboard_label})"
+fn open_candidate(
+    factory: &TransportFactory,
+    path: &str,
+    scan_label: &str,
+    candidate_label: &str,
+    log: &mut dyn FnMut(&str),
+) -> Result<Box<dyn Transport>, String> {
+    log(&format!(
+        "G-key {scan_label}: opening candidate transport {path} ({candidate_label})"
     ));
     let mut last_error = String::new();
-    for attempt in 1..=KEYBOARD_OPEN_ATTEMPTS {
-        match HidapiTransport::open(path) {
-            Ok(keyboard) => {
-                log_scan(&format!(
-                    "G-key {label}: keyboard collection opened (attempt {attempt}/{KEYBOARD_OPEN_ATTEMPTS})"
+    for attempt in 1..=CANDIDATE_OPEN_ATTEMPTS {
+        match factory(path) {
+            Ok(transport) => {
+                log(&format!(
+                    "G-key {scan_label}: candidate transport opened (attempt {attempt}/{CANDIDATE_OPEN_ATTEMPTS})"
                 ));
-                return Ok(keyboard);
+                return Ok(transport);
             }
             Err(error) => {
-                last_error = error.to_string();
-                log_scan(&format!(
-                    "G-key {label}: keyboard open attempt {attempt}/{KEYBOARD_OPEN_ATTEMPTS} failed: {last_error}"
+                last_error = error;
+                log(&format!(
+                    "G-key {scan_label}: candidate open attempt {attempt}/{CANDIDATE_OPEN_ATTEMPTS} failed: {last_error}"
                 ));
-                if attempt < KEYBOARD_OPEN_ATTEMPTS {
-                    std::thread::sleep(KEYBOARD_OPEN_RETRY_DELAY);
+                if attempt < CANDIDATE_OPEN_ATTEMPTS {
+                    std::thread::sleep(CANDIDATE_OPEN_RETRY_DELAY);
                 }
             }
         }
@@ -811,10 +899,160 @@ fn open_keyboard(path: &str, label: &str, keyboard_label: &str) -> Result<Hidapi
     Err(last_error)
 }
 
+/// A candidate that delivered a `0x03` report. The report that proved the
+/// transport is returned too, so a G press that happened during the probe is
+/// not lost.
+struct ProbedTransport {
+    label: String,
+    first_report: Vec<u8>,
+    transport: Box<dyn Transport>,
+}
+
+/// Why probing failed. `Stopped` is not a device failure: a replacement scan
+/// is taking over, so the window must not show the session as dead.
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeFailure {
+    Stopped,
+    NoCandidate(String),
+}
+
+enum ReportWait {
+    Found(Vec<u8>),
+    WindowExpired,
+    ReadFailed(String),
+    Stopped,
+}
+
+/// Wait up to `window` for the first `0x03` input report on one open
+/// transport. Other reports are ignored (and logged once) because only the
+/// Corsair `0x03` report carries the G-key bitmap.
+fn first_report_of_kind(
+    transport: &mut dyn Transport,
+    window: Duration,
+    stop: &AtomicBool,
+    scan_label: &str,
+    candidate_label: &str,
+    log: &mut dyn FnMut(&str),
+) -> ReportWait {
+    let deadline = Instant::now() + window;
+    let mut first_other = true;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return ReportWait::Stopped;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return ReportWait::WindowExpired;
+        }
+        let timeout = deadline
+            .saturating_duration_since(now)
+            .min(PROBE_READ_TIMEOUT);
+        let mut buffer = [0u8; k95::MESSAGE_SIZE];
+        match transport.read(ReportKind::Input, &mut buffer, timeout) {
+            Ok(count) => {
+                let count = count.min(buffer.len());
+                if count == 0 {
+                    // A zero-length success would otherwise spin the window.
+                    std::thread::sleep(PROBE_RETRY_PAUSE);
+                    continue;
+                }
+                let command = buffer.first().copied().unwrap_or(0);
+                if command == crate::gkey::GKEY_REPORT_ID {
+                    return ReportWait::Found(buffer[..count].to_vec());
+                }
+                if first_other {
+                    first_other = false;
+                    log(&format!(
+                        "G-key {scan_label}: {candidate_label}: first non-0x03 report: \
+                         command={command:#04x} length={count}; still probing"
+                    ));
+                }
+            }
+            Err(TransportError::Timeout(_)) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return ReportWait::WindowExpired;
+                }
+                std::thread::sleep(PROBE_RETRY_PAUSE.min(remaining));
+            }
+            Err(error) => return ReportWait::ReadFailed(error.to_string()),
+        }
+    }
+}
+
+/// Try every candidate in order and commit to the first transport that
+/// actually delivers a `0x03` report. A silent or unopenable candidate is
+/// closed, logged, and skipped. The error for an all-silent list names every
+/// candidate and its reason so the status line is self-diagnosing.
+fn probe_candidates(
+    factory: &TransportFactory,
+    candidates: &[(String, String)],
+    scan_label: &str,
+    window: Duration,
+    stop: &AtomicBool,
+    log: &mut dyn FnMut(&str),
+) -> Result<ProbedTransport, ProbeFailure> {
+    let mut failures: Vec<String> = Vec::new();
+    for (index, (path, label)) in candidates.iter().enumerate() {
+        if stop.load(Ordering::SeqCst) {
+            return Err(ProbeFailure::Stopped);
+        }
+        log(&format!(
+            "G-key {scan_label}: probing candidate {}/{}: {label}",
+            index + 1,
+            candidates.len()
+        ));
+        let mut transport = match open_candidate(factory, path, scan_label, label, log) {
+            Ok(transport) => transport,
+            Err(error) => {
+                log(&format!(
+                    "G-key {scan_label}: no 0x03 on {label}: candidate could not be opened ({error})"
+                ));
+                failures.push(format!("{label}: open failed: {error}"));
+                continue;
+            }
+        };
+        match first_report_of_kind(transport.as_mut(), window, stop, scan_label, label, log) {
+            ReportWait::Found(report) => {
+                log(&format!("G-key {scan_label}: using {label}"));
+                return Ok(ProbedTransport {
+                    label: label.clone(),
+                    first_report: report,
+                    transport,
+                });
+            }
+            ReportWait::WindowExpired => {
+                log(&format!(
+                    "G-key {scan_label}: no 0x03 on {label} within {} ms",
+                    window.as_millis()
+                ));
+                failures.push(format!("{label}: no 0x03 within {} ms", window.as_millis()));
+            }
+            ReportWait::ReadFailed(error) => {
+                log(&format!(
+                    "G-key {scan_label}: read failed on {label} during probe: {error}"
+                ));
+                failures.push(format!("{label}: read failed: {error}"));
+            }
+            ReportWait::Stopped => return Err(ProbeFailure::Stopped),
+        }
+        // Dropping `transport` here closes the candidate before the next open.
+    }
+    let reasons = if failures.is_empty() {
+        "no candidates were supplied".to_string()
+    } else {
+        failures.join("; ")
+    };
+    Err(ProbeFailure::NoCandidate(format!(
+        "no candidate delivered a 0x03 report; tried {}: {reasons}",
+        candidates.len()
+    )))
+}
+
 fn scan_gkeys(
+    factory: &TransportFactory,
     control_path: &str,
-    keyboard_path: &str,
-    keyboard_label: &str,
+    candidates: &[(String, String)],
     tx: &Sender<Event>,
     stop: &AtomicBool,
     actions: Option<[GAction; 6]>,
@@ -862,7 +1100,7 @@ fn scan_gkeys(
     };
     const STOPPED_MESSAGE: &str = "G-key scan/remap stopped; hardware input mode restored";
 
-    let mut control = match HidapiTransport::open(control_path) {
+    let mut control = match factory(control_path) {
         Ok(control) => {
             log_scan(&format!("G-key {label}: control collection opened"));
             control
@@ -875,97 +1113,102 @@ fn scan_gkeys(
         }
     };
 
-    // Enter software input mode one write at a time and log every step: a
-    // half-programmed keyboard must never look like total silence again.
-    let enter = k95::encode_enter_software_mode();
-    let mut entered = true;
-    for (index, report) in enter.iter().enumerate() {
-        let command = report.payload.first().copied().unwrap_or(0);
-        match control.write(report) {
-            Ok(()) => log_scan(&format!(
-                "G-key {label}: software-mode write {}/{} ok (command {command:#04x})",
-                index + 1,
-                enter.len()
-            )),
-            Err(error) => {
-                log_scan(&format!(
-                    "G-key {label}: software-mode write {}/{} failed: {error}",
-                    index + 1,
-                    enter.len()
-                ));
-                entered = false;
-                break;
-            }
-        }
-        std::thread::sleep(k95::COMMAND_GAP);
-    }
-    if !entered {
-        leave_software_mode(&mut control, label);
-        let message =
-            format!("G-key {label}: could not enter software input mode; see the scan log.");
-        log_scan(&message);
-        let _ = tx.send(session(failed, false, message));
-        log_scan(STOPPED_MESSAGE);
-        return;
-    }
-    std::thread::sleep(k95::MODE_GAP);
-    log_scan(if remap {
-        "G-key remap started in software input mode"
-    } else {
-        "G-key scan started in software input mode"
-    });
-    if let Some(map) = &actions {
-        // Record exactly which map this scan is injecting; the old failure mode
-        // was a running scan with a previous map and no way to see it.
-        let labels: Vec<String> = map
-            .iter()
-            .enumerate()
-            .map(|(index, action)| format!("G{}={}", index + 1, action.label()))
-            .collect();
-        log_scan(&format!("G-key remap map: {}", labels.join(" ")));
-    }
-
-    let mut keyboard = match open_keyboard(keyboard_path, label, keyboard_label) {
-        Ok(keyboard) => keyboard,
-        Err(error) if stop.load(Ordering::SeqCst) => {
-            // Superseded while retrying: this session is being replaced, so
-            // report a stop instead of a failure that would clear the new one.
-            log_scan(&format!(
-                "G-key {label}: stopped while opening the keyboard collection ({error})"
-            ));
-            leave_software_mode(&mut control, label);
-            log_scan(STOPPED_MESSAGE);
-            let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
-            return;
-        }
-        Err(error) => {
-            leave_software_mode(&mut control, label);
-            let message = format!(
-                "G-key {label}: could not open the keyboard collection after \
-                 {KEYBOARD_OPEN_ATTEMPTS} attempt(s): {error}"
-            );
+    // Enter software mode, then probe every candidate transport until one
+    // actually delivers a 0x03 report. A rebind can race the previous scan's
+    // mode exit, so a first all-silent probe retries the entry once after a
+    // settle pause instead of declaring the remap dead immediately.
+    let mut probed: Option<ProbedTransport> = None;
+    for attempt in 1..=ENTER_ATTEMPTS {
+        if !enter_software_mode(control.as_mut(), label) {
+            leave_software_mode(control.as_mut(), label);
+            let message =
+                format!("G-key {label}: could not enter software input mode; see the scan log.");
             log_scan(&message);
             let _ = tx.send(session(failed, false, message));
             log_scan(STOPPED_MESSAGE);
             return;
         }
+        std::thread::sleep(k95::MODE_GAP);
+        log_scan(if remap {
+            "G-key remap started in software input mode"
+        } else {
+            "G-key scan started in software input mode"
+        });
+        if let Some(map) = &actions {
+            // Record exactly which map this scan is injecting; the old failure
+            // mode was a running scan with a previous map and no way to see it.
+            let labels: Vec<String> = map
+                .iter()
+                .enumerate()
+                .map(|(index, action)| format!("G{}={}", index + 1, action.label()))
+                .collect();
+            log_scan(&format!("G-key remap map: {}", labels.join(" ")));
+        }
+
+        let mut log = |message: &str| log_scan(message);
+        match probe_candidates(factory, candidates, label, PROBE_WINDOW, stop, &mut log) {
+            Ok(found) => {
+                probed = Some(found);
+                break;
+            }
+            Err(ProbeFailure::Stopped) => {
+                // Superseded while probing: this session is being replaced, so
+                // report a stop instead of a failure that would clear the new one.
+                log_scan(&format!(
+                    "G-key {label}: stopped while probing candidate transports"
+                ));
+                leave_software_mode(control.as_mut(), label);
+                log_scan(STOPPED_MESSAGE);
+                let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
+                return;
+            }
+            Err(ProbeFailure::NoCandidate(reasons)) => {
+                if attempt < ENTER_ATTEMPTS {
+                    log_scan(&format!(
+                        "G-key {label}: {reasons}; retrying the software-mode enter sequence once"
+                    ));
+                    leave_software_mode(control.as_mut(), label);
+                    std::thread::sleep(SCAN_SETTLE);
+                } else {
+                    leave_software_mode(control.as_mut(), label);
+                    let message = format!("G-key {label}: {reasons}");
+                    log_scan(&message);
+                    let _ = tx.send(session(failed, false, message));
+                    log_scan(STOPPED_MESSAGE);
+                    return;
+                }
+            }
+        }
+    }
+    let Some(probed) = probed else {
+        // ENTER_ATTEMPTS is non-zero, so this is unreachable. Fail loudly
+        // rather than panic if the constant ever changes.
+        let message = format!("G-key {label}: no candidate transport was selected");
+        log_scan(&message);
+        let _ = tx.send(session(failed, false, message));
+        return;
     };
+    let ProbedTransport {
+        label: transport_label,
+        first_report,
+        transport,
+    } = probed;
+    let mut keyboard = transport;
+    let mut pending_report = Some(first_report);
 
     // Only now is the session actually live. The window flips to "active" on
     // this event, so it cannot claim to be active while nothing is reading.
-    // A stop requested during the open retries skips the start event.
+    // A stop requested during the probe skips the start event.
     if !stop.load(Ordering::SeqCst) {
-        let _ = tx.send(session(
-            started,
-            true,
-            if remap {
-                "G-key remap active: G1-G6 now inject their chosen keys. Press Stop when done."
-                    .into()
-            } else {
-                "G-key scan started in software input mode. Press G1-G6; press Stop when done."
-                    .into()
-            },
-        ));
+        let message = if remap {
+            format!(
+                "G-key remap active on {transport_label}: G1-G6 now inject their chosen keys. \
+                 Press Stop when done."
+            )
+        } else {
+            format!("G-key scan active on {transport_label}. Press G1-G6; press Stop when done.")
+        };
+        let _ = tx.send(session(started, true, message));
     }
 
     let mut previous = [false; 6];
@@ -979,7 +1222,17 @@ fn scan_gkeys(
 
     while !stop.load(Ordering::SeqCst) {
         let mut buffer = [0u8; k95::MESSAGE_SIZE];
-        match keyboard.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
+        // The probe consumed the first 0x03 report to prove the transport; feed
+        // it through the normal decode path before blocking on the next one.
+        let read = match pending_report.take() {
+            Some(report) => {
+                let count = report.len().min(buffer.len());
+                buffer[..count].copy_from_slice(&report[..count]);
+                Ok(count)
+            }
+            None => keyboard.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)),
+        };
+        match read {
             Ok(count) => {
                 let count = count.min(buffer.len());
                 let command = buffer.first().copied().unwrap_or(0);
@@ -993,8 +1246,9 @@ fn scan_gkeys(
                     if first_other_report {
                         first_other_report = false;
                         log_scan(&format!(
-                            "G-key {label}: first non-0x03 report: command={command:#04x} \
-                             length={count}; this collection may be the wrong interface"
+                            "G-key {label}: first non-0x03 report after the probe: \
+                             command={command:#04x} length={count}; still reading the selected \
+                             transport"
                         ));
                     }
                     continue;
@@ -1115,24 +1369,24 @@ fn scan_gkeys(
                 {
                     reported_silence = true;
                     log_scan(&format!(
-                        "G-key {label}: no input report within {} ms of opening the keyboard \
-                         collection; the collection is open but silent (wrong interface, or \
-                         macOS Input Monitoring permission for this app)",
+                        "G-key {label}: no input report within {} ms of the probe selecting a \
+                         transport; the collection is open but silent (device asleep, or macOS \
+                         Input Monitoring permission for this app)",
                         FIRST_REPORT_WINDOW.as_millis()
                     ));
                 }
             }
             Err(error) => {
-                let message = format!("G-key {label}: keyboard read failed: {error}");
+                let message = format!("G-key {label}: transport read failed: {error}");
                 log_scan(&message);
                 failure = Some(message);
-                exit_reason = "keyboard read error";
+                exit_reason = "transport read error";
                 break;
             }
         }
     }
 
-    leave_software_mode(&mut control, label);
+    leave_software_mode(control.as_mut(), label);
     if remap {
         for (index, pressed) in held.iter().enumerate() {
             if !*pressed {
@@ -1477,6 +1731,7 @@ fn write_packets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peripheral_core::fake::FakeTransport;
     use peripheral_core::sensei::ButtonAction;
     use peripheral_core::transport::{ReportKind, TransportError};
     use std::sync::{Arc, Mutex};
@@ -1503,7 +1758,7 @@ mod tests {
     }
 
     fn factory(recorder: Recorder) -> TransportFactory {
-        Box::new(move |_path| Ok(Box::new(recorder.clone())))
+        Arc::new(move |_path| Ok(Box::new(recorder.clone())))
     }
 
     fn next_event(events: &Receiver<Event>) -> Event {
@@ -1520,6 +1775,258 @@ mod tests {
             dpi_preset_2: 1600,
             buttons: None,
         }
+    }
+
+    /// A minimal Corsair software-mode input report with `bits` in the G-key
+    /// byte (bits 120-125 after the report ID).
+    fn gkey_input(bits: u8) -> Vec<u8> {
+        let mut report = vec![0u8; k95::MESSAGE_SIZE];
+        report[0] = crate::gkey::GKEY_REPORT_ID;
+        report[1 + crate::gkey::FIRST_GKEY_BIT / 8] = bits;
+        report
+    }
+
+    fn candidate_factory(
+        vendor: FakeTransport,
+        keyboard: FakeTransport,
+        opened: Arc<Mutex<Vec<String>>>,
+    ) -> TransportFactory {
+        Arc::new(move |path: &str| {
+            opened.lock().unwrap().push(path.to_string());
+            match path {
+                "vendor" => Ok(Box::new(vendor.clone()) as Box<dyn Transport>),
+                "keyboard" => Ok(Box::new(keyboard.clone()) as Box<dyn Transport>),
+                other => Err(format!("unexpected path {other}")),
+            }
+        })
+    }
+
+    fn scan_candidates() -> Vec<(String, String)> {
+        vec![
+            ("vendor".to_string(), "vendor usage ffc2:0004".to_string()),
+            (
+                "keyboard".to_string(),
+                "keyboard usage 0001:0006".to_string(),
+            ),
+        ]
+    }
+
+    /// The transport must be proven by a real 0x03 report, not by a successful
+    /// open: a silent first candidate is closed and the next one is tried.
+    #[test]
+    fn probe_skips_a_silent_candidate_and_uses_the_next() {
+        let mut vendor = FakeTransport::new();
+        vendor.queue_input(vec![0x01u8; k95::MESSAGE_SIZE]); // wrong report, then silence
+        let mut keyboard = FakeTransport::new();
+        keyboard.queue_input(gkey_input(0b0000_0001)); // G1 down
+
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let factory = candidate_factory(vendor, keyboard, Arc::clone(&opened));
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut log = |message: &str| lines.push(message.to_string());
+
+        let found = probe_candidates(
+            &factory,
+            &scan_candidates(),
+            "remap",
+            Duration::from_millis(25),
+            &stop,
+            &mut log,
+        )
+        .expect("the keyboard candidate delivers 0x03");
+
+        assert_eq!(found.label, "keyboard usage 0001:0006");
+        assert_eq!(
+            found.first_report.first().copied(),
+            Some(crate::gkey::GKEY_REPORT_ID)
+        );
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec!["vendor".to_string(), "keyboard".to_string()]
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("no 0x03 on vendor usage ffc2:0004 within 25 ms")),
+            "the skipped candidate must say why: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "G-key remap: using keyboard usage 0001:0006"),
+            "commit line must name the chosen transport: {lines:?}"
+        );
+    }
+
+    /// When the first candidate really carries the bitmap it must win, so the
+    /// scan does not keep the boot-keyboard interface it used before.
+    #[test]
+    fn probe_chooses_the_first_candidate_when_it_delivers_0x03() {
+        let mut vendor = FakeTransport::new();
+        vendor.queue_input(vec![0x01u8; k95::MESSAGE_SIZE]); // ordinary traffic first
+        vendor.queue_input(gkey_input(0b0000_0001));
+        let keyboard = FakeTransport::new();
+
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let factory = candidate_factory(vendor, keyboard, Arc::clone(&opened));
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut log = |message: &str| lines.push(message.to_string());
+
+        let found = probe_candidates(
+            &factory,
+            &scan_candidates(),
+            "remap",
+            Duration::from_millis(25),
+            &stop,
+            &mut log,
+        )
+        .expect("the vendor candidate delivers 0x03");
+
+        assert_eq!(found.label, "vendor usage ffc2:0004");
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec!["vendor".to_string()],
+            "the second candidate must not be opened after a success"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "G-key remap: using vendor usage ffc2:0004"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn probe_skips_a_candidate_whose_read_fails() {
+        let mut vendor = FakeTransport::new();
+        vendor.fail_next_read(TransportError::Busy);
+        let mut keyboard = FakeTransport::new();
+        keyboard.queue_input(gkey_input(0b0000_0001));
+
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let factory = candidate_factory(vendor, keyboard, Arc::clone(&opened));
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut log = |message: &str| lines.push(message.to_string());
+
+        let found = probe_candidates(
+            &factory,
+            &scan_candidates(),
+            "scan",
+            Duration::from_millis(25),
+            &stop,
+            &mut log,
+        )
+        .expect("the second candidate works");
+
+        assert_eq!(found.label, "keyboard usage 0001:0006");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("read failed on vendor usage ffc2:0004 during probe")),
+            "{lines:?}"
+        );
+    }
+
+    /// All-silent is the owner's original symptom. The failure must name every
+    /// candidate and its reason so the status line explains itself.
+    #[test]
+    fn probe_names_every_candidate_when_all_are_silent() {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let factory = candidate_factory(
+            FakeTransport::new(),
+            FakeTransport::new(),
+            Arc::clone(&opened),
+        );
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut log = |message: &str| lines.push(message.to_string());
+
+        let error = match probe_candidates(
+            &factory,
+            &scan_candidates(),
+            "remap",
+            Duration::from_millis(20),
+            &stop,
+            &mut log,
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("no candidate delivers a report"),
+        };
+        let ProbeFailure::NoCandidate(reason) = error else {
+            panic!("expected NoCandidate, got {error:?}");
+        };
+
+        assert!(
+            reason.contains("vendor usage ffc2:0004"),
+            "vendor missing from {reason:?}"
+        );
+        assert!(
+            reason.contains("keyboard usage 0001:0006"),
+            "keyboard missing from {reason:?}"
+        );
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec!["vendor".to_string(), "keyboard".to_string()],
+            "every candidate must have been tried"
+        );
+        for label in ["vendor usage ffc2:0004", "keyboard usage 0001:0006"] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(&format!("no 0x03 on {label} within 20 ms"))),
+                "{label} missing from {lines:?}"
+            );
+        }
+    }
+
+    /// The window must not flip to "remap active" until a transport has
+    /// actually delivered a 0x03 report. The probe report here has no G bits,
+    /// so this test never posts an input event.
+    #[test]
+    fn remap_start_event_waits_for_a_proven_0x03_transport() {
+        let mut vendor = FakeTransport::new();
+        vendor.queue_input(gkey_input(0));
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let opened_in_factory = Arc::clone(&opened);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            opened_in_factory.lock().unwrap().push(path.to_string());
+            match path {
+                "control" => Ok(Box::new(FakeTransport::new()) as Box<dyn Transport>),
+                "vendor" => Ok(Box::new(vendor.clone()) as Box<dyn Transport>),
+                other => Err(format!("unexpected path {other}")),
+            }
+        });
+        let candidates = vec![("vendor".to_string(), "vendor usage ffc2:0004".to_string())];
+        let actions: [GAction; 6] = std::array::from_fn(|_| GAction::Key { usage: 4 });
+        let (tx, events) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread_factory = Arc::clone(&factory);
+        let join = std::thread::spawn(move || {
+            scan_gkeys(
+                &thread_factory,
+                "control",
+                &candidates,
+                &tx,
+                &thread_stop,
+                Some(actions),
+            );
+        });
+
+        let event = next_event(&events);
+        assert_eq!(event.gkey, Some(GkeyState::RemapStarted));
+        assert!(
+            event.message.contains("vendor usage ffc2:0004"),
+            "the start event must name the proven transport: {}",
+            event.message
+        );
+        assert_eq!(event.gkey.unwrap().activity(), (false, true));
+
+        stop.store(true, Ordering::SeqCst);
+        join.join().unwrap();
     }
 
     #[test]
@@ -1736,7 +2243,7 @@ mod tests {
     #[test]
     fn querying_the_device_reports_active_preset_and_values() {
         let fake = SenseiFake::new(true);
-        let factory: TransportFactory = Box::new(move |_path| Ok(Box::new(fake.clone())));
+        let factory: TransportFactory = Arc::new(move |_path| Ok(Box::new(fake.clone())));
         let (mut worker, events) = spawn_worker_with(factory).unwrap();
         worker
             .sender()
@@ -1759,7 +2266,7 @@ mod tests {
     fn setting_current_dpi_verifies_by_readback() {
         let fake = SenseiFake::new(true);
         let dpi = Arc::clone(&fake.dpi);
-        let factory: TransportFactory = Box::new(move |_path| Ok(Box::new(fake.clone())));
+        let factory: TransportFactory = Arc::new(move |_path| Ok(Box::new(fake.clone())));
         let (mut worker, events) = spawn_worker_with(factory).unwrap();
         worker
             .sender()
@@ -1778,7 +2285,7 @@ mod tests {
     #[test]
     fn a_device_that_ignores_the_write_fails_verification() {
         let fake = SenseiFake::new(false);
-        let factory: TransportFactory = Box::new(move |_path| Ok(Box::new(fake.clone())));
+        let factory: TransportFactory = Arc::new(move |_path| Ok(Box::new(fake.clone())));
         let (mut worker, events) = spawn_worker_with(factory).unwrap();
         worker
             .sender()
@@ -1817,7 +2324,7 @@ mod tests {
 
     #[test]
     fn transport_open_failure_is_reported_without_panicking() {
-        let factory: TransportFactory = Box::new(|_path| Err("no device".into()));
+        let factory: TransportFactory = Arc::new(|_path| Err("no device".into()));
         let (mut worker, events) = spawn_worker_with(factory).unwrap();
         worker
             .sender()
