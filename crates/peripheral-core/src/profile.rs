@@ -16,11 +16,27 @@ use crate::ids::Model;
 /// schema instead of guessing.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Maximum number of quick-palette colours saved per device.
+pub const MAX_PALETTE_COLORS: usize = 10;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProfileStore {
     pub schema_version: u32,
     #[serde(default)]
     pub profiles: Vec<Profile>,
+    /// User-saved quick-palette colours per device. Additive in schema 1:
+    /// files written before it existed simply omit the key (see
+    /// [`ProfileStore::palette`]).
+    #[serde(default)]
+    pub palettes: Vec<DevicePalette>,
+}
+
+/// The quick-palette colours saved for one device, in insertion order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DevicePalette {
+    pub model: Model,
+    #[serde(default)]
+    pub colors: Vec<Rgb>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,11 +179,18 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum PaletteError {
+    #[error("quick palette for {model} already holds the maximum of {max} colors")]
+    Full { model: Model, max: usize },
+}
+
 impl ProfileStore {
     pub fn new() -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             profiles: Vec::new(),
+            palettes: Vec::new(),
         }
     }
 
@@ -230,6 +253,74 @@ impl ProfileStore {
                     .map(|error| (profile.id.clone(), error))
             })
             .collect()
+    }
+
+    /// Quick-palette colours saved for `model`, in insertion order. An
+    /// unknown device, or a store written before palettes existed, yields an
+    /// empty slice.
+    pub fn palette(&self, model: Model) -> &[Rgb] {
+        self.palettes
+            .iter()
+            .find(|palette| palette.model == model)
+            .map_or(&[], |palette| palette.colors.as_slice())
+    }
+
+    /// Save `color` to `model`'s quick palette. Saving a colour that is
+    /// already present is a no-op and still `Ok`; at [`MAX_PALETTE_COLORS`]
+    /// the palette is left unchanged and [`PaletteError::Full`] is returned.
+    /// The device entry is created on first use and is never shared between
+    /// models.
+    pub fn add_palette_color(&mut self, model: Model, color: Rgb) -> Result<(), PaletteError> {
+        let palette = self.palette_entry(model);
+        if palette.colors.contains(&color) {
+            return Ok(());
+        }
+        if palette.colors.len() >= MAX_PALETTE_COLORS {
+            return Err(PaletteError::Full {
+                model,
+                max: MAX_PALETTE_COLORS,
+            });
+        }
+        palette.colors.push(color);
+        Ok(())
+    }
+
+    /// Forget `color` in `model`'s quick palette. An unknown colour or an
+    /// unknown device is a no-op; the device entry disappears with its last
+    /// colour.
+    pub fn remove_palette_color(&mut self, model: Model, color: Rgb) {
+        let Some(index) = self
+            .palettes
+            .iter()
+            .position(|palette| palette.model == model)
+        else {
+            return;
+        };
+        let colors = &mut self.palettes[index].colors;
+        let before = colors.len();
+        colors.retain(|saved| *saved != color);
+        if colors.len() != before && colors.is_empty() {
+            self.palettes.remove(index);
+        }
+    }
+
+    /// Mutable palette entry for `model`, created on first use.
+    fn palette_entry(&mut self, model: Model) -> &mut DevicePalette {
+        let index = match self
+            .palettes
+            .iter()
+            .position(|palette| palette.model == model)
+        {
+            Some(index) => index,
+            None => {
+                self.palettes.push(DevicePalette {
+                    model,
+                    colors: Vec::new(),
+                });
+                self.palettes.len() - 1
+            }
+        };
+        &mut self.palettes[index]
     }
 }
 
@@ -323,5 +414,148 @@ mod tests {
         store.upsert(sensei_profile(800, 1600)).unwrap();
         store.profiles[0].id = String::new();
         assert_eq!(store.validate().len(), 1);
+    }
+
+    #[test]
+    fn a_pre_palette_store_json_still_loads() {
+        // Written by a build that predates quick palettes: no `palettes` key.
+        let json = r##"{
+            "schema_version": 1,
+            "profiles": [
+                {
+                    "id": "p1",
+                    "model": "sensei310",
+                    "name": "Daily",
+                    "settings": {
+                        "model": "sensei310",
+                        "values": {
+                            "logo": "#ff0000",
+                            "wheel": "#0000ff",
+                            "dpi_preset_1": 800,
+                            "dpi_preset_2": 1600
+                        }
+                    }
+                }
+            ]
+        }"##;
+        let store = ProfileStore::from_json(json).expect("pre-palette store must load");
+        assert_eq!(store.schema_version, SCHEMA_VERSION);
+        assert_eq!(store.profiles.len(), 1);
+        assert!(store.palettes.is_empty());
+        assert!(store.palette(Model::Sensei310).is_empty());
+        assert!(store.palette(Model::K95Platinum).is_empty());
+        // Re-saving keeps loading and now carries an empty palette list.
+        let reloaded = ProfileStore::from_json(&store.to_json().unwrap()).unwrap();
+        assert_eq!(reloaded, store);
+    }
+
+    #[test]
+    fn adding_the_same_color_twice_keeps_one_entry() {
+        let mut store = ProfileStore::new();
+        store.add_palette_color(Model::Sensei310, Rgb::RED).unwrap();
+        store.add_palette_color(Model::Sensei310, Rgb::RED).unwrap();
+        assert_eq!(store.palette(Model::Sensei310), &[Rgb::RED][..]);
+        assert_eq!(store.palettes.len(), 1);
+        assert_eq!(store.palettes[0].colors.len(), 1);
+    }
+
+    #[test]
+    fn the_palette_is_capped_at_max_colors() {
+        let mut store = ProfileStore::new();
+        for channel in 0..MAX_PALETTE_COLORS as u8 {
+            store
+                .add_palette_color(Model::Sensei310, Rgb::new(channel, channel, channel))
+                .unwrap();
+        }
+        let before = store.palette(Model::Sensei310).to_vec();
+        assert_eq!(before.len(), MAX_PALETTE_COLORS);
+
+        match store.add_palette_color(Model::Sensei310, Rgb::WHITE) {
+            Err(PaletteError::Full { model, max }) => {
+                assert_eq!(model, Model::Sensei310);
+                assert_eq!(max, MAX_PALETTE_COLORS);
+            }
+            other => panic!("expected PaletteError::Full, got {other:?}"),
+        }
+        assert_eq!(store.palette(Model::Sensei310), before.as_slice());
+    }
+
+    #[test]
+    fn removing_a_color_drops_it_and_unknown_colors_are_ignored() {
+        let mut store = ProfileStore::new();
+        store.add_palette_color(Model::Sensei310, Rgb::RED).unwrap();
+        store
+            .add_palette_color(Model::Sensei310, Rgb::BLUE)
+            .unwrap();
+
+        store.remove_palette_color(Model::Sensei310, Rgb::GREEN);
+        assert_eq!(store.palette(Model::Sensei310), &[Rgb::RED, Rgb::BLUE][..]);
+
+        store.remove_palette_color(Model::Sensei310, Rgb::RED);
+        assert_eq!(store.palette(Model::Sensei310), &[Rgb::BLUE][..]);
+
+        store.remove_palette_color(Model::K95Platinum, Rgb::BLUE);
+        assert_eq!(store.palette(Model::Sensei310), &[Rgb::BLUE][..]);
+        assert!(store.palette(Model::K95Platinum).is_empty());
+
+        store.remove_palette_color(Model::Sensei310, Rgb::BLUE);
+        assert!(store.palette(Model::Sensei310).is_empty());
+        assert!(store.palettes.is_empty());
+    }
+
+    #[test]
+    fn palettes_are_independent_per_model() {
+        let mut store = ProfileStore::new();
+        store.add_palette_color(Model::Sensei310, Rgb::RED).unwrap();
+        store
+            .add_palette_color(Model::K95Platinum, Rgb::BLUE)
+            .unwrap();
+        store
+            .add_palette_color(Model::K95Platinum, Rgb::GREEN)
+            .unwrap();
+
+        assert_eq!(store.palette(Model::Sensei310), &[Rgb::RED][..]);
+        assert_eq!(
+            store.palette(Model::K95Platinum),
+            &[Rgb::BLUE, Rgb::GREEN][..]
+        );
+
+        store.remove_palette_color(Model::Sensei310, Rgb::RED);
+        assert!(store.palette(Model::Sensei310).is_empty());
+        assert_eq!(
+            store.palette(Model::K95Platinum),
+            &[Rgb::BLUE, Rgb::GREEN][..]
+        );
+        assert_eq!(store.palettes.len(), 1);
+    }
+
+    #[test]
+    fn palettes_round_trip_through_json() {
+        let mut store = ProfileStore::new();
+        store.add_palette_color(Model::Sensei310, Rgb::RED).unwrap();
+        store
+            .add_palette_color(Model::Sensei310, Rgb::GREEN)
+            .unwrap();
+        store
+            .add_palette_color(Model::K95Platinum, Rgb::BLUE)
+            .unwrap();
+
+        let json = store.to_json().unwrap();
+        assert!(json.contains("\"palettes\""));
+        assert!(json.contains("\"#ff0000\""));
+
+        let back = ProfileStore::from_json(&json).unwrap();
+        assert_eq!(back, store);
+        assert_eq!(back.palette(Model::Sensei310), &[Rgb::RED, Rgb::GREEN][..]);
+        assert_eq!(back.palette(Model::K95Platinum), &[Rgb::BLUE][..]);
+    }
+
+    #[test]
+    fn new_and_default_start_with_no_palettes() {
+        for store in [ProfileStore::new(), ProfileStore::default()] {
+            assert!(store.palettes.is_empty());
+            assert!(store.palette(Model::Sensei310).is_empty());
+            assert!(store.palette(Model::K95Platinum).is_empty());
+        }
     }
 }
