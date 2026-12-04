@@ -44,15 +44,25 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-SIGN_ARGS=(--force --sign -)
+# Always sign: an unsigned arm64 bundle gets an ad-hoc signature applied by
+# the OS on first launch, with an identifier derived from the binary
+# (periferal_ui-<hash>). macOS Accessibility grants key on the code identity,
+# so that silently produces a *different* app on every rebuild and the toggle
+# in System Settings keeps pointing at the previous build. Signing with the
+# bundle identifier, and with a stable identity when one is available, keeps
+# the identity fixed so a permission survives updates.
+BUNDLE_ID="dev.periferal.configurator"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+SIGN_ARGS=(--force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID")
 if [[ "${HARDENED:-0}" == "1" ]]; then
   SIGN_ARGS+=(--options runtime)
 fi
 if [[ "${SIGN:-1}" == "1" ]]; then
   codesign "${SIGN_ARGS[@]}" "$APP"
   codesign --verify --verbose=2 "$APP"
+  codesign -dvv "$APP" 2>&1 | grep -E '^(Identifier|Signature)=' | sed 's/^/  /'
 else
-  echo "unsigned local bundle (SIGN=0)"
+  echo "unsigned local bundle (SIGN=0); macOS will invent an identity at launch"
 fi
 if [[ "${ZIP:-0}" == "1" ]]; then
   ditto -c -k --norsrc --keepParent "$APP" "$ROOT/dist/Peripheral-Configurator-0.1.0-arm64.zip"
