@@ -57,11 +57,13 @@ pub enum Command {
     K95ScanStart {
         control_path: String,
         keyboard_path: String,
+        keyboard_label: String,
     },
     K95ScanStop,
     K95RemapStart {
         control_path: String,
         keyboard_path: String,
+        keyboard_label: String,
         actions: [GAction; 6],
     },
     K95RemapStop,
@@ -82,6 +84,34 @@ pub struct Event {
     pub k95_active: Option<bool>,
     pub k95_color: Option<Rgb>,
     pub readback: Option<Readback>,
+    /// Set only by the G-key scan thread. It carries the session state
+    /// explicitly so the window never has to guess "active" from message text,
+    /// and a failed start or a dead scan can clear the active state.
+    pub gkey: Option<GkeyState>,
+}
+
+/// Lifecycle of the one G-key scan/remap slot the worker owns.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GkeyState {
+    ScanStarted,
+    ScanStopped,
+    ScanFailed,
+    RemapStarted,
+    RemapStopped,
+    RemapFailed,
+}
+
+impl GkeyState {
+    /// `(scan_active, remap_active)` the window should show after this event.
+    pub fn activity(self) -> (bool, bool) {
+        match self {
+            Self::ScanStarted => (true, false),
+            Self::RemapStarted => (false, true),
+            Self::ScanStopped | Self::ScanFailed | Self::RemapStopped | Self::RemapFailed => {
+                (false, false)
+            }
+        }
+    }
 }
 
 /// What the Sensei's `0x92` readback reports after a query or write.
@@ -202,15 +232,21 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             Command::K95ScanStart {
                 control_path,
                 keyboard_path,
+                keyboard_label,
             } => {
                 if scan_stop.is_some() {
                     let _ = tx.send(Event {
                         model: Model::K95Platinum,
                         ok: false,
-                        message: "G-key scan is already running.".into(),
+                        message:
+                            "G-key scan: already running; press STOP before starting a new one."
+                                .into(),
                         applied: None,
                         k95_active: None,
                         k95_color: None,
+                        // Nothing started or stopped here, so leave the window's
+                        // active state untouched (a remap may still be running).
+                        gkey: None,
                         readback: None,
                     });
                     continue;
@@ -220,85 +256,82 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 scan_join = Some(spawn_scan(
                     control_path,
                     keyboard_path,
+                    keyboard_label,
                     tx.clone(),
                     stop,
                     None,
                 ));
             }
             Command::K95ScanStop => {
-                if let Some(stop) = scan_stop.take() {
-                    stop.store(true, Ordering::SeqCst);
-                }
-                if let Some(join) = scan_join.take() {
-                    let _ = join.join();
-                }
+                stop_scan(&mut scan_stop, &mut scan_join);
             }
             Command::K95RemapStart {
                 control_path,
                 keyboard_path,
+                keyboard_label,
                 actions,
             } => {
-                // A new map replaces whatever is running. Rebinding a key while
-                // the remap is active used to be refused here, which left the
-                // previous map injecting until the user stopped it by hand.
-                if let Some(stop) = scan_stop.take() {
-                    stop.store(true, Ordering::SeqCst);
-                }
-                if let Some(join) = scan_join.take() {
-                    let _ = join.join();
-                }
+                // A new map replaces whatever is running. Tear the old scan
+                // down completely (it leaves software mode and drops its HID
+                // handles inside the joined thread) before anything new can
+                // open the same collections. Doing this here, on the worker
+                // thread, is what keeps a rebind restart from racing the
+                // keyboard collection open.
+                stop_scan(&mut scan_stop, &mut scan_join);
                 if !peripheral_host::input::is_trusted() {
                     let _ = tx.send(Event {
                         model: Model::K95Platinum,
                         ok: false,
-                        message: "G-key remap needs Accessibility permission for this app \
+                        message: "G-key remap: needs Accessibility permission for this app \
                                   (System Settings > Privacy & Security > Accessibility)."
                             .into(),
                         applied: None,
                         k95_active: None,
                         k95_color: None,
+                        gkey: Some(GkeyState::RemapFailed),
                         readback: None,
                     });
                     continue;
                 }
-                let usages = actions.iter().flat_map(|action| match action {
+                let mut unsupported = None;
+                for usage in actions.iter().flat_map(|action| match action {
                     GAction::Key { usage } | GAction::Chord { usage, .. } => vec![*usage],
                     GAction::Sequence { steps } => steps.iter().map(|step| step.usage).collect(),
                     GAction::Text { .. } => Vec::new(),
-                });
-                for usage in usages {
+                }) {
                     if peripheral_host::input::keycode_for_usage(usage).is_none() {
-                        let _ = tx.send(Event {
-                            model: Model::K95Platinum,
-                            ok: false,
-                            message: format!(
-                                "G-key action uses usage {usage:#04x}, which has no macOS keycode mapping."
-                            ),
-                            applied: None,
-                            k95_active: None,
-                            k95_color: None,
-                            readback: None,
-                        });
-                        continue;
+                        unsupported = Some(usage);
+                        break;
                     }
+                }
+                if let Some(usage) = unsupported {
+                    let _ = tx.send(Event {
+                        model: Model::K95Platinum,
+                        ok: false,
+                        message: format!(
+                            "G-key remap: action uses usage {usage:#04x}, which has no macOS keycode mapping."
+                        ),
+                        applied: None,
+                        k95_active: None,
+                        k95_color: None,
+                        gkey: Some(GkeyState::RemapFailed),
+                        readback: None,
+                    });
+                    continue;
                 }
                 let stop = Arc::new(AtomicBool::new(false));
                 scan_stop = Some(Arc::clone(&stop));
                 scan_join = Some(spawn_scan(
                     control_path,
                     keyboard_path,
+                    keyboard_label,
                     tx.clone(),
                     stop,
                     Some(actions),
                 ));
             }
             Command::K95RemapStop => {
-                if let Some(stop) = scan_stop.take() {
-                    stop.store(true, Ordering::SeqCst);
-                }
-                if let Some(join) = scan_join.take() {
-                    let _ = join.join();
-                }
+                stop_scan(&mut scan_stop, &mut scan_join);
             }
             Command::K95Color { path, color } => {
                 if k95_transport.is_none() {
@@ -312,6 +345,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                                 applied: None,
                                 k95_active: Some(false),
                                 k95_color: None,
+                                gkey: None,
                                 readback: None,
                             });
                             continue;
@@ -331,6 +365,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                         applied: None,
                         k95_active: Some(true),
                         k95_color: Some(color),
+                        gkey: None,
                         readback: None,
                     },
                     Err(error) => {
@@ -342,6 +377,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                             applied: None,
                             k95_active: Some(false),
                             k95_color: None,
+                            gkey: None,
                             readback: None,
                         }
                     }
@@ -370,10 +406,12 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     applied: None,
                     k95_active: Some(false),
                     k95_color: None,
+                    gkey: None,
                     readback: None,
                 });
             }
             Command::Shutdown => {
+                stop_scan(&mut scan_stop, &mut scan_join);
                 if let Some(mut transport) = k95_transport.take() {
                     let _ = leave_k95(transport.as_mut());
                 }
@@ -382,8 +420,25 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
         }
     }
 
+    // The command channel closed without an explicit Shutdown: never leave the
+    // scan thread (and the keyboard in software mode) behind.
+    stop_scan(&mut scan_stop, &mut scan_join);
     if let Some(mut transport) = k95_transport.take() {
         let _ = leave_k95(transport.as_mut());
+    }
+}
+
+/// Stop and join the one scan thread. Joining here is what guarantees its HID
+/// handles are dropped before a replacement scan opens the same collections.
+fn stop_scan(
+    scan_stop: &mut Option<Arc<AtomicBool>>,
+    scan_join: &mut Option<std::thread::JoinHandle<()>>,
+) {
+    if let Some(stop) = scan_stop.take() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    if let Some(join) = scan_join.take() {
+        let _ = join.join();
     }
 }
 
@@ -398,6 +453,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                gkey: None,
                 readback: None,
             };
         }
@@ -412,6 +468,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                gkey: None,
                 readback: None,
             };
         }
@@ -433,6 +490,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                gkey: None,
                 readback: None,
             };
         }
@@ -482,6 +540,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             applied: Some(settings),
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: readback_values,
         }
     } else {
@@ -500,6 +559,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         }
     }
@@ -526,6 +586,7 @@ fn write_button_map(
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     };
     let report = match map.encode() {
@@ -546,6 +607,7 @@ fn write_button_map(
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     }
 }
@@ -584,6 +646,7 @@ fn k95_map(src: u32, dst: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
         Err(error) => Event {
@@ -593,6 +656,7 @@ fn k95_map(src: u32, dst: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
     }
@@ -607,6 +671,7 @@ fn k95_map(_src: u32, _dst: u32) -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     }
 }
@@ -622,6 +687,7 @@ fn k95_map_reset() -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
         Err(error) => Event {
@@ -631,6 +697,7 @@ fn k95_map_reset() -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
     }
@@ -645,10 +712,17 @@ fn k95_map_reset() -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     }
 }
 
+/// Append one line to the G-key scan log (and stderr).
+///
+/// The log is the only evidence the owner can hand back from a machine this
+/// project must not touch, so the whole session lifecycle is written here:
+/// control writes, keyboard open attempts, the first reports, read errors and
+/// the reason the loop exited. Never write serial numbers to it.
 fn log_scan(message: &str) {
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -661,31 +735,122 @@ fn log_scan(message: &str) {
     eprintln!("{message}");
 }
 
+/// How many times the keyboard collection is opened before the remap is
+/// declared dead. macOS can keep a shared collection busy for a moment after
+/// the previous scan dropped it, which a rebind-triggered restart hits.
+const KEYBOARD_OPEN_ATTEMPTS: usize = 5;
+const KEYBOARD_OPEN_RETRY_DELAY: Duration = Duration::from_millis(150);
+/// If the collection opens but no input report arrives in this window, log it
+/// once: an open-but-silent collection is otherwise indistinguishable from a
+/// dead remap.
+const FIRST_REPORT_WINDOW: Duration = Duration::from_secs(2);
+
 fn spawn_scan(
     control_path: String,
     keyboard_path: String,
+    keyboard_label: String,
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
     actions: Option<[GAction; 6]>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("k95-gkey-scan".into())
-        .spawn(move || scan_gkeys(&control_path, &keyboard_path, &tx, &stop, actions))
+        .spawn(move || {
+            scan_gkeys(
+                &control_path,
+                &keyboard_path,
+                &keyboard_label,
+                &tx,
+                &stop,
+                actions,
+            )
+        })
         .expect("spawn G-key scan thread")
+}
+
+/// Best-effort return to hardware input mode. Failures are logged rather than
+/// fatal: the session is already ending and the log must show what happened.
+fn leave_software_mode(control: &mut HidapiTransport, label: &str) {
+    for (index, report) in k95::encode_leave_software_mode().iter().enumerate() {
+        if let Err(error) = control.write(report) {
+            log_scan(&format!(
+                "G-key {label}: hardware-mode write {} failed: {error}",
+                index + 1
+            ));
+        }
+        std::thread::sleep(k95::MODE_GAP);
+    }
+}
+
+/// Open the keyboard collection, retrying briefly so a just-closed shared
+/// collection can settle before the replacement scan claims it again.
+fn open_keyboard(path: &str, label: &str, keyboard_label: &str) -> Result<HidapiTransport, String> {
+    log_scan(&format!(
+        "G-key {label}: opening keyboard collection {path} ({keyboard_label})"
+    ));
+    let mut last_error = String::new();
+    for attempt in 1..=KEYBOARD_OPEN_ATTEMPTS {
+        match HidapiTransport::open(path) {
+            Ok(keyboard) => {
+                log_scan(&format!(
+                    "G-key {label}: keyboard collection opened (attempt {attempt}/{KEYBOARD_OPEN_ATTEMPTS})"
+                ));
+                return Ok(keyboard);
+            }
+            Err(error) => {
+                last_error = error.to_string();
+                log_scan(&format!(
+                    "G-key {label}: keyboard open attempt {attempt}/{KEYBOARD_OPEN_ATTEMPTS} failed: {last_error}"
+                ));
+                if attempt < KEYBOARD_OPEN_ATTEMPTS {
+                    std::thread::sleep(KEYBOARD_OPEN_RETRY_DELAY);
+                }
+            }
+        }
+    }
+    Err(last_error)
 }
 
 fn scan_gkeys(
     control_path: &str,
     keyboard_path: &str,
+    keyboard_label: &str,
     tx: &Sender<Event>,
     stop: &AtomicBool,
     actions: Option<[GAction; 6]>,
 ) {
-    let remap = actions.is_some();
-    use peripheral_core::k95;
     use peripheral_core::transport::ReportKind;
 
-    let event = |message: String| Event {
+    let remap = actions.is_some();
+    // Every line and event says "scan" or "remap" so the owner can tell which
+    // session it belongs to; the window keys its active state off `gkey`.
+    let label = if remap { "remap" } else { "scan" };
+    let started = if remap {
+        GkeyState::RemapStarted
+    } else {
+        GkeyState::ScanStarted
+    };
+    let stopped = if remap {
+        GkeyState::RemapStopped
+    } else {
+        GkeyState::ScanStopped
+    };
+    let failed = if remap {
+        GkeyState::RemapFailed
+    } else {
+        GkeyState::ScanFailed
+    };
+    let session = |state: GkeyState, ok: bool, message: String| Event {
+        model: Model::K95Platinum,
+        ok,
+        message,
+        applied: None,
+        k95_active: None,
+        k95_color: None,
+        readback: None,
+        gkey: Some(state),
+    };
+    let report_event = |message: String| Event {
         model: Model::K95Platinum,
         ok: true,
         message,
@@ -693,30 +858,55 @@ fn scan_gkeys(
         k95_active: None,
         k95_color: None,
         readback: None,
+        gkey: None,
     };
-    let fail = |message: String| Event {
-        model: Model::K95Platinum,
-        ok: false,
-        message,
-        applied: None,
-        k95_active: None,
-        k95_color: None,
-        readback: None,
-    };
+    const STOPPED_MESSAGE: &str = "G-key scan/remap stopped; hardware input mode restored";
 
     let mut control = match HidapiTransport::open(control_path) {
-        Ok(control) => control,
+        Ok(control) => {
+            log_scan(&format!("G-key {label}: control collection opened"));
+            control
+        }
         Err(error) => {
-            let _ = tx.send(fail(format!("G-key scan: could not open control: {error}")));
+            let message = format!("G-key {label}: could not open the control collection: {error}");
+            log_scan(&message);
+            let _ = tx.send(session(failed, false, message));
             return;
         }
     };
-    for report in k95::encode_enter_software_mode() {
-        if let Err(error) = control.write(&report) {
-            let _ = tx.send(fail(format!("G-key scan: mode write failed: {error}")));
-            return;
+
+    // Enter software input mode one write at a time and log every step: a
+    // half-programmed keyboard must never look like total silence again.
+    let enter = k95::encode_enter_software_mode();
+    let mut entered = true;
+    for (index, report) in enter.iter().enumerate() {
+        let command = report.payload.first().copied().unwrap_or(0);
+        match control.write(report) {
+            Ok(()) => log_scan(&format!(
+                "G-key {label}: software-mode write {}/{} ok (command {command:#04x})",
+                index + 1,
+                enter.len()
+            )),
+            Err(error) => {
+                log_scan(&format!(
+                    "G-key {label}: software-mode write {}/{} failed: {error}",
+                    index + 1,
+                    enter.len()
+                ));
+                entered = false;
+                break;
+            }
         }
         std::thread::sleep(k95::COMMAND_GAP);
+    }
+    if !entered {
+        leave_software_mode(&mut control, label);
+        let message =
+            format!("G-key {label}: could not enter software input mode; see the scan log.");
+        log_scan(&message);
+        let _ = tx.send(session(failed, false, message));
+        log_scan(STOPPED_MESSAGE);
+        return;
     }
     std::thread::sleep(k95::MODE_GAP);
     log_scan(if remap {
@@ -734,37 +924,81 @@ fn scan_gkeys(
             .collect();
         log_scan(&format!("G-key remap map: {}", labels.join(" ")));
     }
-    let _ = tx.send(event(if remap {
-        "G-key remap active: G1-G6 now inject their chosen keys. Press Stop when done.".into()
-    } else {
-        "G-key scan started in software input mode. Press G1-G6; press Stop when done.".into()
-    }));
 
-    let mut keyboard = match HidapiTransport::open(keyboard_path) {
+    let mut keyboard = match open_keyboard(keyboard_path, label, keyboard_label) {
         Ok(keyboard) => keyboard,
+        Err(error) if stop.load(Ordering::SeqCst) => {
+            // Superseded while retrying: this session is being replaced, so
+            // report a stop instead of a failure that would clear the new one.
+            log_scan(&format!(
+                "G-key {label}: stopped while opening the keyboard collection ({error})"
+            ));
+            leave_software_mode(&mut control, label);
+            log_scan(STOPPED_MESSAGE);
+            let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
+            return;
+        }
         Err(error) => {
-            let _ = tx.send(fail(format!(
-                "G-key scan: could not open keyboard collection: {error}"
-            )));
-            for report in k95::encode_leave_software_mode() {
-                let _ = control.write(&report);
-            }
+            leave_software_mode(&mut control, label);
+            let message = format!(
+                "G-key {label}: could not open the keyboard collection after \
+                 {KEYBOARD_OPEN_ATTEMPTS} attempt(s): {error}"
+            );
+            log_scan(&message);
+            let _ = tx.send(session(failed, false, message));
+            log_scan(STOPPED_MESSAGE);
             return;
         }
     };
 
+    // Only now is the session actually live. The window flips to "active" on
+    // this event, so it cannot claim to be active while nothing is reading.
+    // A stop requested during the open retries skips the start event.
+    if !stop.load(Ordering::SeqCst) {
+        let _ = tx.send(session(
+            started,
+            true,
+            if remap {
+                "G-key remap active: G1-G6 now inject their chosen keys. Press Stop when done."
+                    .into()
+            } else {
+                "G-key scan started in software input mode. Press G1-G6; press Stop when done."
+                    .into()
+            },
+        ));
+    }
+
     let mut previous = [false; 6];
     let mut held = [false; 6];
+    let mut first_input_report = true;
+    let mut first_other_report = true;
+    let mut reported_silence = false;
+    let loop_started = Instant::now();
+    let mut exit_reason = "stop requested";
+    let mut failure: Option<String> = None;
+
     while !stop.load(Ordering::SeqCst) {
-        let mut buffer = [0u8; 64];
+        let mut buffer = [0u8; k95::MESSAGE_SIZE];
         match keyboard.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
-            Ok(count) if count >= 2 && buffer[0] == 0x03 => {
-                let mut current = [false; 6];
-                for (index, slot) in current.iter_mut().enumerate() {
-                    let bit = 120 + index;
-                    let byte = buffer.get(1 + bit / 8).copied().unwrap_or(0);
-                    *slot = byte & (1 << (bit % 8)) != 0;
+            Ok(count) => {
+                let count = count.min(buffer.len());
+                let command = buffer.first().copied().unwrap_or(0);
+                if first_input_report {
+                    first_input_report = false;
+                    log_scan(&format!(
+                        "G-key {label}: first input report: command={command:#04x} length={count}"
+                    ));
                 }
+                let Some(current) = crate::gkey::decode_report(&buffer[..count]) else {
+                    if first_other_report {
+                        first_other_report = false;
+                        log_scan(&format!(
+                            "G-key {label}: first non-0x03 report: command={command:#04x} \
+                             length={count}; this collection may be the wrong interface"
+                        ));
+                    }
+                    continue;
+                };
                 if current != previous {
                     let mut labels = Vec::new();
                     if let Some(map) = &actions {
@@ -870,23 +1104,35 @@ fn scan_gkeys(
                         format!("G-key scan: {} down", down.join(", "))
                     };
                     log_scan(&message);
-                    let _ = tx.send(event(message));
+                    let _ = tx.send(report_event(message));
                     previous = current;
                 }
             }
-            Ok(_) => {}
-            Err(peripheral_core::TransportError::Timeout(_)) => {}
+            Err(peripheral_core::TransportError::Timeout(_)) => {
+                if !reported_silence
+                    && first_input_report
+                    && loop_started.elapsed() >= FIRST_REPORT_WINDOW
+                {
+                    reported_silence = true;
+                    log_scan(&format!(
+                        "G-key {label}: no input report within {} ms of opening the keyboard \
+                         collection; the collection is open but silent (wrong interface, or \
+                         macOS Input Monitoring permission for this app)",
+                        FIRST_REPORT_WINDOW.as_millis()
+                    ));
+                }
+            }
             Err(error) => {
-                let _ = tx.send(fail(format!("G-key scan: keyboard read failed: {error}")));
+                let message = format!("G-key {label}: keyboard read failed: {error}");
+                log_scan(&message);
+                failure = Some(message);
+                exit_reason = "keyboard read error";
                 break;
             }
         }
     }
 
-    for report in k95::encode_leave_software_mode() {
-        let _ = control.write(&report);
-        std::thread::sleep(k95::MODE_GAP);
-    }
+    leave_software_mode(&mut control, label);
     if remap {
         for (index, pressed) in held.iter().enumerate() {
             if !*pressed {
@@ -903,10 +1149,16 @@ fn scan_gkeys(
             }
         }
     }
-    log_scan("G-key scan/remap stopped; hardware input mode restored");
-    let _ = tx.send(event(
-        "G-key scan/remap stopped; hardware input mode restored.".into(),
-    ));
+    log_scan(&format!("G-key {label}: input loop ended ({exit_reason})"));
+    log_scan(STOPPED_MESSAGE);
+    match failure {
+        Some(message) => {
+            let _ = tx.send(session(failed, false, message));
+        }
+        None => {
+            let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -920,6 +1172,7 @@ fn k95_unmap(src: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
         Ok(false) => Event {
@@ -929,6 +1182,7 @@ fn k95_unmap(src: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
         Err(error) => Event {
@@ -938,6 +1192,7 @@ fn k95_unmap(src: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
     }
@@ -952,6 +1207,7 @@ fn k95_unmap(_src: u32) -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     }
 }
@@ -964,6 +1220,7 @@ fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     };
     let mut transport = match factory(path) {
@@ -984,6 +1241,7 @@ fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: Some(Readback {
                 active_preset: settings.active_preset,
                 dpi: settings.dpi_presets,
@@ -1001,6 +1259,7 @@ fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Ev
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     };
     if let Err(error) = sensei::dpi_to_value(dpi) {
@@ -1054,6 +1313,7 @@ fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Ev
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: Some(Readback {
             active_preset: after.active_preset,
             dpi: after.dpi_presets,
@@ -1111,6 +1371,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                gkey: None,
                 readback: None,
             };
         }
@@ -1124,6 +1385,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                gkey: None,
                 readback: None,
             };
         }
@@ -1136,6 +1398,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
         applied: None,
         k95_active: None,
         k95_color: None,
+        gkey: None,
         readback: None,
     }
 }
@@ -1151,6 +1414,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                gkey: None,
                 readback: None,
             };
         }
@@ -1168,6 +1432,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
         Err(error) => Event {
@@ -1177,6 +1442,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            gkey: None,
             readback: None,
         },
     }
@@ -1253,6 +1519,20 @@ mod tests {
             dpi_preset_1: 800,
             dpi_preset_2: 1600,
             buttons: None,
+        }
+    }
+
+    #[test]
+    fn gkey_lifecycle_states_drive_the_window_active_flags() {
+        assert_eq!(GkeyState::ScanStarted.activity(), (true, false));
+        assert_eq!(GkeyState::RemapStarted.activity(), (false, true));
+        for ended in [
+            GkeyState::ScanStopped,
+            GkeyState::ScanFailed,
+            GkeyState::RemapStopped,
+            GkeyState::RemapFailed,
+        ] {
+            assert_eq!(ended.activity(), (false, false), "{ended:?}");
         }
     }
 

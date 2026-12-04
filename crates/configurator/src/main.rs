@@ -367,11 +367,19 @@ impl AppState {
         Ok(())
     }
 
-    fn k95_keyboard_path(&self) -> Option<String> {
-        self.selected_row()?
+    /// The keyboard collection a scan/remap reads its 0x03 reports from, plus
+    /// the usage/interface description the worker logs when it opens it. The
+    /// path alone is not enough to tell a wrong collection from a silent one.
+    fn k95_keyboard_target(&self) -> Option<(String, String)> {
+        let collection = self
+            .selected_row()?
             .collections_for(peripheral_core::ids::CollectionRole::Keyboard)
-            .next()
-            .map(|collection| collection.raw.path.clone())
+            .next()?;
+        let label = format!(
+            "usage {:04x}:{:04x}, interface {}",
+            collection.usage_page, collection.usage, collection.interface_number
+        );
+        Some((collection.raw.path.clone(), label))
     }
 
     fn profile_hint(&self) -> String {
@@ -1332,30 +1340,34 @@ fn queue_remap_start(
         );
         return;
     }
-    let (control_path, keyboard_path) = {
+    let (control_path, keyboard_target) = {
         let state = state.lock().unwrap();
-        (state.control_path(), state.k95_keyboard_path())
+        (state.control_path(), state.k95_keyboard_target())
     };
     let Some(control_path) = control_path else {
         ui.set_status("G-key macros saved; no writable K95 control collection.".into());
         return;
     };
-    let Some(keyboard_path) = keyboard_path else {
+    let Some((keyboard_path, keyboard_label)) = keyboard_target else {
         ui.set_status("G-key macros saved; K95 keyboard collection is missing.".into());
         return;
     };
     match tx.try_send(Command::K95RemapStart {
         control_path,
         keyboard_path,
+        keyboard_label,
         actions,
     }) {
         Ok(()) => {
-            ui.set_g_remap_active(true);
             let text = if replacing {
                 "Updating G-key macros..."
             } else {
                 "Activating G-key macros..."
             };
+            // Do not set `g_remap_active` here: the worker only reports the
+            // remap as active after it has opened the keyboard collection.
+            // Its start event turns the flag on and its failure event turns it
+            // off, so the window cannot claim a remap that never started.
             ui.set_g_remap_text(text.into());
             ui.set_status(text.into());
         }
@@ -1363,6 +1375,8 @@ fn queue_remap_start(
             ui.set_status("Worker busy; G-key macros saved but not started.".into());
         }
         Err(TrySendError::Disconnected(_)) => {
+            ui.set_g_remap_active(false);
+            ui.set_g_remap_text("Not active: the device worker stopped.".into());
             ui.set_status("Device worker stopped; G-key macros saved.".into());
         }
     }
@@ -2189,7 +2203,7 @@ fn install_callbacks(
             ui.set_status("No writable K95 control collection.".into());
             return;
         };
-        let Some(keyboard_path) = state.k95_keyboard_path() else {
+        let Some((keyboard_path, keyboard_label)) = state.k95_keyboard_target() else {
             ui.set_status("K95 keyboard collection is missing.".into());
             return;
         };
@@ -2197,15 +2211,18 @@ fn install_callbacks(
         match scan_tx.try_send(Command::K95ScanStart {
             control_path,
             keyboard_path,
+            keyboard_label,
         }) {
             Ok(()) => {
-                ui.set_g_scan_active(true);
+                // The worker's ScanStarted event sets the active state once the
+                // scan loop is really running.
                 ui.set_status("Starting G-key scan...".into());
             }
             Err(TrySendError::Full(_)) => {
                 ui.set_status("Worker busy; G-key scan not started.".into());
             }
             Err(TrySendError::Disconnected(_)) => {
+                ui.set_g_scan_active(false);
                 ui.set_status("Device worker stopped.".into());
             }
         }
@@ -2643,10 +2660,31 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             }
         }
         drop(guard);
-        if event.message.starts_with("G-key scan stopped")
-            || event.message.starts_with("G-key scan: stopped")
-        {
-            ui.set_g_scan_active(false);
+        // The worker states the G-key session state explicitly. Trusting it
+        // (instead of the optimistic click) is what makes a failed remap show
+        // as failed and clears "active" instead of claiming to work.
+        if let Some(gkey_state) = event.gkey {
+            let (scan_active, remap_active) = gkey_state.activity();
+            ui.set_g_scan_active(scan_active);
+            ui.set_g_remap_active(remap_active);
+            match gkey_state {
+                worker::GkeyState::ScanStarted => {
+                    ui.set_g_scan_text("Scanning; press G1-G6.".into())
+                }
+                worker::GkeyState::ScanStopped => ui.set_g_scan_text("Scan stopped.".into()),
+                worker::GkeyState::ScanFailed => {
+                    ui.set_g_scan_text("Scan failed: see the status line.".into())
+                }
+                worker::GkeyState::RemapStarted => {
+                    ui.set_g_remap_text("G1-G6 remap active.".into())
+                }
+                worker::GkeyState::RemapStopped => {
+                    ui.set_g_remap_text("G-key binding is not running.".into())
+                }
+                worker::GkeyState::RemapFailed => {
+                    ui.set_g_remap_text("Not active: see the status line.".into())
+                }
+            }
         }
         let suffix = save_error
             .map(|error| format!(" (profile save failed: {error})"))
