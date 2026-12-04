@@ -21,8 +21,11 @@ use peripheral_core::{Model, Rgb};
 use peripheral_host::HidapiTransport;
 
 /// One `(path, label)` transport the G-key scan may read `0x03` reports from,
-/// best guess first. The UI builds this list (vendor collection, then the
-/// keyboard collection) and the worker probes them in order.
+/// best guess first. The UI builds this list so that a collection whose
+/// descriptor declares input report `0x03` comes first — the Keyboard-role
+/// collection (`0001:0006`) is one — and a collection whose descriptor proves
+/// it cannot carry `0x03` (the unnumbered `ffc2:0004` vendor collection) is
+/// left out. The worker still probes them in order and falls back.
 pub type ScanCandidates = Vec<(String, String)>;
 
 pub enum Command {
@@ -798,8 +801,11 @@ const CANDIDATE_OPEN_RETRY_DELAY: Duration = Duration::from_millis(150);
 /// re-entering too fast is one way the new scan reads nothing.
 const SCAN_SETTLE: Duration = Duration::from_millis(200);
 /// How long one candidate has to deliver a `0x03` report after software mode
-/// is entered. A candidate that stays silent is not the G-key transport.
-const PROBE_WINDOW: Duration = Duration::from_millis(1500);
+/// is entered. The collection that declares report `0x03` answers immediately;
+/// a collection that cannot carry it stays silent, and waiting 1.5 s on it only
+/// delayed every start. 800 ms is long enough for a real first report and short
+/// enough that a wrong candidate is skipped quickly.
+const PROBE_WINDOW: Duration = Duration::from_millis(800);
 /// Upper bound on one blocking read while probing.
 const PROBE_READ_TIMEOUT: Duration = Duration::from_millis(100);
 /// Small pause after an immediate timeout so a scripted transport cannot spin.
@@ -1049,6 +1055,175 @@ fn probe_candidates(
     )))
 }
 
+/// Where a G-key translates into an injected host key.
+///
+/// Production posts real macOS events; tests record the calls, so the whole
+/// path from a `0x03` report to the bound usage can be proven without hardware.
+pub trait KeySink {
+    fn key(&mut self, usage: u16, down: bool, modifiers: u8) -> Result<(), String>;
+    fn text(&mut self, text: &str) -> Result<(), String>;
+    /// Wait between the steps of a `Sequence` action, so tests do not sleep.
+    fn pause(&mut self, duration: Duration);
+}
+
+/// The real sink: exactly the `key_with_flags`/`text` calls the scan has always
+/// made, including the modifiers and the 12 ms sequence gaps.
+struct HostKeySink;
+
+impl KeySink for HostKeySink {
+    fn key(&mut self, usage: u16, down: bool, modifiers: u8) -> Result<(), String> {
+        peripheral_host::input::key_with_flags(usage, down, modifiers)
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), String> {
+        peripheral_host::input::text(text)
+    }
+
+    fn pause(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// State the scan carries from one `0x03` report to the next.
+struct ScanState {
+    /// G bits seen in the previous report, so only edges inject.
+    previous: [bool; crate::gkey::GKEY_COUNT],
+    /// Keys this session pressed and has not released yet. Stop releases these
+    /// so a scan that ends mid-press cannot leave a key stuck down.
+    held: [bool; crate::gkey::GKEY_COUNT],
+}
+
+impl ScanState {
+    fn new() -> Self {
+        Self {
+            previous: [false; crate::gkey::GKEY_COUNT],
+            held: [false; crate::gkey::GKEY_COUNT],
+        }
+    }
+}
+
+/// Apply one input report: translate every changed G bit into the bound action
+/// through `sink`, and return the human-readable lines the scan loop logs and
+/// shows. A report that is not the Corsair `0x03` report, or one whose G bits
+/// did not change, returns no lines and injects nothing.
+///
+/// Injection failures go to `log` rather than the return value, because the
+/// return value is surfaced as a report event and a failed injection is not a
+/// G-key event.
+fn handle_report(
+    state: &mut ScanState,
+    report: &[u8],
+    actions: Option<&[GAction; 6]>,
+    sink: &mut dyn KeySink,
+    log: &mut dyn FnMut(&str),
+) -> Vec<String> {
+    let Some(current) = crate::gkey::decode_report(report) else {
+        return Vec::new();
+    };
+    if current == state.previous {
+        return Vec::new();
+    }
+    let remap = actions.is_some();
+    let mut labels = Vec::new();
+    if let Some(map) = actions {
+        for index in 0..crate::gkey::GKEY_COUNT {
+            if current[index] == state.previous[index] {
+                continue;
+            }
+            let action = &map[index];
+            if current[index] {
+                match action {
+                    GAction::Key { usage } => match sink.key(*usage, true, 0) {
+                        Ok(()) => state.held[index] = true,
+                        Err(error) => log(&format!("G{} injection failed: {error}", index + 1)),
+                    },
+                    GAction::Chord { modifiers, usage } => {
+                        match sink.key(*usage, true, *modifiers) {
+                            Ok(()) => state.held[index] = true,
+                            Err(error) => log(&format!("G{} injection failed: {error}", index + 1)),
+                        }
+                    }
+                    GAction::Text { text } => {
+                        if let Err(error) = sink.text(text) {
+                            log(&format!("G{} text failed: {error}", index + 1));
+                        }
+                    }
+                    GAction::Sequence { steps } => {
+                        for step in steps {
+                            let _ = sink.key(step.usage, true, step.modifiers);
+                            sink.pause(Duration::from_millis(12));
+                            let _ = sink.key(step.usage, false, step.modifiers);
+                            sink.pause(Duration::from_millis(12));
+                        }
+                    }
+                }
+                labels.push(format!("G{}->{}", index + 1, action.label()));
+            } else {
+                match action {
+                    GAction::Key { usage } => {
+                        let _ = sink.key(*usage, false, 0);
+                        state.held[index] = false;
+                    }
+                    GAction::Chord { modifiers, usage } => {
+                        let _ = sink.key(*usage, false, *modifiers);
+                        state.held[index] = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let down: Vec<String> = current
+        .iter()
+        .enumerate()
+        .filter(|(_, pressed)| **pressed)
+        .map(|(index, _)| format!("G{}", index + 1))
+        .collect();
+    let message = if remap {
+        format!(
+            "G-key remap: {} (pressed: {})",
+            if labels.is_empty() {
+                "no mapped change".to_string()
+            } else {
+                labels.join(", ")
+            },
+            if down.is_empty() {
+                "none".to_string()
+            } else {
+                down.join(", ")
+            }
+        )
+    } else if down.is_empty() {
+        "G-key scan: released".to_string()
+    } else {
+        format!("G-key scan: {} down", down.join(", "))
+    };
+    state.previous = current;
+    vec![message]
+}
+
+/// Release every key this session still holds down. Called when a remap stops;
+/// the same usages and modifiers are used for the release as for the press.
+fn release_held(state: &mut ScanState, actions: Option<&[GAction; 6]>, sink: &mut dyn KeySink) {
+    let Some(map) = actions else {
+        return;
+    };
+    for (index, pressed) in state.held.iter().enumerate() {
+        if !*pressed {
+            continue;
+        }
+        match &map[index] {
+            GAction::Key { usage } => {
+                let _ = sink.key(*usage, false, 0);
+            }
+            GAction::Chord { modifiers, usage } => {
+                let _ = sink.key(*usage, false, *modifiers);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn scan_gkeys(
     factory: &TransportFactory,
     control_path: &str,
@@ -1211,8 +1386,9 @@ fn scan_gkeys(
         let _ = tx.send(session(started, true, message));
     }
 
-    let mut previous = [false; 6];
-    let mut held = [false; 6];
+    let mut state = ScanState::new();
+    let mut sink = HostKeySink;
+    let mut handle_log = |line: &str| log_scan(line);
     let mut first_input_report = true;
     let mut first_other_report = true;
     let mut reported_silence = false;
@@ -1242,7 +1418,7 @@ fn scan_gkeys(
                         "G-key {label}: first input report: command={command:#04x} length={count}"
                     ));
                 }
-                let Some(current) = crate::gkey::decode_report(&buffer[..count]) else {
+                if command != crate::gkey::GKEY_REPORT_ID {
                     if first_other_report {
                         first_other_report = false;
                         log_scan(&format!(
@@ -1252,114 +1428,16 @@ fn scan_gkeys(
                         ));
                     }
                     continue;
-                };
-                if current != previous {
-                    let mut labels = Vec::new();
-                    if let Some(map) = &actions {
-                        for index in 0..6 {
-                            if current[index] == previous[index] {
-                                continue;
-                            }
-                            let action = &map[index];
-                            if current[index] {
-                                match action {
-                                    GAction::Key { usage } => {
-                                        if let Err(error) =
-                                            peripheral_host::input::key_with_flags(*usage, true, 0)
-                                        {
-                                            log_scan(&format!(
-                                                "G{} injection failed: {error}",
-                                                index + 1
-                                            ));
-                                        } else {
-                                            held[index] = true;
-                                        }
-                                    }
-                                    GAction::Chord { modifiers, usage } => {
-                                        if let Err(error) = peripheral_host::input::key_with_flags(
-                                            *usage, true, *modifiers,
-                                        ) {
-                                            log_scan(&format!(
-                                                "G{} injection failed: {error}",
-                                                index + 1
-                                            ));
-                                        } else {
-                                            held[index] = true;
-                                        }
-                                    }
-                                    GAction::Text { text } => {
-                                        if let Err(error) = peripheral_host::input::text(text) {
-                                            log_scan(&format!(
-                                                "G{} text failed: {error}",
-                                                index + 1
-                                            ));
-                                        }
-                                    }
-                                    GAction::Sequence { steps } => {
-                                        for step in steps {
-                                            let _ = peripheral_host::input::key_with_flags(
-                                                step.usage,
-                                                true,
-                                                step.modifiers,
-                                            );
-                                            std::thread::sleep(Duration::from_millis(12));
-                                            let _ = peripheral_host::input::key_with_flags(
-                                                step.usage,
-                                                false,
-                                                step.modifiers,
-                                            );
-                                            std::thread::sleep(Duration::from_millis(12));
-                                        }
-                                    }
-                                }
-                                labels.push(format!("G{}->{}", index + 1, action.label()));
-                            } else {
-                                match action {
-                                    GAction::Key { usage } => {
-                                        let _ = peripheral_host::input::key_with_flags(
-                                            *usage, false, 0,
-                                        );
-                                        held[index] = false;
-                                    }
-                                    GAction::Chord { modifiers, usage } => {
-                                        let _ = peripheral_host::input::key_with_flags(
-                                            *usage, false, *modifiers,
-                                        );
-                                        held[index] = false;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    let down: Vec<String> = current
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, pressed)| **pressed)
-                        .map(|(index, _)| format!("G{}", index + 1))
-                        .collect();
-                    let message = if remap {
-                        format!(
-                            "G-key remap: {} (pressed: {})",
-                            if labels.is_empty() {
-                                "no mapped change".to_string()
-                            } else {
-                                labels.join(", ")
-                            },
-                            if down.is_empty() {
-                                "none".to_string()
-                            } else {
-                                down.join(", ")
-                            }
-                        )
-                    } else if down.is_empty() {
-                        "G-key scan: released".to_string()
-                    } else {
-                        format!("G-key scan: {} down", down.join(", "))
-                    };
+                }
+                for message in handle_report(
+                    &mut state,
+                    &buffer[..count],
+                    actions.as_ref(),
+                    &mut sink,
+                    &mut handle_log,
+                ) {
                     log_scan(&message);
                     let _ = tx.send(report_event(message));
-                    previous = current;
                 }
             }
             Err(peripheral_core::TransportError::Timeout(_)) => {
@@ -1388,20 +1466,7 @@ fn scan_gkeys(
 
     leave_software_mode(control.as_mut(), label);
     if remap {
-        for (index, pressed) in held.iter().enumerate() {
-            if !*pressed {
-                continue;
-            }
-            match actions.as_ref().map(|map| &map[index]) {
-                Some(GAction::Key { usage }) => {
-                    let _ = peripheral_host::input::key_with_flags(*usage, false, 0);
-                }
-                Some(GAction::Chord { modifiers, usage }) => {
-                    let _ = peripheral_host::input::key_with_flags(*usage, false, *modifiers);
-                }
-                _ => {}
-            }
-        }
+        release_held(&mut state, actions.as_ref(), &mut sink);
     }
     log_scan(&format!("G-key {label}: input loop ended ({exit_reason})"));
     log_scan(STOPPED_MESSAGE);
@@ -1801,24 +1866,77 @@ mod tests {
         })
     }
 
+    /// The candidate list the UI now builds: the collection whose descriptor
+    /// declares report `0x03` (the Keyboard-role collection) first, and the
+    /// unnumbered vendor collection only as a fallback.
     fn scan_candidates() -> Vec<(String, String)> {
         vec![
-            ("vendor".to_string(), "vendor usage ffc2:0004".to_string()),
             (
                 "keyboard".to_string(),
                 "keyboard usage 0001:0006".to_string(),
             ),
+            ("vendor".to_string(), "vendor usage ffc2:0004".to_string()),
         ]
     }
 
     /// The transport must be proven by a real 0x03 report, not by a successful
-    /// open: a silent first candidate is closed and the next one is tried.
+    /// open: a silent keyboard candidate is closed and the vendor fallback is
+    /// tried.
     #[test]
     fn probe_skips_a_silent_candidate_and_uses_the_next() {
-        let mut vendor = FakeTransport::new();
-        vendor.queue_input(vec![0x01u8; k95::MESSAGE_SIZE]); // wrong report, then silence
         let mut keyboard = FakeTransport::new();
-        keyboard.queue_input(gkey_input(0b0000_0001)); // G1 down
+        keyboard.queue_input(vec![0x01u8; k95::MESSAGE_SIZE]); // wrong report, then silence
+        let mut vendor = FakeTransport::new();
+        vendor.queue_input(gkey_input(0b0000_0001)); // G1 down
+
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let factory = candidate_factory(vendor, keyboard, Arc::clone(&opened));
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut log = |message: &str| lines.push(message.to_string());
+
+        let found = probe_candidates(
+            &factory,
+            &scan_candidates(),
+            "remap",
+            Duration::from_millis(25),
+            &stop,
+            &mut log,
+        )
+        .expect("the vendor fallback delivers 0x03");
+
+        assert_eq!(found.label, "vendor usage ffc2:0004");
+        assert_eq!(
+            found.first_report.first().copied(),
+            Some(crate::gkey::GKEY_REPORT_ID)
+        );
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec!["keyboard".to_string(), "vendor".to_string()]
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("no 0x03 on keyboard usage 0001:0006 within 25 ms")),
+            "the skipped candidate must say why: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "G-key remap: using vendor usage ffc2:0004"),
+            "commit line must name the chosen transport: {lines:?}"
+        );
+    }
+
+    /// The probe must commit to the Keyboard-role collection that declares
+    /// report `0x03` and never even open the unnumbered `ffc2:0004` vendor
+    /// collection, which can never deliver it (so it must not cost a window).
+    #[test]
+    fn probe_selects_the_keyboard_candidate_and_skips_the_unnumbered_fallback() {
+        let mut keyboard = FakeTransport::new();
+        keyboard.queue_input(vec![0x01u8; k95::MESSAGE_SIZE]); // ordinary traffic first
+        keyboard.queue_input(gkey_input(0b0000_0001));
+        let vendor = FakeTransport::new();
 
         let opened = Arc::new(Mutex::new(Vec::new()));
         let factory = candidate_factory(vendor, keyboard, Arc::clone(&opened));
@@ -1838,72 +1956,24 @@ mod tests {
 
         assert_eq!(found.label, "keyboard usage 0001:0006");
         assert_eq!(
-            found.first_report.first().copied(),
-            Some(crate::gkey::GKEY_REPORT_ID)
-        );
-        assert_eq!(
             *opened.lock().unwrap(),
-            vec!["vendor".to_string(), "keyboard".to_string()]
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("no 0x03 on vendor usage ffc2:0004 within 25 ms")),
-            "the skipped candidate must say why: {lines:?}"
+            vec!["keyboard".to_string()],
+            "the collection that cannot carry report 3 must not be opened"
         );
         assert!(
             lines
                 .iter()
                 .any(|line| line == "G-key remap: using keyboard usage 0001:0006"),
-            "commit line must name the chosen transport: {lines:?}"
-        );
-    }
-
-    /// When the first candidate really carries the bitmap it must win, so the
-    /// scan does not keep the boot-keyboard interface it used before.
-    #[test]
-    fn probe_chooses_the_first_candidate_when_it_delivers_0x03() {
-        let mut vendor = FakeTransport::new();
-        vendor.queue_input(vec![0x01u8; k95::MESSAGE_SIZE]); // ordinary traffic first
-        vendor.queue_input(gkey_input(0b0000_0001));
-        let keyboard = FakeTransport::new();
-
-        let opened = Arc::new(Mutex::new(Vec::new()));
-        let factory = candidate_factory(vendor, keyboard, Arc::clone(&opened));
-        let stop = AtomicBool::new(false);
-        let mut lines = Vec::new();
-        let mut log = |message: &str| lines.push(message.to_string());
-
-        let found = probe_candidates(
-            &factory,
-            &scan_candidates(),
-            "remap",
-            Duration::from_millis(25),
-            &stop,
-            &mut log,
-        )
-        .expect("the vendor candidate delivers 0x03");
-
-        assert_eq!(found.label, "vendor usage ffc2:0004");
-        assert_eq!(
-            *opened.lock().unwrap(),
-            vec!["vendor".to_string()],
-            "the second candidate must not be opened after a success"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line == "G-key remap: using vendor usage ffc2:0004"),
             "{lines:?}"
         );
     }
 
     #[test]
     fn probe_skips_a_candidate_whose_read_fails() {
-        let mut vendor = FakeTransport::new();
-        vendor.fail_next_read(TransportError::Busy);
         let mut keyboard = FakeTransport::new();
-        keyboard.queue_input(gkey_input(0b0000_0001));
+        keyboard.fail_next_read(TransportError::Busy);
+        let mut vendor = FakeTransport::new();
+        vendor.queue_input(gkey_input(0b0000_0001));
 
         let opened = Arc::new(Mutex::new(Vec::new()));
         let factory = candidate_factory(vendor, keyboard, Arc::clone(&opened));
@@ -1919,13 +1989,13 @@ mod tests {
             &stop,
             &mut log,
         )
-        .expect("the second candidate works");
+        .expect("the vendor fallback works");
 
-        assert_eq!(found.label, "keyboard usage 0001:0006");
+        assert_eq!(found.label, "vendor usage ffc2:0004");
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("read failed on vendor usage ffc2:0004 during probe")),
+                .any(|line| line.contains("read failed on keyboard usage 0001:0006 during probe")),
             "{lines:?}"
         );
     }
@@ -1960,19 +2030,19 @@ mod tests {
         };
 
         assert!(
-            reason.contains("vendor usage ffc2:0004"),
-            "vendor missing from {reason:?}"
-        );
-        assert!(
             reason.contains("keyboard usage 0001:0006"),
             "keyboard missing from {reason:?}"
         );
+        assert!(
+            reason.contains("vendor usage ffc2:0004"),
+            "vendor missing from {reason:?}"
+        );
         assert_eq!(
             *opened.lock().unwrap(),
-            vec!["vendor".to_string(), "keyboard".to_string()],
+            vec!["keyboard".to_string(), "vendor".to_string()],
             "every candidate must have been tried"
         );
-        for label in ["vendor usage ffc2:0004", "keyboard usage 0001:0006"] {
+        for label in ["keyboard usage 0001:0006", "vendor usage ffc2:0004"] {
             assert!(
                 lines
                     .iter()
@@ -1980,6 +2050,307 @@ mod tests {
                 "{label} missing from {lines:?}"
             );
         }
+    }
+
+    /// One injected event, as the recording sink saw it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Posted {
+        Key {
+            usage: u16,
+            down: bool,
+            modifiers: u8,
+        },
+        Text(String),
+        Pause(Duration),
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingSink {
+        calls: Arc<Mutex<Vec<Posted>>>,
+    }
+
+    impl RecordingSink {
+        fn calls(&self) -> Vec<Posted> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl KeySink for RecordingSink {
+        fn key(&mut self, usage: u16, down: bool, modifiers: u8) -> Result<(), String> {
+            self.calls.lock().unwrap().push(Posted::Key {
+                usage,
+                down,
+                modifiers,
+            });
+            Ok(())
+        }
+
+        fn text(&mut self, text: &str) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Posted::Text(text.to_string()));
+            Ok(())
+        }
+
+        fn pause(&mut self, duration: Duration) {
+            self.calls.lock().unwrap().push(Posted::Pause(duration));
+        }
+    }
+
+    /// Read scripted reports from a `FakeTransport` and feed each one to
+    /// `handle_report`, exactly like the scan loop does. Runs with no hardware
+    /// and no sleeping because the recording sink absorbs the sequence pauses.
+    fn run_report_script(
+        reports: Vec<Vec<u8>>,
+        actions: &[GAction; 6],
+    ) -> (Vec<Posted>, Vec<String>) {
+        let mut transport = FakeTransport::new();
+        for report in &reports {
+            transport.queue_input(report.clone());
+        }
+        let mut state = ScanState::new();
+        let mut sink = RecordingSink::default();
+        let mut lines = Vec::new();
+        let mut diagnostics = Vec::new();
+        for _ in 0..reports.len() {
+            let mut buffer = [0u8; k95::MESSAGE_SIZE];
+            let count = transport
+                .read(ReportKind::Input, &mut buffer, Duration::from_millis(10))
+                .expect("scripted report");
+            let mut log = |line: &str| diagnostics.push(line.to_string());
+            lines.extend(handle_report(
+                &mut state,
+                &buffer[..count],
+                Some(actions),
+                &mut sink,
+                &mut log,
+            ));
+        }
+        lines.extend(diagnostics);
+        (sink.calls(), lines)
+    }
+
+    fn key_actions(usages: [u16; 6]) -> [GAction; 6] {
+        usages.map(|usage| GAction::Key { usage })
+    }
+
+    /// The headline proof: a `0x03` report with G1's bit set drives the bound
+    /// action, so G1 posts exactly one KeypadStar down and one up on release,
+    /// and never touches another usage.
+    #[test]
+    fn g1_press_posts_the_bound_keypad_star() {
+        let actions = key_actions([85, 4, 4, 4, 4, 4]);
+        let (calls, lines) =
+            run_report_script(vec![gkey_input(0b0000_0001), gkey_input(0)], &actions);
+
+        assert_eq!(
+            calls,
+            vec![
+                Posted::Key {
+                    usage: 85,
+                    down: true,
+                    modifiers: 0,
+                },
+                Posted::Key {
+                    usage: 85,
+                    down: false,
+                    modifiers: 0,
+                },
+            ],
+            "G1 must post exactly one KeypadStar down/up and no other usage"
+        );
+        assert_eq!(lines.len(), 2, "one line per changed report: {lines:?}");
+        assert!(lines[0].contains("G1->KeypadStar"), "{lines:?}");
+    }
+
+    /// The binding, not the firmware bit, decides the output: the same G1 press
+    /// with PageDown bound posts usage 78 and never the default 85.
+    #[test]
+    fn g1_press_uses_the_bound_pagedown_not_the_default() {
+        let actions = key_actions([78, 4, 4, 4, 4, 4]);
+        let (calls, lines) =
+            run_report_script(vec![gkey_input(0b0000_0001), gkey_input(0)], &actions);
+
+        assert_eq!(
+            calls,
+            vec![
+                Posted::Key {
+                    usage: 78,
+                    down: true,
+                    modifiers: 0,
+                },
+                Posted::Key {
+                    usage: 78,
+                    down: false,
+                    modifiers: 0,
+                },
+            ],
+            "the bound PageDown usage must drive the injection"
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|call| !matches!(call, Posted::Key { usage: 85, .. })),
+            "the default KeypadStar must not leak through: {calls:?}"
+        );
+        assert!(lines[0].contains("G1->PageDown"), "{lines:?}");
+    }
+
+    /// A report with no G bits is ordinary state, not a phantom press.
+    #[test]
+    fn a_report_with_no_g_bits_posts_nothing() {
+        let actions = key_actions([85, 78, 4, 5, 6, 7]);
+        let (calls, lines) = run_report_script(vec![gkey_input(0)], &actions);
+
+        assert!(calls.is_empty(), "nothing may be injected: {calls:?}");
+        assert!(lines.is_empty(), "no event line either: {lines:?}");
+    }
+
+    /// Only the bit that changed acts: G2's press must post G2's usage and must
+    /// not fire G1's.
+    #[test]
+    fn g2_press_posts_only_g2s_action() {
+        let actions = key_actions([4, 85, 5, 6, 7, 8]);
+        let (calls, lines) =
+            run_report_script(vec![gkey_input(0b0000_0010), gkey_input(0)], &actions);
+
+        assert_eq!(
+            calls,
+            vec![
+                Posted::Key {
+                    usage: 85,
+                    down: true,
+                    modifiers: 0,
+                },
+                Posted::Key {
+                    usage: 85,
+                    down: false,
+                    modifiers: 0,
+                },
+            ],
+            "only G2's action may fire: {calls:?}"
+        );
+        assert!(lines[0].contains("G2->KeypadStar"), "{lines:?}");
+        assert!(!lines[0].contains("G1->"), "{lines:?}");
+    }
+
+    /// A truncated `0x03` report decodes its missing bytes as released instead
+    /// of panicking or inventing a press.
+    #[test]
+    fn a_short_0x03_report_is_ignored_without_panicking() {
+        let actions = key_actions([85, 4, 4, 4, 4, 4]);
+        let (calls, lines) = run_report_script(
+            vec![vec![crate::gkey::GKEY_REPORT_ID], vec![0x03, 0x00]],
+            &actions,
+        );
+
+        assert!(
+            calls.is_empty(),
+            "a short report injects nothing: {calls:?}"
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// A chord keeps its modifiers on both edges, matching the pre-refactor
+    /// `key_with_flags` calls.
+    #[test]
+    fn a_chord_press_keeps_its_modifiers() {
+        let modifiers = crate::gkey::MOD_CMD | crate::gkey::MOD_SHIFT;
+        let mut config: [GAction; 6] = key_actions([4, 4, 4, 4, 4, 4]);
+        config[0] = GAction::Chord {
+            modifiers,
+            usage: 21,
+        };
+        let (calls, _) = run_report_script(vec![gkey_input(1), gkey_input(0)], &config);
+
+        assert_eq!(
+            calls,
+            vec![
+                Posted::Key {
+                    usage: 21,
+                    down: true,
+                    modifiers,
+                },
+                Posted::Key {
+                    usage: 21,
+                    down: false,
+                    modifiers,
+                },
+            ]
+        );
+    }
+
+    /// Text and sequence actions still reach the sink; the recording sink also
+    /// proves the 12 ms sequence gaps are requested rather than a real sleep.
+    #[test]
+    fn text_and_sequence_actions_reach_the_sink() {
+        let mut config: [GAction; 6] = key_actions([4, 4, 4, 4, 4, 4]);
+        config[0] = GAction::Text {
+            text: "hello".into(),
+        };
+        config[1] = GAction::Sequence {
+            steps: vec![crate::gkey::Step {
+                modifiers: crate::gkey::MOD_SHIFT,
+                usage: 21,
+            }],
+        };
+        let (calls, _) = run_report_script(vec![gkey_input(0b0000_0011), gkey_input(0)], &config);
+
+        assert!(
+            calls.contains(&Posted::Text("hello".to_string())),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&Posted::Key {
+                usage: 21,
+                down: true,
+                modifiers: crate::gkey::MOD_SHIFT,
+            }),
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, Posted::Pause(_)))
+                .count(),
+            2,
+            "one press gap and one release gap per sequence step: {calls:?}"
+        );
+    }
+
+    /// Stop must release a key the last report left held, using the same usage
+    /// and modifiers, so a binding cannot get stuck down.
+    #[test]
+    fn a_stop_releases_the_key_a_press_left_held() {
+        let actions = key_actions([85, 4, 4, 4, 4, 4]);
+        let mut state = ScanState::new();
+        let mut sink = RecordingSink::default();
+        let mut log = |_: &str| {};
+        handle_report(
+            &mut state,
+            &gkey_input(1),
+            Some(&actions),
+            &mut sink,
+            &mut log,
+        );
+        release_held(&mut state, Some(&actions), &mut sink);
+
+        assert_eq!(
+            sink.calls(),
+            vec![
+                Posted::Key {
+                    usage: 85,
+                    down: true,
+                    modifiers: 0,
+                },
+                Posted::Key {
+                    usage: 85,
+                    down: false,
+                    modifiers: 0,
+                },
+            ]
+        );
     }
 
     /// The window must not flip to "remap active" until a transport has
