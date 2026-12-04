@@ -243,6 +243,30 @@ impl ProfileStore {
         self.profiles.iter().filter(move |p| p.model == model)
     }
 
+    /// Forget every stored profile of `model` named `name`.
+    ///
+    /// The name is matched the way [`ProfileStore::find_named`] matches it:
+    /// case-insensitively, around surrounding whitespace, and only within
+    /// `model`. Profiles of other models that happen to share the name, and
+    /// other names of the same model, are left exactly as they were.
+    ///
+    /// Returns the first removed profile, or `None` when nothing matched (in
+    /// which case the store is untouched). More than one profile can carry the
+    /// same name only if a hand-edited store says so; all of them go, and the
+    /// returned profile still describes what was deleted.
+    pub fn remove_named(&mut self, model: Model, name: &str) -> Option<Profile> {
+        let wanted = name.trim();
+        let mut removed = None;
+        self.profiles.retain(|profile| {
+            let matches = profile.model == model && profile.name.eq_ignore_ascii_case(wanted);
+            if matches && removed.is_none() {
+                removed = Some(profile.clone());
+            }
+            !matches
+        });
+        removed
+    }
+
     pub fn validate(&self) -> Vec<(String, CodecError)> {
         self.profiles
             .iter()
@@ -406,6 +430,95 @@ mod tests {
         assert!(store.find_named(Model::K95Platinum, "Daily").is_none());
         assert_eq!(store.names_for(Model::Sensei310), vec!["Daily".to_string()]);
         assert!(store.names_for(Model::K95Platinum).is_empty());
+    }
+
+    /// A profile with an explicit id and name, so a test can put several
+    /// profiles (including duplicate names) into one store.
+    fn profile_with(id: &str, model: Model, name: &str) -> Profile {
+        let settings = match model {
+            Model::Sensei310 => Settings::Sensei310(SenseiSettings::default()),
+            Model::K95Platinum => Settings::K95Platinum(K95Settings::default()),
+        };
+        Profile::new(id, name, settings)
+    }
+
+    #[test]
+    fn remove_named_removes_the_matching_profiles_of_that_model_only() {
+        let mut store = ProfileStore::new();
+        // Two same-named profiles for the mouse prove every match goes; the
+        // keyboard's "Daily" and the mouse's other name prove scope.
+        store
+            .upsert(profile_with("s1", Model::Sensei310, "Daily"))
+            .unwrap();
+        store
+            .upsert(profile_with("s2", Model::Sensei310, "Daily"))
+            .unwrap();
+        store
+            .upsert(profile_with("s3", Model::Sensei310, "Aim"))
+            .unwrap();
+        store
+            .upsert(profile_with("k1", Model::K95Platinum, "Daily"))
+            .unwrap();
+        store
+            .upsert(profile_with("k2", Model::K95Platinum, "Gaming"))
+            .unwrap();
+
+        let removed = store
+            .remove_named(Model::Sensei310, "  dAiLy  ")
+            .expect("a matching profile must be returned");
+        assert_eq!(removed.name, "Daily");
+        assert_eq!(removed.model, Model::Sensei310);
+
+        assert_eq!(store.names_for(Model::Sensei310), vec!["Aim".to_string()]);
+        assert_eq!(
+            store.names_for(Model::K95Platinum),
+            vec!["Daily".to_string(), "Gaming".to_string()],
+            "the other model's same-named profile must survive"
+        );
+        assert!(store.get("s1").is_none());
+        assert!(store.get("s2").is_none());
+        assert!(store.get("s3").is_some(), "another name must survive");
+        assert!(store.get("k1").is_some(), "another model must survive");
+        assert!(store.get("k2").is_some());
+    }
+
+    #[test]
+    fn remove_named_returns_none_and_changes_nothing_for_an_unknown_name() {
+        let mut store = ProfileStore::new();
+        store
+            .upsert(profile_with("s1", Model::Sensei310, "Daily"))
+            .unwrap();
+        store
+            .upsert(profile_with("k1", Model::K95Platinum, "Daily"))
+            .unwrap();
+        let before = store.clone();
+
+        assert!(store.remove_named(Model::Sensei310, "Nope").is_none());
+        // The right name on the wrong model is unknown too.
+        assert!(store.remove_named(Model::K95Platinum, "Aim").is_none());
+        assert_eq!(store, before, "an unknown name must not disturb the store");
+    }
+
+    #[test]
+    fn a_store_round_trips_after_a_removal() {
+        let mut store = ProfileStore::new();
+        store
+            .upsert(profile_with("s1", Model::Sensei310, "Daily"))
+            .unwrap();
+        store
+            .upsert(profile_with("s2", Model::Sensei310, "Aim"))
+            .unwrap();
+        store
+            .upsert(profile_with("k1", Model::K95Platinum, "Daily"))
+            .unwrap();
+        store.remove_named(Model::Sensei310, "Daily").unwrap();
+
+        let json = store.to_json().unwrap();
+        let back = ProfileStore::from_json(&json).unwrap();
+        assert_eq!(back, store);
+        assert!(back.find_named(Model::Sensei310, "Daily").is_none());
+        assert_eq!(back.names_for(Model::Sensei310), vec!["Aim".to_string()]);
+        assert!(back.find_named(Model::K95Platinum, "Daily").is_some());
     }
 
     #[test]
