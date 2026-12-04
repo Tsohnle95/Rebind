@@ -1092,6 +1092,7 @@ export component AppWindow inherits Window {
     // Quick-palette colours saved for the selected device. The same list is
     // shown under the keyboard quick palette and in both mouse colour cards.
     in-out property <[color]> saved-colors;
+    in-out property <int> palette-target: 1;
     // target: 1 = logo, 2 = wheel, 3 = keyboard.
     callback save-saved-color(int);
     callback pick-saved-color(color, int);
@@ -1482,11 +1483,58 @@ export component AppWindow inherits Window {
                         SectionLabel { text: "LIGHTING"; }
                         HorizontalBox {
                             spacing: 20px;
-                            MouseBoard {
-                                selected-zone <=> root.mouse-zone;
-                                logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                zone(z) => { root.mouse-zone = z; }
+                            VerticalBox {
+                                spacing: 14px;
+                                alignment: start;
+                                MouseBoard {
+                                    selected-zone <=> root.mouse-zone;
+                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    zone(z) => { root.mouse-zone = z; }
+                                }
+                                // One saved set for the whole mouse: the swatches
+                                // paint whichever part is selected here, rather
+                                // than each card keeping its own copy.
+                                Panel {
+                                    VerticalBox {
+                                        padding: 12px;
+                                        spacing: 8px;
+                                        HorizontalBox {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "APPLY TO";
+                                                color: Theme.muted;
+                                                font-size: 9px;
+                                                font-weight: 800;
+                                                letter-spacing: 1px;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            GameButton {
+                                                label: "LOGO";
+                                                primary: root.palette-target == 1;
+                                                ghost: root.palette-target != 1;
+                                                btn-width: 60px;
+                                                btn-height: 24px;
+                                                clicked => { root.palette-target = 1; root.mouse-zone = 1; }
+                                            }
+                                            GameButton {
+                                                label: "WHEEL";
+                                                primary: root.palette-target == 2;
+                                                ghost: root.palette-target != 2;
+                                                btn-width: 64px;
+                                                btn-height: 24px;
+                                                clicked => { root.palette-target = 2; root.mouse-zone = 2; }
+                                            }
+                                        }
+                                        SavedPalette {
+                                            saved-colors: root.saved-colors;
+                                            pick(c) => { root.pick-saved-color(c, root.palette-target); }
+                                            save => { root.save-saved-color(root.palette-target); }
+                                            forget(c) => { root.forget-saved-color(c); }
+                                        }
+                                    }
+                                }
                             }
                             VerticalBox {
                                 spacing: 14px;
@@ -1495,22 +1543,16 @@ export component AppWindow inherits Window {
                                     red <=> root.logo-red;
                                     green <=> root.logo-green;
                                     blue <=> root.logo-blue;
-                                    saved-colors: root.saved-colors;
+                                    has-palette: false;
                                     changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 1; }
-                                    pick-saved(c) => { root.mouse-zone = 1; root.pick-saved-color(c, 1); }
-                                    save-saved => { root.save-saved-color(1); }
-                                    forget-saved(c) => { root.forget-saved-color(c); }
                                 }
                                 ColorCard {
                                     title: "WHEEL";
                                     red <=> root.wheel-red;
                                     green <=> root.wheel-green;
                                     blue <=> root.wheel-blue;
-                                    saved-colors: root.saved-colors;
+                                    has-palette: false;
                                     changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 2; }
-                                    pick-saved(c) => { root.mouse-zone = 2; root.pick-saved-color(c, 2); }
-                                    save-saved => { root.save-saved-color(2); }
-                                    forget-saved(c) => { root.forget-saved-color(c); }
                                 }
                             }
                         }
