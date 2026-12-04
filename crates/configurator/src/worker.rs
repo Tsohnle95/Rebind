@@ -20,13 +20,23 @@ use peripheral_core::transport::{Report, ReportKind, Transport, TransportError};
 use peripheral_core::{Model, Rgb};
 use peripheral_host::HidapiTransport;
 
-/// One `(path, label)` transport the G-key scan may read `0x03` reports from,
-/// best guess first. The UI builds this list so that a collection whose
-/// descriptor declares input report `0x03` comes first — the Keyboard-role
-/// collection (`0001:0006`) is one — and a collection whose descriptor proves
-/// it cannot carry `0x03` (the unnumbered `ffc2:0004` vendor collection) is
-/// left out. The worker still probes them in order and falls back.
-pub type ScanCandidates = Vec<(String, String)>;
+/// One transport the G-key scan may read `0x03` reports from, best guess first.
+/// The UI builds this list so that a collection whose descriptor declares input
+/// report `0x03` comes first — the Keyboard-role collection (`0001:0006`) is
+/// one — and a collection whose descriptor proves it cannot carry `0x03` (the
+/// unnumbered `ffc2:0004` vendor collection) is left out. The worker still
+/// probes them in order and falls back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanCandidate {
+    pub path: String,
+    pub label: String,
+    /// True when the recorded descriptor proves this collection declares input
+    /// report `0x03` (the G-key bitmap). False when no descriptor is available
+    /// yet, which makes the collection a fallback rather than a proven carrier.
+    pub declares_report: bool,
+}
+
+pub type ScanCandidates = Vec<ScanCandidate>;
 
 pub enum Command {
     SenseiApply {
@@ -105,6 +115,11 @@ pub enum GkeyState {
     RemapStarted,
     RemapStopped,
     RemapFailed,
+    /// The probe could not open a single collection that declares report
+    /// `0x03` because macOS refused it with access denied. That is the Input
+    /// Monitoring grant (TCC `ListenEvent`), not Accessibility, which only
+    /// governs posting events.
+    InputMonitoringRequired,
 }
 
 impl GkeyState {
@@ -113,9 +128,11 @@ impl GkeyState {
         match self {
             Self::ScanStarted => (true, false),
             Self::RemapStarted => (false, true),
-            Self::ScanStopped | Self::ScanFailed | Self::RemapStopped | Self::RemapFailed => {
-                (false, false)
-            }
+            Self::ScanStopped
+            | Self::ScanFailed
+            | Self::RemapStopped
+            | Self::RemapFailed
+            | Self::InputMonitoringRequired => (false, false),
         }
     }
 }
@@ -131,13 +148,15 @@ pub struct Readback {
 /// tests inject a recorder so the exact packet sequence can be asserted
 /// without hardware. The scan clones the `Arc` so its thread can open
 /// candidate transports while the worker keeps serving other commands.
-pub type TransportFactory = Arc<dyn Fn(&str) -> Result<Box<dyn Transport>, String> + Send + Sync>;
+///
+/// The error stays typed so an access-denied open can be recognized as the
+/// macOS Input Monitoring grant, not just rendered into a status line.
+pub type TransportFactory =
+    Arc<dyn Fn(&str) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
 
 fn default_factory() -> TransportFactory {
     Arc::new(|path| {
-        HidapiTransport::open(path)
-            .map(|transport| Box::new(transport) as Box<dyn Transport>)
-            .map_err(|error| error.to_string())
+        HidapiTransport::open(path).map(|transport| Box::new(transport) as Box<dyn Transport>)
     })
 }
 
@@ -878,11 +897,11 @@ fn open_candidate(
     scan_label: &str,
     candidate_label: &str,
     log: &mut dyn FnMut(&str),
-) -> Result<Box<dyn Transport>, String> {
+) -> Result<Box<dyn Transport>, TransportError> {
     log(&format!(
         "G-key {scan_label}: opening candidate transport {path} ({candidate_label})"
     ));
-    let mut last_error = String::new();
+    let mut last_error = None;
     for attempt in 1..=CANDIDATE_OPEN_ATTEMPTS {
         match factory(path) {
             Ok(transport) => {
@@ -892,17 +911,18 @@ fn open_candidate(
                 return Ok(transport);
             }
             Err(error) => {
-                last_error = error;
                 log(&format!(
-                    "G-key {scan_label}: candidate open attempt {attempt}/{CANDIDATE_OPEN_ATTEMPTS} failed: {last_error}"
+                    "G-key {scan_label}: candidate open attempt {attempt}/{CANDIDATE_OPEN_ATTEMPTS} failed: {error}"
                 ));
+                last_error = Some(error);
                 if attempt < CANDIDATE_OPEN_ATTEMPTS {
                     std::thread::sleep(CANDIDATE_OPEN_RETRY_DELAY);
                 }
             }
         }
     }
-    Err(last_error)
+    Err(last_error
+        .unwrap_or_else(|| TransportError::Io("the candidate open never produced a result".into())))
 }
 
 /// A candidate that delivered a `0x03` report. The report that proved the
@@ -916,10 +936,14 @@ struct ProbedTransport {
 
 /// Why probing failed. `Stopped` is not a device failure: a replacement scan
 /// is taking over, so the window must not show the session as dead.
+/// `InputMonitoringRequired` is distinct from `NoCandidate`: every collection
+/// whose descriptor proves it declares report `0x03` was refused by macOS with
+/// access denied, so the missing grant is the cause, not a silent device.
 #[derive(Debug, PartialEq, Eq)]
 enum ProbeFailure {
     Stopped,
     NoCandidate(String),
+    InputMonitoringRequired(String),
 }
 
 enum ReportWait {
@@ -990,18 +1014,35 @@ fn first_report_of_kind(
 /// actually delivers a `0x03` report. A silent or unopenable candidate is
 /// closed, logged, and skipped. The error for an all-silent list names every
 /// candidate and its reason so the status line is self-diagnosing.
+///
+/// When every candidate whose descriptor proves report `0x03` was refused with
+/// access denied, the failure is reported as `InputMonitoringRequired` even if
+/// an unproven fallback opened and stayed silent. macOS gates *reading* that
+/// collection behind Input Monitoring; a fallback that carries no `0x03` could
+/// never deliver the bitmap anyway, so its silence must not hide the missing
+/// grant behind the generic "no 0x03" message.
 fn probe_candidates(
     factory: &TransportFactory,
-    candidates: &[(String, String)],
+    candidates: &[ScanCandidate],
     scan_label: &str,
     window: Duration,
     stop: &AtomicBool,
     log: &mut dyn FnMut(&str),
 ) -> Result<ProbedTransport, ProbeFailure> {
     let mut failures: Vec<String> = Vec::new();
-    for (index, (path, label)) in candidates.iter().enumerate() {
+    let mut declaring_candidates = 0usize;
+    let mut denied_declaring = 0usize;
+    for (index, candidate) in candidates.iter().enumerate() {
         if stop.load(Ordering::SeqCst) {
             return Err(ProbeFailure::Stopped);
+        }
+        let ScanCandidate {
+            path,
+            label,
+            declares_report,
+        } = candidate;
+        if *declares_report {
+            declaring_candidates += 1;
         }
         log(&format!(
             "G-key {scan_label}: probing candidate {}/{}: {label}",
@@ -1011,6 +1052,9 @@ fn probe_candidates(
         let mut transport = match open_candidate(factory, path, scan_label, label, log) {
             Ok(transport) => transport,
             Err(error) => {
+                if *declares_report && error == TransportError::AccessDenied {
+                    denied_declaring += 1;
+                }
                 log(&format!(
                     "G-key {scan_label}: no 0x03 on {label}: candidate could not be opened ({error})"
                 ));
@@ -1049,6 +1093,13 @@ fn probe_candidates(
     } else {
         failures.join("; ")
     };
+    if declaring_candidates > 0 && denied_declaring == declaring_candidates {
+        return Err(ProbeFailure::InputMonitoringRequired(format!(
+            "macOS denied access to every collection that declares report 0x03; \
+             Input Monitoring is required for this build; tried {}: {reasons}",
+            candidates.len()
+        )));
+    }
     Err(ProbeFailure::NoCandidate(format!(
         "no candidate delivered a 0x03 report; tried {}: {reasons}",
         candidates.len()
@@ -1227,7 +1278,7 @@ fn release_held(state: &mut ScanState, actions: Option<&[GAction; 6]>, sink: &mu
 fn scan_gkeys(
     factory: &TransportFactory,
     control_path: &str,
-    candidates: &[(String, String)],
+    candidates: &[ScanCandidate],
     tx: &Sender<Event>,
     stop: &AtomicBool,
     actions: Option<[GAction; 6]>,
@@ -1335,6 +1386,18 @@ fn scan_gkeys(
                 leave_software_mode(control.as_mut(), label);
                 log_scan(STOPPED_MESSAGE);
                 let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
+                return;
+            }
+            Err(ProbeFailure::InputMonitoringRequired(reasons)) => {
+                // Access is refused deterministically: retrying the software
+                // mode entry cannot make macOS grant Input Monitoring between
+                // two attempts. Report the distinct state immediately so the
+                // window can name the grant and open its pane.
+                leave_software_mode(control.as_mut(), label);
+                let message = format!("G-key {label}: {reasons}");
+                log_scan(&message);
+                let _ = tx.send(session(GkeyState::InputMonitoringRequired, false, message));
+                log_scan(STOPPED_MESSAGE);
                 return;
             }
             Err(ProbeFailure::NoCandidate(reasons)) => {
@@ -1861,21 +1924,26 @@ mod tests {
             match path {
                 "vendor" => Ok(Box::new(vendor.clone()) as Box<dyn Transport>),
                 "keyboard" => Ok(Box::new(keyboard.clone()) as Box<dyn Transport>),
-                other => Err(format!("unexpected path {other}")),
+                other => Err(TransportError::Io(format!("unexpected path {other}"))),
             }
         })
     }
 
     /// The candidate list the UI now builds: the collection whose descriptor
     /// declares report `0x03` (the Keyboard-role collection) first, and the
-    /// unnumbered vendor collection only as a fallback.
-    fn scan_candidates() -> Vec<(String, String)> {
+    /// unnumbered vendor collection only as an unproven fallback.
+    fn scan_candidates() -> Vec<ScanCandidate> {
         vec![
-            (
-                "keyboard".to_string(),
-                "keyboard usage 0001:0006".to_string(),
-            ),
-            ("vendor".to_string(), "vendor usage ffc2:0004".to_string()),
+            ScanCandidate {
+                path: "keyboard".to_string(),
+                label: "keyboard usage 0001:0006".to_string(),
+                declares_report: true,
+            },
+            ScanCandidate {
+                path: "vendor".to_string(),
+                label: "vendor usage ffc2:0004".to_string(),
+                declares_report: false,
+            },
         ]
     }
 
@@ -2050,6 +2118,150 @@ mod tests {
                 "{label} missing from {lines:?}"
             );
         }
+    }
+
+    /// The owner's real probe: the report-`0x03` keyboard collection is
+    /// refused with access denied, and the unproven vendor fallback opens but
+    /// stays silent. That must be the Input Monitoring state, not the generic
+    /// "no candidate delivered 0x03".
+    #[test]
+    fn probe_denied_report_0x03_candidate_means_input_monitoring() {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let opened_in_factory = Arc::clone(&opened);
+        let vendor = FakeTransport::new(); // opens, but never carries 0x03
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            opened_in_factory.lock().unwrap().push(path.to_string());
+            match path {
+                "keyboard" => Err(TransportError::AccessDenied),
+                "vendor" => Ok(Box::new(vendor.clone()) as Box<dyn Transport>),
+                other => Err(TransportError::Io(format!("unexpected path {other}"))),
+            }
+        });
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut log = |message: &str| lines.push(message.to_string());
+
+        let error = match probe_candidates(
+            &factory,
+            &scan_candidates(),
+            "remap",
+            Duration::from_millis(20),
+            &stop,
+            &mut log,
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("access-denied candidates cannot deliver a report"),
+        };
+        let ProbeFailure::InputMonitoringRequired(reason) = error else {
+            panic!("expected InputMonitoringRequired, got {error:?}");
+        };
+
+        assert!(reason.contains("Input Monitoring"), "{reason:?}");
+        assert!(reason.contains("access denied"), "{reason:?}");
+        assert!(reason.contains("keyboard usage 0001:0006"), "{reason:?}");
+        let opened = opened.lock().unwrap();
+        assert_eq!(
+            opened.iter().filter(|path| *path == "keyboard").count(),
+            CANDIDATE_OPEN_ATTEMPTS,
+            "the denied open is retried before the fallback is probed: {opened:?}"
+        );
+        assert_eq!(
+            opened.last().map(String::as_str),
+            Some("vendor"),
+            "the fallback is still probed, but its silence must not mask the denial"
+        );
+        drop(opened);
+        assert!(
+            lines.iter().any(|line| line
+                .contains("no 0x03 on keyboard usage 0001:0006: candidate could not be opened")),
+            "the denial must be logged as an open failure: {lines:?}"
+        );
+    }
+
+    /// The probe result must reach the window as the distinct worker state,
+    /// not as a generic scan/remap failure: that state is what drives the
+    /// INPUT MONITORING NEEDED badge and its system-settings button.
+    #[test]
+    fn denied_probe_emits_the_input_monitoring_state() {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let opened_in_factory = Arc::clone(&opened);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            opened_in_factory.lock().unwrap().push(path.to_string());
+            match path {
+                "control" => Ok(Box::new(FakeTransport::new()) as Box<dyn Transport>),
+                "keyboard" => Err(TransportError::AccessDenied),
+                other => Err(TransportError::Io(format!("unexpected path {other}"))),
+            }
+        });
+        let candidates = vec![ScanCandidate {
+            path: "keyboard".to_string(),
+            label: "keyboard usage 0001:0006".to_string(),
+            declares_report: true,
+        }];
+        let actions: [GAction; 6] = std::array::from_fn(|_| GAction::Key { usage: 4 });
+        let (tx, events) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread_factory = Arc::clone(&factory);
+        let join = std::thread::spawn(move || {
+            scan_gkeys(
+                &thread_factory,
+                "control",
+                &candidates,
+                &tx,
+                &thread_stop,
+                Some(actions),
+            );
+        });
+
+        let event = next_event(&events);
+        assert_eq!(event.gkey, Some(GkeyState::InputMonitoringRequired));
+        assert!(!event.ok);
+        assert!(
+            event.message.contains("Input Monitoring"),
+            "the event must name the missing grant: {}",
+            event.message
+        );
+        assert_eq!(
+            event.gkey.unwrap().activity(),
+            (false, false),
+            "a denied probe must not leave the window claiming an active session"
+        );
+        stop.store(true, Ordering::SeqCst);
+        join.join().unwrap();
+    }
+
+    /// A silent report-`0x03` collection is the old failure: nothing proves
+    /// the app was denied, so it must not claim Input Monitoring is missing.
+    #[test]
+    fn probe_silent_report_0x03_candidate_stays_the_no_report_failure() {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let factory = candidate_factory(
+            FakeTransport::new(),
+            FakeTransport::new(),
+            Arc::clone(&opened),
+        );
+        let mut candidates = scan_candidates();
+        candidates.truncate(1); // the proven report-0x03 collection only
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut log = |message: &str| lines.push(message.to_string());
+
+        let error = match probe_candidates(
+            &factory,
+            &candidates,
+            "remap",
+            Duration::from_millis(20),
+            &stop,
+            &mut log,
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("a silent candidate cannot deliver a report"),
+        };
+        let ProbeFailure::NoCandidate(reason) = error else {
+            panic!("expected NoCandidate, got {error:?}");
+        };
+        assert!(reason.contains("no 0x03 within 20 ms"), "{reason:?}");
     }
 
     /// One injected event, as the recording sink saw it.
@@ -2367,10 +2579,14 @@ mod tests {
             match path {
                 "control" => Ok(Box::new(FakeTransport::new()) as Box<dyn Transport>),
                 "vendor" => Ok(Box::new(vendor.clone()) as Box<dyn Transport>),
-                other => Err(format!("unexpected path {other}")),
+                other => Err(TransportError::Io(format!("unexpected path {other}"))),
             }
         });
-        let candidates = vec![("vendor".to_string(), "vendor usage ffc2:0004".to_string())];
+        let candidates = vec![ScanCandidate {
+            path: "vendor".to_string(),
+            label: "vendor usage ffc2:0004".to_string(),
+            declares_report: false,
+        }];
         let actions: [GAction; 6] = std::array::from_fn(|_| GAction::Key { usage: 4 });
         let (tx, events) = std::sync::mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -2409,6 +2625,7 @@ mod tests {
             GkeyState::ScanFailed,
             GkeyState::RemapStopped,
             GkeyState::RemapFailed,
+            GkeyState::InputMonitoringRequired,
         ] {
             assert_eq!(ended.activity(), (false, false), "{ended:?}");
         }
@@ -2695,7 +2912,8 @@ mod tests {
 
     #[test]
     fn transport_open_failure_is_reported_without_panicking() {
-        let factory: TransportFactory = Arc::new(|_path| Err("no device".into()));
+        let factory: TransportFactory =
+            Arc::new(|_path| Err(TransportError::Io("no device".into())));
         let (mut worker, events) = spawn_worker_with(factory).unwrap();
         worker
             .sender()
