@@ -5,3 +5,4 @@
 *.swp
 /.cargo-home
 /dist
+/.worktrees/
