@@ -263,15 +263,6 @@ component DeviceCard inherits Rectangle {
         : Theme.surface-raised;
     border-width: 1px;
     border-color: root.selected ? Theme.accent-line : (card-ta.has-hover ? Theme.border-hot : Theme.border);
-    // Accent rail: the selected row gets a physical marker, not just a tint.
-    if root.selected : Rectangle {
-        x: 1px;
-        y: 13px;
-        width: 3px;
-        height: parent.height - 26px;
-        border-radius: 2px;
-        background: Theme.accent;
-    }
 
     HorizontalBox {
         padding: 10px;
