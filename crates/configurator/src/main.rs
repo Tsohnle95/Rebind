@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use peripheral_core::profile::{
-    K95Settings, Profile, ProfileStore, SenseiSettings as SenseiProfileSettings, Settings,
+    K95Settings, MAX_PALETTE_COLORS, Profile, ProfileStore,
+    SenseiSettings as SenseiProfileSettings, Settings,
 };
 use peripheral_core::sensei::Settings as SenseiSettings;
 use peripheral_core::{Model, Rgb};
@@ -39,6 +40,36 @@ enum Applied {
     /// Only the side-button map was written; colours and DPI were not re-sent.
     SenseiButtons,
     K95(Rgb),
+}
+
+/// Which editable colour a quick-palette action applies to.
+///
+/// The numeric ids are the contract with `app.slint` (and match the mouse
+/// diagram's zone ids where they overlap): 1 = logo, 2 = wheel, 3 = keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorTarget {
+    Logo = 1,
+    Wheel = 2,
+    Keyboard = 3,
+}
+
+impl ColorTarget {
+    fn from_index(index: i32) -> Option<Self> {
+        match index {
+            1 => Some(Self::Logo),
+            2 => Some(Self::Wheel),
+            3 => Some(Self::Keyboard),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Logo => "Logo",
+            Self::Wheel => "Wheel",
+            Self::Keyboard => "Keyboard",
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -355,6 +386,60 @@ impl AppState {
         }
     }
 
+    /// Read the colour a quick-palette action targets.
+    fn color(&self, target: ColorTarget) -> Rgb {
+        match target {
+            ColorTarget::Logo => self.logo,
+            ColorTarget::Wheel => self.wheel,
+            ColorTarget::Keyboard => self.keyboard,
+        }
+    }
+
+    /// Stage `color` in the target slot without applying it to the device.
+    fn set_color(&mut self, target: ColorTarget, color: Rgb) {
+        match target {
+            ColorTarget::Logo => self.logo = color,
+            ColorTarget::Wheel => self.wheel = color,
+            ColorTarget::Keyboard => self.keyboard = color,
+        }
+    }
+
+    /// Write the whole store (profiles and per-device palettes) atomically.
+    /// Both live in the same `ProfileStore`, so one write keeps them in sync.
+    fn persist_profiles(&self) -> Result<(), String> {
+        let json = self.profiles.to_json().map_err(|error| error.to_string())?;
+        write_atomic(&self.profile_path, json.as_bytes())
+            .map_err(|error| format!("writing {}: {error}", self.profile_path.display()))
+    }
+
+    /// Save `color` to `model`'s quick palette and write it to disk.
+    ///
+    /// A duplicate is a no-op that still succeeds. A full palette returns the
+    /// underlying `PaletteError::Full` as a readable line instead of panicking.
+    fn save_palette_color(&mut self, model: Model, color: Rgb) -> Result<(), String> {
+        let existed = self.profiles.palette(model).contains(&color);
+        self.profiles
+            .add_palette_color(model, color)
+            .map_err(|error| {
+                format!("Could not save that colour: {error}. Remove a saved colour to make room.")
+            })?;
+        if let Err(error) = self.persist_profiles() {
+            // Keep the in-memory palette honest if the write failed.
+            if !existed {
+                self.profiles.remove_palette_color(model, color);
+            }
+            return Err(format!("Colour not saved: {error}"));
+        }
+        Ok(())
+    }
+
+    /// Forget `color` in `model`'s quick palette and persist the store.
+    fn forget_palette_color(&mut self, model: Model, color: Rgb) -> Result<(), String> {
+        self.profiles.remove_palette_color(model, color);
+        self.persist_profiles()
+            .map_err(|error| format!("Colour removed in memory but not on disk: {error}"))
+    }
+
     fn save_profile(&mut self) -> Result<String, String> {
         let model = self
             .selected_model()
@@ -386,9 +471,7 @@ impl AppState {
         self.profiles
             .upsert(profile)
             .map_err(|error| error.to_string())?;
-        let json = self.profiles.to_json().map_err(|error| error.to_string())?;
-        write_atomic(&self.profile_path, json.as_bytes())
-            .map_err(|error| format!("writing {}: {error}", self.profile_path.display()))?;
+        self.persist_profiles()?;
         Ok(format!(
             "Profile saved to {} (schema {}).",
             self.profile_path.display(),
@@ -451,6 +534,16 @@ fn profile_id_for(profiles: &ProfileStore, model: Model, name: &str) -> String {
         }
         suffix += 1;
     }
+}
+
+/// Map a Slint colour to the profile store's RGB type.
+fn slint_to_rgb(color: slint::Color) -> Rgb {
+    Rgb::new(color.red(), color.green(), color.blue())
+}
+
+/// Map a stored RGB value to the colour type used by `saved-colors`.
+fn rgb_to_slint(color: Rgb) -> slint::Color {
+    slint::Color::from_rgb_u8(color.r, color.g, color.b)
 }
 
 fn log_bind(line: &str) {
@@ -1568,6 +1661,123 @@ fn install_callbacks(
         }
     });
 
+    // Save the colour currently shown by the target sliders as a quick-palette
+    // entry for the selected device, then persist it to profiles.json.
+    let palette_save_ui = ui.as_weak();
+    let palette_save_state = Arc::clone(state);
+    ui.on_save_saved_color(move |target| {
+        let Some(ui) = palette_save_ui.upgrade() else {
+            return;
+        };
+        let Some(target) = ColorTarget::from_index(target) else {
+            ui.set_status("Unknown quick-palette target.".into());
+            return;
+        };
+        let mut state = palette_save_state.lock().unwrap();
+        let Some(model) = state.selected_model() else {
+            ui.set_status("Select a device before saving a colour.".into());
+            return;
+        };
+        let color = state.color(target);
+        let existed = state.profiles.palette(model).contains(&color);
+        let result = state.save_palette_color(model, color);
+        let count = state.profiles.palette(model).len();
+        drop(state);
+        match result {
+            Ok(()) if existed => {
+                sync_ui(&ui, &palette_save_state);
+                ui.set_status(
+                    format!(
+                        "{} is already saved for {}.",
+                        color.to_hex(),
+                        model.display_name()
+                    )
+                    .into(),
+                );
+            }
+            Ok(()) => {
+                sync_ui(&ui, &palette_save_state);
+                ui.set_status(
+                    format!(
+                        "Saved {} for {} ({count}/{MAX_PALETTE_COLORS} saved).",
+                        color.to_hex(),
+                        model.display_name()
+                    )
+                    .into(),
+                );
+            }
+            // PaletteError::Full arrives here as a readable status line.
+            Err(error) => ui.set_status(error.into()),
+        }
+    });
+
+    // Apply a saved colour to the target card, using the same edit path as the
+    // sliders so Undo/Apply/Save all see a normal staged change.
+    let palette_pick_ui = ui.as_weak();
+    let palette_pick_state = Arc::clone(state);
+    ui.on_pick_saved_color(move |color, target| {
+        let Some(ui) = palette_pick_ui.upgrade() else {
+            return;
+        };
+        let Some(target) = ColorTarget::from_index(target) else {
+            ui.set_status("Unknown quick-palette target.".into());
+            return;
+        };
+        let color = slint_to_rgb(color);
+        {
+            let mut state = palette_pick_state.lock().unwrap();
+            if state.selected_model().is_none() {
+                ui.set_status("Select a device before picking a saved colour.".into());
+                return;
+            }
+            state.set_color(target, color);
+            state.dirty = true;
+        }
+        sync_ui(&ui, &palette_pick_state);
+        ui.invoke_edit_changed();
+        ui.set_status(format!("{} set to {}.", target.label(), color.to_hex()).into());
+    });
+
+    // Forget a saved colour. All cards show the same per-device set, so the
+    // selected device is the only model this needs.
+    let palette_forget_ui = ui.as_weak();
+    let palette_forget_state = Arc::clone(state);
+    ui.on_forget_saved_color(move |color| {
+        let Some(ui) = palette_forget_ui.upgrade() else {
+            return;
+        };
+        let color = slint_to_rgb(color);
+        let mut state = palette_forget_state.lock().unwrap();
+        let Some(model) = state.selected_model() else {
+            ui.set_status("Select a device before removing a saved colour.".into());
+            return;
+        };
+        let existed = state.profiles.palette(model).contains(&color);
+        let result = if existed {
+            state.forget_palette_color(model, color)
+        } else {
+            Ok(())
+        };
+        drop(state);
+        if existed {
+            sync_ui(&ui, &palette_forget_state);
+        }
+        match result {
+            Ok(()) if existed => ui.set_status(
+                format!(
+                    "Removed {} from {}'s saved palette.",
+                    color.to_hex(),
+                    model.display_name()
+                )
+                .into(),
+            ),
+            Ok(()) => {
+                ui.set_status(format!("{} is not in the saved palette.", color.to_hex()).into())
+            }
+            Err(error) => ui.set_status(error.into()),
+        }
+    });
+
     let bind_ui = ui.as_weak();
     let bind_state = Arc::clone(state);
     let bind_tx = commands.clone();
@@ -2182,6 +2392,20 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
+    // The quick palette belongs to the selected device; switching devices
+    // swaps the whole saved set.
+    let saved: Vec<slint::Color> = model
+        .map(|model| {
+            state
+                .profiles
+                .palette(model)
+                .iter()
+                .copied()
+                .map(rgb_to_slint)
+                .collect()
+        })
+        .unwrap_or_default();
+    ui.set_saved_colors(slint::ModelRc::from(Rc::new(slint::VecModel::from(saved))));
     ui.set_k95_lighting_active(state.k95_active);
     ui.set_save_available(matches!(
         state.last_applied,
@@ -2942,6 +3166,119 @@ mod tests {
         app.record_button_map_sent();
         assert_eq!(app.save_block_reason(true), None);
         assert!(matches!(app.last_applied, Some(Applied::SenseiButtons)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_palette_colours_survive_a_fresh_app_state() {
+        let dir = temp_dir("palette-roundtrip");
+        let cyan = Rgb::new(34, 230, 255);
+        let pink = Rgb::new(255, 45, 149);
+        let mut app = AppState::new_at(dir.clone());
+        app.save_palette_color(Model::K95Platinum, cyan).unwrap();
+        app.save_palette_color(Model::K95Platinum, pink).unwrap();
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.palette(Model::K95Platinum),
+            &[cyan, pink][..]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removing_a_saved_palette_colour_survives_a_fresh_app_state() {
+        let dir = temp_dir("palette-removal");
+        let cyan = Rgb::new(34, 230, 255);
+        let amber = Rgb::new(255, 176, 32);
+        let mut app = AppState::new_at(dir.clone());
+        app.save_palette_color(Model::Sensei310, cyan).unwrap();
+        app.save_palette_color(Model::Sensei310, amber).unwrap();
+        app.forget_palette_color(Model::Sensei310, cyan).unwrap();
+        assert_eq!(
+            app.profiles.palette(Model::Sensei310),
+            &[amber][..],
+            "removal is immediate in memory"
+        );
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(reopened.profiles.palette(Model::Sensei310), &[amber][..]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_palettes_are_per_model() {
+        let dir = temp_dir("palette-per-model");
+        let keyboard_colour = Rgb::new(56, 245, 165);
+        let mouse_colour = Rgb::new(255, 45, 149);
+        let mut app = AppState::new_at(dir.clone());
+        app.save_palette_color(Model::K95Platinum, keyboard_colour)
+            .unwrap();
+        app.save_palette_color(Model::Sensei310, mouse_colour)
+            .unwrap();
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.palette(Model::K95Platinum),
+            &[keyboard_colour][..]
+        );
+        assert_eq!(
+            reopened.profiles.palette(Model::Sensei310),
+            &[mouse_colour][..]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_palette_reports_full_and_keeps_ten_colours() {
+        let dir = temp_dir("palette-full");
+        let mut app = AppState::new_at(dir.clone());
+        for index in 0..MAX_PALETTE_COLORS {
+            app.save_palette_color(Model::K95Platinum, Rgb::new(index as u8 + 1, 0, 0))
+                .unwrap();
+        }
+        let error = app
+            .save_palette_color(Model::K95Platinum, Rgb::new(255, 255, 255))
+            .unwrap_err();
+        assert!(error.contains("maximum"), "unexpected error: {error}");
+        assert_eq!(
+            app.profiles.palette(Model::K95Platinum).len(),
+            MAX_PALETTE_COLORS
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_a_palette_colour_keeps_saved_profiles() {
+        let dir = temp_dir("palette-keeps-profiles");
+        let mut app = AppState::new_at(dir.clone());
+        app.profile_name = "Daily".into();
+        app.logo = Rgb::new(0, 255, 0);
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.save_palette_color(Model::Sensei310, Rgb::new(255, 45, 149))
+            .unwrap();
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::Sensei310),
+            vec!["Daily".to_string()]
+        );
+        assert_eq!(
+            reopened.profiles.palette(Model::Sensei310),
+            &[Rgb::new(255, 45, 149)][..]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_palette_colour_change_keeps_the_button_map_out() {
+        let dir = temp_dir("palette-button-map");
+        let mut app = AppState::new_at(dir.clone());
+        app.set_color(ColorTarget::Logo, Rgb::new(12, 34, 56));
+        app.dirty = true;
+        assert_eq!(app.logo, Rgb::new(12, 34, 56));
+        assert_eq!(app.sensei_settings().buttons, None);
+        assert_eq!(app.sensei_settings().encode_apply().unwrap().len(), 4);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
