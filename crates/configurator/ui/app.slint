@@ -616,22 +616,19 @@ component SenseiButtonBoard inherits Rectangle {
     in property <color> wheel-color: #00ff00;
     in property <bool> centered: true;
 
-    min-width: 500px;
+    min-width: 480px;
+    height: 338px;
     background: transparent;
 
-    // A fixed 500px drawing block, centered when there is room and left
-    // aligned when the page is stacked. The explicit block height keeps the
-    // component a layout participant (an absolutely-positioned child would
-    // collapse the root to zero height).
-    HorizontalBox {
-        alignment: root.centered ? center : start;
+    // A fixed 480px drawing block. The explicit root height keeps the
+    // component a layout participant, while the block's x position centres it
+    // in a wide side-by-side column and pins it to the left edge when stacked.
+    Rectangle {
+        x: root.centered ? (parent.width - 480px) / 2 : 0px;
+        width: 480px;
+        height: 338px;
         Rectangle {
-            width: 500px;
-            height: 338px;
-            VerticalBox {
-                spacing: 8px;
-                Rectangle {
-                    height: 330px;
+            height: 330px;
             Rectangle { x: 178px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
             Rectangle { x: 178px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
             Rectangle { x: 298px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
@@ -656,8 +653,8 @@ component SenseiButtonBoard inherits Rectangle {
             }
             Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 140 L 174 150"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
             Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 196 L 174 183"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 362 140 L 300 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 362 196 L 300 183"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 140 L 300 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 196 L 300 183"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
             Rectangle { x: 172px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
             Rectangle { x: 168px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
             Rectangle { x: 294px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
@@ -668,10 +665,8 @@ component SenseiButtonBoard inherits Rectangle {
             Rectangle { x: 299px; y: 179px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.accent : Theme.muted; }
             MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
             MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
-            MouseCallout { x: 350px; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
-            MouseCallout { x: 350px; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
-                }
-            }
+            MouseCallout { x: 340px; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
+            MouseCallout { x: 340px; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
         }
     }
 }
@@ -836,9 +831,9 @@ export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
     preferred-height: 880px;
-    // The side-button page stacks below 1260px, so 980px is enough for the
-    // 300px sidebar, the page padding and the 500px diagram. Every page adapts
-    // above this floor; the window is not trying to be a fixed-size window.
+    // The side-button page stacks below 1160px, so 980px is enough for the
+    // 300px sidebar, the page padding and the centred 480px diagram. Every
+    // page adapts above this floor; this is not a fixed-size window.
     min-width: 980px;
     min-height: 620px;
     background: Theme.bg;
@@ -1245,6 +1240,10 @@ export component AppWindow inherits Window {
             // ── main ──────────────────────────────────────────────────────
             ScrollView {
                 vertical-stretch: 1;
+                // The page never scrolls horizontally; hiding that bar also
+                // keeps the content anchored left instead of drifting right
+                // when its preferred width is under the viewport.
+                horizontal-scrollbar-policy: always-off;
                 VerticalBox {
                     padding: 16px;
                     // Extra bottom padding so the last line of any card can
@@ -1364,33 +1363,38 @@ export component AppWindow inherits Window {
                             spacing: 12px;
                             alignment: start;
                             SectionLabel { text: "BUTTONS"; }
-                            // Two real layouts rather than a dead fixed width:
-                            // narrow windows stack the diagram above the card,
-                            // wide ones put them side by side. 1260px is where
-                            // the 500px diagram plus a readable card stop having
-                            // comfortable breathing room.
-                            if root.width < 1260px : VerticalBox {
-                                spacing: 8px;
-                                alignment: start;
-                                SenseiButtonBoard {
-                                    centered: false;
-                                    button-index <=> root.button-index;
-                                    mouse-zone <=> root.mouse-zone;
-                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                }
-                                if root.button-card-open : BindingCard {
-                                    max-width: 420px;
-                                    inline-actions: true;
-                                    badge-label: root.button-label(root.button-index);
-                                    binding-label: root.button-binding;
-                                    busy: root.busy;
-                                    close => { root.button-card-open = false; }
-                                    set-new => { root.begin-button-capture(); }
-                                    clear => { root.clear-button(); }
+                            // Two real layouts rather than a dead fixed width.
+                            // 1160px is the last width at which the 480px
+                            // diagram + 16px gap + 300px card + sidebar and page
+                            // padding stop fitting side by side; below it the
+                            // diagram and card stack as one centred 480px column.
+                            if root.width < 1160px : HorizontalBox {
+                                alignment: center;
+                                VerticalBox {
+                                    width: 480px;
+                                    spacing: 8px;
+                                    alignment: start;
+                                    SenseiButtonBoard {
+                                        width: 100%;
+                                        centered: false;
+                                        button-index <=> root.button-index;
+                                        mouse-zone <=> root.mouse-zone;
+                                        logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                        wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    }
+                                    if root.button-card-open : BindingCard {
+                                        max-width: 420px;
+                                        inline-actions: true;
+                                        badge-label: root.button-label(root.button-index);
+                                        binding-label: root.button-binding;
+                                        busy: root.busy;
+                                        close => { root.button-card-open = false; }
+                                        set-new => { root.begin-button-capture(); }
+                                        clear => { root.clear-button(); }
+                                    }
                                 }
                             }
-                            if root.width >= 1260px : HorizontalBox {
+                            if root.width >= 1160px : HorizontalBox {
                                 spacing: 16px;
                                 SenseiButtonBoard {
                                     centered: true;
@@ -1401,8 +1405,11 @@ export component AppWindow inherits Window {
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                 }
                                 if root.button-card-open : BindingCard {
+                                    // The card keeps a comfortable reading width
+                                    // and the board column absorbs the rest.
                                     horizontal-stretch: 1;
-                                    min-width: 260px;
+                                    preferred-width: 320px;
+                                    min-width: 300px;
                                     max-width: 380px;
                                     badge-label: root.button-label(root.button-index);
                                     binding-label: root.button-binding;
