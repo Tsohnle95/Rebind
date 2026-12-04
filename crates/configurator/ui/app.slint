@@ -135,6 +135,49 @@ component SectionLabel inherits HorizontalBox {
     }
 }
 
+// Three-state G-key remap readout. One component so the KEYBOARD footer, the
+// KEY BINDING card and the MACROS panel can never disagree. `state` is the
+// Rust-owned contract: 0 = inactive, 1 = active, 2 = permission needed.
+component RemapStatus inherits VerticalBox {
+    in property <int> state: 0;
+    in property <string> detail: "";
+    spacing: 2px;
+    padding: 0px;
+    alignment: start;
+
+    HorizontalBox {
+        height: 16px;
+        spacing: 6px;
+        alignment: start;
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            border-radius: 4px;
+            background: root.state == 1 ? Theme.success
+                : root.state == 2 ? Theme.warning
+                : Theme.dim;
+        }
+        Text {
+            text: root.state == 1 ? "ACTIVE"
+                : root.state == 2 ? "PERMISSION NEEDED"
+                : "INACTIVE";
+            color: root.state == 1 ? Theme.success
+                : root.state == 2 ? Theme.warning
+                : Theme.muted;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 1.2px;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        text: root.detail;
+        color: root.state == 2 ? Theme.muted : Theme.dim;
+        font-size: 10px;
+        wrap: word-wrap;
+    }
+}
+
 component GameButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
@@ -1940,7 +1983,10 @@ export component AppWindow inherits Window {
     in-out property <string> binding-current: "Not bound";
     in-out property <bool> inspector-open: false;
     in-out property <bool> g-remap-active: false;
-    in-out property <string> g-remap-text: "G-key binding is not running.";
+    // 0 = INACTIVE, 1 = ACTIVE, 2 = PERMISSION NEEDED. Rust owns this; the
+    // RemapStatus badge derives its label and colour from it.
+    in-out property <int> g-remap-state: 0;
+    in-out property <string> g-remap-text: "G-key remap is not running. Press SET G-KEYS to activate.";
 
     callback refresh();
     callback probe();
@@ -2573,11 +2619,17 @@ export component AppWindow inherits Window {
 
                                     Rectangle { height: 1px; background: Theme.border-soft; }
 
+                                    RemapStatus {
+                                        state: root.g-remap-state;
+                                        detail: root.g-remap-text;
+                                    }
+
                                     HorizontalBox {
                                         spacing: 12px;
                                         GameButton {
                                             label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS";
-                                            primary: true;
+                                            primary: root.g-remap-state != 2;
+                                            ghost: root.g-remap-state == 2;
                                             btn-width: 142px;
                                             btn-height: 30px;
                                             enabled: !root.busy;
@@ -2593,18 +2645,11 @@ export component AppWindow inherits Window {
                                         }
                                         GameButton {
                                             label: "OPEN ACCESSIBILITY";
-                                            ghost: true;
+                                            primary: root.g-remap-state == 2;
+                                            ghost: root.g-remap-state != 2;
                                             btn-width: 148px;
                                             btn-height: 30px;
                                             clicked => { root.open-accessibility(); }
-                                        }
-                                        Text {
-                                            text: root.g-remap-text;
-                                            color: root.g-remap-active ? Theme.accent : Theme.dim;
-                                            font-size: 10px;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
                                         }
                                     }
 
@@ -2633,6 +2678,28 @@ export component AppWindow inherits Window {
                                 }
                                 Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
                                 Text { text: root.binding-current; color: Theme.text; font-size: 13px; font-weight: 700; }
+                                if root.selected-key-g > 0 : RemapStatus {
+                                    state: root.g-remap-state;
+                                    detail: root.g-remap-text;
+                                }
+                                if root.selected-key-g > 0 && root.g-remap-state != 1 : HorizontalBox {
+                                    spacing: 8px;
+                                    GameButton {
+                                        label: root.g-remap-state == 2 ? "OPEN ACCESSIBILITY" : "SET G-KEYS";
+                                        primary: true;
+                                        btn-width: 168px;
+                                        btn-height: 26px;
+                                        text-size: 10px;
+                                        enabled: !root.busy;
+                                        clicked => {
+                                            if root.g-remap-state == 2 {
+                                                root.open-accessibility();
+                                            } else {
+                                                root.start-g-remap();
+                                            }
+                                        }
+                                    }
+                                }
                                 HorizontalBox {
                                     spacing: 8px;
                                     GameButton { label: "SET NEW KEYBIND"; primary: true; btn-width: 156px; btn-height: 32px; enabled: !root.busy; clicked => { root.bind-result = ""; root.capture-label = root.selected-key-label; root.capture-active = true; root.begin-capture(); } }
@@ -2711,6 +2778,10 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 Text { text: "Click any key to bind it."; color: Theme.dim; font-size: 9px; }
+                                RemapStatus {
+                                    state: root.g-remap-state;
+                                    detail: root.g-remap-text;
+                                }
                             }
                         }
                     }

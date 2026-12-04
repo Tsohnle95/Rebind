@@ -98,6 +98,16 @@ struct AppState {
     current_dpi: u16,
     active_preset: Option<u8>,
     gkey_actions: [gkey::GAction; 6],
+    /// Identity of the K95 selection the automatic start was already tried
+    /// for. It makes the start happen once per selection instead of on every
+    /// timer tick; leaving the keyboard clears it.
+    remap_auto_selection: Option<String>,
+    /// The user pressed STOP in this session. No automatic path may start the
+    /// remap again until they ask for it (SET G-KEYS).
+    remap_stopped_by_user: bool,
+    /// The macOS Accessibility prompt was already shown in this session, so
+    /// the automatic path cannot spam the system dialog.
+    remap_trust_prompted: bool,
     buttons: Option<peripheral_core::sensei::ButtonMap>,
     /// True once the user changes a binding in this session. The device's map
     /// is never read back, so an untouched map must stay out of Apply.
@@ -162,7 +172,6 @@ impl AppState {
     fn new_at(root: PathBuf) -> Self {
         let profile_path = root.join("profiles.json");
         let gkey_path = root.join("gkeys.json");
-        let default_actions = || std::array::from_fn(|_| gkey::GAction::Key { usage: 4 });
         let mut warnings = Vec::new();
         // A damaged gkeys.json is reported and left on disk, exactly like a
         // damaged profiles.json: silently falling back to defaults would hide
@@ -194,17 +203,17 @@ impl AppState {
                              G-key actions and leaving the old file untouched"
                                 .to_string(),
                         );
-                        default_actions()
+                        default_gkey_actions()
                     }
                 }
             }
-            Ok(None) => default_actions(),
+            Ok(None) => default_gkey_actions(),
             Err(error) => {
                 warnings.push(format!(
                     "gkeys.json could not be read ({error}); starting with default G-key actions \
                      and leaving the old file untouched"
                 ));
-                default_actions()
+                default_gkey_actions()
             }
         };
         let profiles = match load_json_opt::<ProfileStore>(&profile_path) {
@@ -244,6 +253,9 @@ impl AppState {
             current_dpi: 800,
             active_preset: None,
             gkey_actions,
+            remap_auto_selection: None,
+            remap_stopped_by_user: false,
+            remap_trust_prompted: false,
             buttons: Some(peripheral_core::sensei::ButtonMap::default_map()),
             buttons_dirty: false,
             pending_button: false,
@@ -1014,6 +1026,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let watcher = DeviceWatcher::spawn();
     let timer_ui = ui.as_weak();
     let timer_state = Arc::clone(&state);
+    let timer_remap_tx = command_tx.clone();
     let mut changed_at: Option<Instant> = None;
     let timer = slint::Timer::default();
     timer.start(
@@ -1044,6 +1057,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 changed_at = None;
                 start_refresh(&ui, &timer_state);
             }
+            // Runs on every tick, but the selection identity makes the actual
+            // start once-per-selection. It covers launch, an explicit SELECT
+            // and a reconnect without adding another entry point.
+            maybe_auto_start_remap(&ui, &timer_state, &timer_remap_tx);
         },
     );
 
@@ -1366,6 +1383,143 @@ fn sync_gkey_fields(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_g6_macro(actions[5].expression().into());
 }
 
+/// The three states the window must always expose near the G-key controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemapStatus {
+    Inactive,
+    Active,
+    PermissionNeeded,
+}
+
+impl RemapStatus {
+    /// Numeric contract with `g-remap-state` in `app.slint`.
+    const fn code(self) -> i32 {
+        match self {
+            Self::Inactive => 0,
+            Self::Active => 1,
+            Self::PermissionNeeded => 2,
+        }
+    }
+}
+
+/// The factory default for every G-key slot: `Key { usage: 4 }` (the A key).
+/// Kept in one place so "all defaults" in the UI, the auto-start decision and
+/// the tests all mean the same six actions.
+fn default_gkey_actions() -> [gkey::GAction; 6] {
+    std::array::from_fn(|_| gkey::GAction::Key { usage: 4 })
+}
+
+/// Whether any slot asks for something other than the factory default. A
+/// slot cleared in the UI is stored as empty `text:` because the file format
+/// has no null action, and that must not count as a binding either.
+fn has_gkey_binding(actions: &[gkey::GAction; 6]) -> bool {
+    actions.iter().any(|action| {
+        !matches!(action, gkey::GAction::Key { usage: 4 })
+            && !matches!(action, gkey::GAction::Text { text } if text.is_empty())
+    })
+}
+
+/// Whether selecting a K95 should start the remap by itself. Pure so the
+/// untrusted, user-stopped and all-defaults cases are provable without HID or
+/// a Slint event loop.
+fn should_auto_start_remap(
+    trusted: bool,
+    stopped_by_user: bool,
+    actions: &[gkey::GAction; 6],
+) -> bool {
+    trusted && !stopped_by_user && has_gkey_binding(actions)
+}
+
+/// Which of ACTIVE / INACTIVE / PERMISSION NEEDED the window must show.
+/// Active always wins; otherwise an untrusted build with real bindings is the
+/// loud permission state, not a silent INACTIVE.
+fn remap_status(trusted: bool, active: bool, actions: &[gkey::GAction; 6]) -> RemapStatus {
+    if active {
+        RemapStatus::Active
+    } else if !trusted && has_gkey_binding(actions) {
+        RemapStatus::PermissionNeeded
+    } else {
+        RemapStatus::Inactive
+    }
+}
+
+const REMAP_PERMISSION_TEXT: &str = "G-key remap is OFF: macOS has not granted Accessibility to this build. \
+     Open Accessibility, then press SET G-KEYS.";
+const REMAP_PERMISSION_STATUS: &str = "G-key remap is OFF: macOS has not granted Accessibility to this build. \
+     Use OPEN ACCESSIBILITY, then press SET G-KEYS.";
+
+/// Say the remap is off for lack of Accessibility, loudly, and ask macOS for
+/// trust at most once per session. The existing OPEN ACCESSIBILITY button is
+/// the explicit retry path.
+fn announce_permission_needed(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
+    let prompt = {
+        let mut state = state.lock().unwrap();
+        let prompt = !state.remap_trust_prompted;
+        state.remap_trust_prompted = true;
+        prompt
+    };
+    if prompt {
+        let _ = peripheral_host::input::request_trust();
+    }
+    ui.set_g_remap_active(false);
+    ui.set_g_remap_state(RemapStatus::PermissionNeeded.code());
+    ui.set_g_remap_text(REMAP_PERMISSION_TEXT.into());
+    ui.set_status(REMAP_PERMISSION_STATUS.into());
+}
+
+/// Push the three-state readout from Rust-owned state. The badge label is
+/// derived in `app.slint`; only the small numeric contract crosses the FFI.
+fn push_remap_state(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
+    let state = state.lock().unwrap();
+    let status = remap_status(
+        peripheral_host::input::is_trusted(),
+        ui.get_g_remap_active(),
+        &state.gkey_actions,
+    );
+    ui.set_g_remap_state(status.code());
+}
+
+/// Start the remap once when a K95 selection has a real binding. Called from
+/// the 200 ms timer rather than from inventory callbacks so launch, selection
+/// and reconnect all take the same path. The selection identity is recorded
+/// even when the attempt is refused, which keeps a permission failure from
+/// retrying (and prompting) in a loop.
+fn maybe_auto_start_remap(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+) {
+    let (actions, auto_start, show_permission) = {
+        let mut state = state.lock().unwrap();
+        if state.selected_model() != Some(Model::K95Platinum) {
+            // Leaving the keyboard ends this selection; returning to it is a
+            // new one and may auto-activate again.
+            state.remap_auto_selection = None;
+            return;
+        }
+        let Some(identity) = state.selected_row().map(|row| row.identity.clone()) else {
+            return;
+        };
+        if state.remap_auto_selection.as_deref() == Some(identity.as_str()) {
+            return;
+        }
+        state.remap_auto_selection = Some(identity);
+        let actions = remap_actions(&state);
+        let trusted = peripheral_host::input::is_trusted();
+        let has_binding = has_gkey_binding(&actions);
+        // Never hijack a remap or a scan the user already has running.
+        let idle = !ui.get_g_remap_active() && !ui.get_g_scan_active();
+        let auto_start =
+            should_auto_start_remap(trusted, state.remap_stopped_by_user, &actions) && idle;
+        (actions, auto_start, !trusted && has_binding && idle)
+    };
+    if auto_start {
+        queue_remap_start(ui, state, commands, actions);
+    } else if show_permission {
+        announce_permission_needed(ui, state);
+    }
+}
+
 /// The G-key actions the live remap must inject. The bound state is the single
 /// source of truth: a binding made from the card or by clicking a key has
 /// already been persisted there, and re-parsing the macro text fields here used
@@ -1385,12 +1539,9 @@ fn queue_remap_start(
 ) {
     let replacing = ui.get_g_remap_active();
     if !peripheral_host::input::is_trusted() {
-        let _ = peripheral_host::input::request_trust();
-        ui.set_g_remap_active(false);
-        ui.set_g_remap_text("Saved. Grant Accessibility to activate.".into());
-        ui.set_status(
-            "G-key macros saved. Grant Accessibility, then press SET G-KEYS to activate.".into(),
-        );
+        // A start must never fail silently: say the remap is off and why,
+        // then offer the Accessibility prompt/button.
+        announce_permission_needed(ui, state);
         return;
     }
     let (control_path, candidates) = {
@@ -1399,10 +1550,12 @@ fn queue_remap_start(
     };
     let Some(control_path) = control_path else {
         ui.set_status("G-key macros saved; no writable K95 control collection.".into());
+        push_remap_state(ui, state);
         return;
     };
     if candidates.is_empty() {
         ui.set_status("G-key macros saved; the K95 has no readable collection to scan.".into());
+        push_remap_state(ui, state);
         return;
     }
     match tx.try_send(Command::K95RemapStart {
@@ -1420,16 +1573,26 @@ fn queue_remap_start(
             // remap as active after it has opened the keyboard collection.
             // Its start event turns the flag on and its failure event turns it
             // off, so the window cannot claim a remap that never started.
+            // The badge is INACTIVE while the start is in flight (or stays
+            // ACTIVE when an already-running remap is being updated).
+            if !replacing {
+                ui.set_g_remap_state(RemapStatus::Inactive.code());
+            }
             ui.set_g_remap_text(text.into());
             ui.set_status(text.into());
         }
         Err(TrySendError::Full(_)) => {
             ui.set_status("Worker busy; G-key macros saved but not started.".into());
+            push_remap_state(ui, state);
         }
         Err(TrySendError::Disconnected(_)) => {
             ui.set_g_remap_active(false);
-            ui.set_g_remap_text("Not active: the device worker stopped.".into());
+            ui.set_g_remap_text(
+                "G-key remap is not running: the device worker stopped. Press SET G-KEYS to retry."
+                    .into(),
+            );
             ui.set_status("Device worker stopped; G-key macros saved.".into());
+            push_remap_state(ui, state);
         }
     }
 }
@@ -2364,6 +2527,9 @@ fn install_callbacks(
         // granted yet or the keyboard is not currently attached.
         {
             let mut state = remap_state.lock().unwrap();
+            // SET G-KEYS is the user asking for the remap to run again; it is
+            // the only action that clears a deliberate Stop.
+            state.remap_stopped_by_user = false;
             if let Err(error) = state.save_gkey_actions(actions.clone()) {
                 ui.set_status(format!("G-key macros not saved: {error}").into());
                 return;
@@ -2381,22 +2547,42 @@ fn install_callbacks(
         let Some(ui) = restart_remap_ui.upgrade() else {
             return;
         };
-        let actions = {
+        let (actions, stopped) = {
             let state = restart_remap_state.lock().unwrap();
-            remap_actions(&state)
+            (remap_actions(&state), state.remap_stopped_by_user)
         };
+        if stopped {
+            // A bind or clear must not override a deliberate Stop. Only
+            // SET G-KEYS may revive the remap in this session.
+            ui.set_g_remap_text(
+                "G-key remap is stopped. Press SET G-KEYS to activate it again.".into(),
+            );
+            ui.set_status(
+                "G-key binding saved; the remap stays stopped until you press SET G-KEYS.".into(),
+            );
+            push_remap_state(&ui, &restart_remap_state);
+            return;
+        }
         queue_remap_start(&ui, &restart_remap_state, &restart_remap_tx, actions);
     });
 
     let stop_remap_ui = ui.as_weak();
+    let stop_remap_state = Arc::clone(state);
     let stop_remap_tx = commands.clone();
     ui.on_stop_g_remap(move || {
         let Some(ui) = stop_remap_ui.upgrade() else {
             return;
         };
+        // Record the intent before queuing: even if the worker is busy, the
+        // automatic path must not quietly start the remap again.
+        stop_remap_state.lock().unwrap().remap_stopped_by_user = true;
         match stop_remap_tx.try_send(Command::K95RemapStop) {
             Ok(()) => {
                 ui.set_g_remap_active(false);
+                ui.set_g_remap_state(RemapStatus::Inactive.code());
+                ui.set_g_remap_text(
+                    "G-key remap is stopped. Press SET G-KEYS to activate it again.".into(),
+                );
                 ui.set_status("Stopping G-key remap and restoring hardware mode...".into());
             }
             Err(TrySendError::Full(_)) => {
@@ -2743,6 +2929,8 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         // The worker states the G-key session state explicitly. Trusting it
         // (instead of the optimistic click) is what makes a failed remap show
         // as failed and clears "active" instead of claiming to work.
+        let permission_failure = event.gkey == Some(worker::GkeyState::RemapFailed)
+            && !peripheral_host::input::is_trusted();
         if let Some(gkey_state) = event.gkey {
             let (scan_active, remap_active) = gkey_state.activity();
             ui.set_g_scan_active(scan_active);
@@ -2758,18 +2946,35 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                 worker::GkeyState::RemapStarted => {
                     ui.set_g_remap_text("G1-G6 remap active.".into())
                 }
-                worker::GkeyState::RemapStopped => {
-                    ui.set_g_remap_text("G-key binding is not running.".into())
-                }
+                worker::GkeyState::RemapStopped => ui.set_g_remap_text(
+                    "G-key remap is not running. Press SET G-KEYS to activate.".into(),
+                ),
                 worker::GkeyState::RemapFailed => {
-                    ui.set_g_remap_text("Not active: see the status line.".into())
+                    if permission_failure {
+                        // A lost/absent permission must say the remap is OFF
+                        // and offer the same Accessibility path, not leave a
+                        // vague "not active" line that looks like a bug.
+                        announce_permission_needed(ui, state);
+                    } else {
+                        ui.set_g_remap_text(
+                            "G-key remap is not running. Press SET G-KEYS to retry; see the \
+                             status line."
+                                .into(),
+                        );
+                    }
                 }
             }
         }
         let suffix = save_error
             .map(|error| format!(" (profile save failed: {error})"))
             .unwrap_or_default();
-        ui.set_status(format!("{}: {}{suffix}", event.model.display_name(), event.message).into());
+        if permission_failure {
+            ui.set_status(REMAP_PERMISSION_STATUS.into());
+        } else {
+            ui.set_status(
+                format!("{}: {}{suffix}", event.model.display_name(), event.message).into(),
+            );
+        }
     }
     if changed {
         sync_ui(ui, state);
@@ -2803,6 +3008,14 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     });
     ui.set_current_dpi(i32::from(state.current_dpi));
     ui.set_active_preset(state.active_preset.map(i32::from).unwrap_or(0));
+    // The badge is driven from Rust so ACTIVE / INACTIVE / PERMISSION NEEDED
+    // can never disagree with the actual remap and Accessibility state.
+    let remap = remap_status(
+        peripheral_host::input::is_trusted(),
+        ui.get_g_remap_active(),
+        &state.gkey_actions,
+    );
+    ui.set_g_remap_state(remap.code());
 
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
@@ -3439,6 +3652,85 @@ mod tests {
         app.save_gkey_actions(full.clone()).unwrap();
         let reopened = AppState::new_at(dir);
         assert_eq!(reopened.gkey_actions, full);
+    }
+
+    /// The factory default is exactly six `Key { usage: 4 }` actions. The
+    /// auto-start decision is only meaningful if "all defaults" means this.
+    #[test]
+    fn a_default_gkey_set_is_six_key_actions_with_usage_four() {
+        let actions = default_gkey_actions();
+        assert_eq!(actions.len(), 6);
+        for (index, action) in actions.iter().enumerate() {
+            assert_eq!(
+                *action,
+                gkey::GAction::Key { usage: 4 },
+                "slot {index} is not the factory default"
+            );
+        }
+        assert!(!has_gkey_binding(&actions));
+        assert!(!should_auto_start_remap(true, false, &actions));
+    }
+
+    /// Untrusted, user-stopped, and all-default selections must never start
+    /// the remap by themselves; a real binding in a trusted session must.
+    #[test]
+    fn auto_start_requires_trust_a_binding_and_no_deliberate_stop() {
+        let defaults = default_gkey_actions();
+        let mut bound = defaults.clone();
+        bound[0] = gkey::GAction::Key { usage: 75 }; // G1 -> PageUp
+
+        assert!(
+            !should_auto_start_remap(false, false, &bound),
+            "an untrusted build must not try to inject"
+        );
+        assert!(
+            !should_auto_start_remap(true, true, &bound),
+            "an explicit STOP is sticky for the session"
+        );
+        assert!(
+            !should_auto_start_remap(true, false, &defaults),
+            "nothing to activate when every slot is the factory default"
+        );
+        assert!(
+            should_auto_start_remap(true, false, &bound),
+            "a real binding, trust and no Stop must auto-activate"
+        );
+    }
+
+    /// The UI stores a cleared slot as empty `text:`; that is not a binding,
+    /// so clearing the only bound key must not start a pointless remap.
+    #[test]
+    fn a_cleared_gkey_slot_is_not_a_binding() {
+        let mut actions = default_gkey_actions();
+        actions[2] = gkey::GAction::Text {
+            text: String::new(),
+        };
+        assert!(!has_gkey_binding(&actions));
+        assert!(!should_auto_start_remap(true, false, &actions));
+    }
+
+    /// The badge contract: exactly one of the three states, in the numeric
+    /// order `app.slint` expects.
+    #[test]
+    fn remap_status_maps_the_three_visible_states() {
+        let defaults = default_gkey_actions();
+        let mut bound = defaults.clone();
+        bound[0] = gkey::GAction::Key { usage: 75 };
+
+        assert_eq!(remap_status(true, true, &defaults), RemapStatus::Active);
+        assert_eq!(
+            remap_status(false, false, &bound),
+            RemapStatus::PermissionNeeded
+        );
+        assert_eq!(remap_status(true, false, &bound), RemapStatus::Inactive);
+        assert_eq!(
+            remap_status(false, false, &defaults),
+            RemapStatus::Inactive,
+            "nothing to authorize before a binding exists"
+        );
+        assert_eq!(RemapStatus::Inactive.code(), 0);
+        assert_eq!(RemapStatus::Active.code(), 1);
+        assert_eq!(RemapStatus::PermissionNeeded.code(), 2);
     }
 
     #[test]
