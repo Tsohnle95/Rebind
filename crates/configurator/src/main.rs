@@ -24,6 +24,7 @@ use peripheral_core::profile::{
     SenseiSettings as SenseiProfileSettings, Settings,
 };
 use peripheral_core::sensei::Settings as SenseiSettings;
+use peripheral_core::transport::ReportKind;
 use peripheral_core::{Model, Rgb};
 use peripheral_host::discover::{AccessState, CollectionView, DeviceRow, DeviceState, Inventory};
 use peripheral_host::notify::{DeviceEvent, DeviceWatcher};
@@ -126,19 +127,33 @@ struct AppState {
     active_jobs: Arc<AtomicUsize>,
 }
 
-/// Build the scan candidate list for one device's collections. Vendor first
-/// (usage page `0xFFC2` — the collection Corsair software-mode reports travel
-/// on), then any Keyboard-role collection. Duplicate paths are collapsed so the
-/// same handle is never probed twice. Kept free so the ordering is testable
-/// without a live device.
+/// Build the scan candidate list for one device's collections, best first.
+///
+/// Only a collection whose report descriptor declares input report `0x03` can
+/// carry the G-key bitmap. When the inventory has parsed descriptors, that is
+/// the filter: the Keyboard-role collection (`0001:0006`) and any other
+/// collection that declares report `0x03` are candidates, and a collection
+/// whose descriptor proves it cannot deliver the report (the K95's unnumbered
+/// `ffc2:0004` vendor collection) is never probed. When no descriptor has been
+/// probed yet, the Keyboard-role collection still goes first because it is a
+/// measured `0x03` carrier, and vendor-page collections remain as fallbacks.
+/// Duplicate paths are collapsed so the same handle is never probed twice.
+/// Kept free so the ordering is testable without a live device.
 fn scan_candidates_for(collections: &[CollectionView]) -> Vec<(String, String)> {
+    let mut ranked: Vec<(u8, &CollectionView)> = collections
+        .iter()
+        .filter_map(|collection| scan_candidate_rank(collection).map(|rank| (rank, collection)))
+        .collect();
+    // Stable sort: within one rank the OS collection order is preserved.
+    ranked.sort_by_key(|(rank, _)| *rank);
+
     let mut candidates: Vec<(String, String)> = Vec::new();
-    let mut push = |collection: &CollectionView| {
+    for (_, collection) in ranked {
         if candidates
             .iter()
             .any(|(path, _)| path == &collection.raw.path)
         {
-            return;
+            continue;
         }
         let label = format!(
             "{} usage {:04x}:{:04x}, interface {}",
@@ -148,20 +163,31 @@ fn scan_candidates_for(collections: &[CollectionView]) -> Vec<(String, String)> 
             collection.interface_number
         );
         candidates.push((collection.raw.path.clone(), label));
-    };
-    for collection in collections
-        .iter()
-        .filter(|collection| collection.usage_page == peripheral_core::k95::VENDOR_USAGE_PAGE)
-    {
-        push(collection);
-    }
-    for collection in collections
-        .iter()
-        .filter(|collection| collection.role == CollectionRole::Keyboard)
-    {
-        push(collection);
     }
     candidates
+}
+
+/// How promising one collection is as the G-key transport; lower wins.
+///
+/// `None` means "not a candidate": a parsed descriptor that does not declare
+/// input report `0x03` proves the collection can never carry the G-key bitmap.
+fn scan_candidate_rank(collection: &CollectionView) -> Option<u8> {
+    let declares_report = collection
+        .reports
+        .as_ref()
+        .map(|reports| reports.has_report(ReportKind::Input, gkey::GKEY_REPORT_ID));
+    match declares_report {
+        Some(false) => None,
+        // Descriptor says report 0x03: the Keyboard-role collection first,
+        // then any other collection that declares it (e.g. `ffc2:0003`).
+        Some(true) if collection.role == CollectionRole::Keyboard => Some(0),
+        Some(true) => Some(1),
+        // No descriptor yet: the Keyboard-role collection is the measured
+        // carrier, then vendor-page collections as the fallback.
+        None if collection.role == CollectionRole::Keyboard => Some(2),
+        None if collection.usage_page == peripheral_core::k95::VENDOR_USAGE_PAGE => Some(3),
+        None => None,
+    }
 }
 
 impl AppState {
@@ -437,10 +463,11 @@ impl AppState {
     }
 
     /// Candidate transports a G-key scan/remap should probe, best guess first:
-    /// the keyboard's vendor collection (usage page `0xFFC2`, the interface
-    /// that carries Corsair software-mode reports), then the Keyboard-role
-    /// collection the old scan read exclusively. The path alone is not enough
-    /// to tell a wrong collection from a silent one, so each entry carries the
+    /// the collection whose descriptor declares input report `0x03` (the
+    /// Keyboard-role collection `0001:0006` qualifies; the unnumbered
+    /// `ffc2:0004` vendor collection provably does not), then any other
+    /// collection that declares it. The path alone is not enough to tell a
+    /// wrong collection from a silent one, so each entry carries the
     /// usage/interface description the worker logs and shows.
     fn k95_scan_candidates(&self) -> Vec<(String, String)> {
         self.selected_row()
@@ -3579,11 +3606,102 @@ mod tests {
         }
     }
 
-    /// The scan must try the vendor collection (where Corsair software-mode
-    /// `0x03` reports are expected) before the boot-keyboard collection the
-    /// old code read exclusively.
+    /// The recorded descriptors are the reason for the order: `0001:0006`
+    /// declares input report 0x03 (a 63-byte payload), while `ffc2:0004`
+    /// declares no report IDs at all and can never deliver it.
     #[test]
-    fn scan_candidates_probe_the_vendor_collection_before_the_keyboard() {
+    fn recorded_k95_descriptors_justify_the_probe_order() {
+        let keyboard = peripheral_core::hid_report::ReportDescriptor::parse(
+            &peripheral_core::from_hex(K95_KEYBOARD_DESCRIPTOR).expect("keyboard descriptor hex"),
+        )
+        .expect("keyboard descriptor parses");
+        assert!(
+            keyboard.has_report(ReportKind::Input, gkey::GKEY_REPORT_ID),
+            "0001:0006 must declare input report 0x03"
+        );
+        let capacity = keyboard
+            .capacities(ReportKind::Input)
+            .iter()
+            .find(|capacity| capacity.report_id == gkey::GKEY_REPORT_ID)
+            .expect("report 0x03 capacity");
+        assert_eq!(capacity.bytes(), 63, "the G-key payload is 63 bytes");
+
+        let vendor = peripheral_core::hid_report::ReportDescriptor::parse(
+            &peripheral_core::from_hex(K95_VENDOR_0004_DESCRIPTOR).expect("vendor descriptor hex"),
+        )
+        .expect("vendor descriptor parses");
+        assert!(
+            !vendor.has_report(ReportKind::Input, gkey::GKEY_REPORT_ID),
+            "the unnumbered ffc2:0004 collection can never deliver report 0x03"
+        );
+        assert_eq!(
+            vendor.report_ids(ReportKind::Input),
+            vec![0],
+            "ffc2:0004 declares no report IDs at all"
+        );
+    }
+
+    /// Attach the captured descriptor for `path`, as a read-only descriptor
+    /// probe would. The fixtures are the recorded K95 evidence, so the test
+    /// asserts against hardware facts rather than a hand-written guess.
+    fn attach_captured_descriptor(inventory: &mut Inventory, path: &str, hex: &str) {
+        let bytes = peripheral_core::from_hex(hex).expect("captured descriptor is hex");
+        let reports = peripheral_core::hid_report::ReportDescriptor::parse(&bytes)
+            .expect("captured descriptor parses");
+        for device in &mut inventory.devices {
+            for collection in &mut device.collections {
+                if collection.raw.path == path {
+                    collection.reports = Some(reports.clone());
+                }
+            }
+        }
+    }
+
+    const K95_KEYBOARD_DESCRIPTOR: &str = include_str!(
+        "../../../evidence/inventory/descriptors/macos-aarch64/k95-platinum-keyboard-0001-0006.hex"
+    );
+    const K95_VENDOR_0004_DESCRIPTOR: &str = include_str!(
+        "../../../evidence/inventory/descriptors/macos-aarch64/k95-platinum-vendor-ffc2-0004.hex"
+    );
+    const K95_OTHER_FFC2_0003_DESCRIPTOR: &str = include_str!(
+        "../../../evidence/inventory/descriptors/macos-aarch64/k95-platinum-other-ffc2-0003.hex"
+    );
+
+    /// The recorded keyboard-role descriptor declares input report 0x03; the
+    /// unnumbered ffc2:0004 vendor descriptor declares no report IDs at all, so
+    /// it can never deliver the G-key bitmap. The scan must try the keyboard
+    /// collection first and never probe ffc2:0004.
+    #[test]
+    fn scan_candidates_prefer_a_collection_that_declares_report_0x03() {
+        let mut inventory = classify(&[
+            k95_collection(0x0001, 0x0006, "keyboard-path"),
+            k95_collection(0xffc2, 0x0004, "vendor-path"),
+        ]);
+        attach_captured_descriptor(&mut inventory, "keyboard-path", K95_KEYBOARD_DESCRIPTOR);
+        attach_captured_descriptor(&mut inventory, "vendor-path", K95_VENDOR_0004_DESCRIPTOR);
+        let row = inventory
+            .device(Model::K95Platinum)
+            .expect("the fixture is a K95");
+        let candidates = scan_candidates_for(&row.collections);
+
+        assert_eq!(
+            candidates.len(),
+            1,
+            "ffc2:0004 cannot carry report 3, so it is not a candidate: {candidates:?}"
+        );
+        assert_eq!(candidates[0].0, "keyboard-path");
+        assert!(candidates[0].1.contains("0001:0006"), "{:?}", candidates[0]);
+        assert!(
+            !candidates.iter().any(|(path, _)| path == "vendor-path"),
+            "a collection whose descriptor has no report IDs must never be probed"
+        );
+    }
+
+    /// Without a parsed descriptor the keyboard collection still goes first,
+    /// because it is the measured 0x03 carrier; the vendor collection remains
+    /// as the fallback rather than being the first thing probed.
+    #[test]
+    fn scan_candidates_try_the_keyboard_before_the_vendor_fallback() {
         let inventory = classify(&[
             k95_collection(0x0001, 0x0006, "keyboard-path"),
             k95_collection(0xffc2, 0x0004, "vendor-path"),
@@ -3594,15 +3712,34 @@ mod tests {
         let candidates = scan_candidates_for(&row.collections);
 
         assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0].0, "vendor-path");
-        assert!(candidates[0].1.starts_with("vendor"), "{:?}", candidates[0]);
-        assert!(
-            candidates[0].1.contains("ffc2:0004"),
-            "the label must name the usage: {:?}",
-            candidates[0]
+        assert_eq!(candidates[0].0, "keyboard-path");
+        assert!(candidates[0].1.contains("0001:0006"), "{:?}", candidates[0]);
+        assert_eq!(candidates[1].0, "vendor-path");
+        assert!(candidates[1].1.contains("ffc2:0004"), "{:?}", candidates[1]);
+    }
+
+    /// A collection outside the Keyboard role still qualifies when its
+    /// descriptor declares report 0x03 — the recorded `ffc2:0003` collection
+    /// does.
+    #[test]
+    fn scan_candidates_keep_any_collection_that_declares_report_0x03() {
+        let mut inventory = classify(&[
+            k95_collection(0x0001, 0x0006, "keyboard-path"),
+            k95_collection(0xffc2, 0x0003, "other-path"),
+        ]);
+        attach_captured_descriptor(&mut inventory, "keyboard-path", K95_KEYBOARD_DESCRIPTOR);
+        attach_captured_descriptor(&mut inventory, "other-path", K95_OTHER_FFC2_0003_DESCRIPTOR);
+        let row = inventory
+            .device(Model::K95Platinum)
+            .expect("the fixture is a K95");
+        let candidates = scan_candidates_for(&row.collections);
+
+        assert_eq!(candidates.len(), 2, "{candidates:?}");
+        assert_eq!(candidates[0].0, "keyboard-path", "keyboard first");
+        assert_eq!(
+            candidates[1].0, "other-path",
+            "another collection that declares 0x03 is still usable"
         );
-        assert_eq!(candidates[1].0, "keyboard-path");
-        assert!(candidates[1].1.contains("0001:0006"), "{:?}", candidates[1]);
     }
 
     /// A device missing the vendor collection still gets the keyboard
