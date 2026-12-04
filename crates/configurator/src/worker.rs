@@ -1202,6 +1202,7 @@ fn write_packets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peripheral_core::sensei::ButtonAction;
     use peripheral_core::transport::{ReportKind, TransportError};
     use std::sync::{Arc, Mutex};
 
@@ -1385,8 +1386,9 @@ mod tests {
             .sender()
             .send(Command::SenseiButton {
                 path: "test".into(),
-                index: 4,
-                action: ButtonAction::Keyboard { usage: 0x05 },
+                map: ButtonMap::default_map()
+                    .with(4, ButtonAction::Keyboard { usage: 0x05 })
+                    .unwrap(),
             })
             .unwrap();
         let event = next_event(&events);
