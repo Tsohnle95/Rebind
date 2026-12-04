@@ -31,7 +31,7 @@ use peripheral_host::notify::{DeviceEvent, DeviceWatcher};
 use peripheral_host::store::{config_root, load_json_opt, write_atomic};
 use peripheral_host::{HidapiTransport, classify, collect};
 
-use worker::{Command, Event, spawn_worker};
+use worker::{Command, Event, ScanCandidate, ScanCandidates, spawn_worker};
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 const POLL_BACKSTOP: Duration = Duration::from_secs(4);
@@ -109,6 +109,11 @@ struct AppState {
     /// The macOS Accessibility prompt was already shown in this session, so
     /// the automatic path cannot spam the system dialog.
     remap_trust_prompted: bool,
+    /// The worker's probe proved macOS refused every collection that declares
+    /// report `0x03` with access denied. That is the Input Monitoring grant
+    /// (TCC `ListenEvent`), which a running process cannot pick up; the badge
+    /// stays in that state until a session actually opens a `0x03` transport.
+    input_monitoring_needed: bool,
     buttons: Option<peripheral_core::sensei::ButtonMap>,
     /// True once the user changes a binding in this session. The device's map
     /// is never read back, so an untouched map must stay out of Apply.
@@ -139,7 +144,7 @@ struct AppState {
 /// measured `0x03` carrier, and vendor-page collections remain as fallbacks.
 /// Duplicate paths are collapsed so the same handle is never probed twice.
 /// Kept free so the ordering is testable without a live device.
-fn scan_candidates_for(collections: &[CollectionView]) -> Vec<(String, String)> {
+fn scan_candidates_for(collections: &[CollectionView]) -> ScanCandidates {
     let mut ranked: Vec<(u8, &CollectionView)> = collections
         .iter()
         .filter_map(|collection| scan_candidate_rank(collection).map(|rank| (rank, collection)))
@@ -147,11 +152,11 @@ fn scan_candidates_for(collections: &[CollectionView]) -> Vec<(String, String)> 
     // Stable sort: within one rank the OS collection order is preserved.
     ranked.sort_by_key(|(rank, _)| *rank);
 
-    let mut candidates: Vec<(String, String)> = Vec::new();
+    let mut candidates: ScanCandidates = Vec::new();
     for (_, collection) in ranked {
         if candidates
             .iter()
-            .any(|(path, _)| path == &collection.raw.path)
+            .any(|candidate| candidate.path == collection.raw.path)
         {
             continue;
         }
@@ -162,7 +167,14 @@ fn scan_candidates_for(collections: &[CollectionView]) -> Vec<(String, String)> 
             collection.usage,
             collection.interface_number
         );
-        candidates.push((collection.raw.path.clone(), label));
+        candidates.push(ScanCandidate {
+            path: collection.raw.path.clone(),
+            label,
+            declares_report: collection
+                .reports
+                .as_ref()
+                .is_some_and(|reports| reports.has_report(ReportKind::Input, gkey::GKEY_REPORT_ID)),
+        });
     }
     candidates
 }
@@ -282,6 +294,7 @@ impl AppState {
             remap_auto_selection: None,
             remap_stopped_by_user: false,
             remap_trust_prompted: false,
+            input_monitoring_needed: false,
             buttons: Some(peripheral_core::sensei::ButtonMap::default_map()),
             buttons_dirty: false,
             pending_button: false,
@@ -469,7 +482,7 @@ impl AppState {
     /// collection that declares it. The path alone is not enough to tell a
     /// wrong collection from a silent one, so each entry carries the
     /// usage/interface description the worker logs and shows.
-    fn k95_scan_candidates(&self) -> Vec<(String, String)> {
+    fn k95_scan_candidates(&self) -> ScanCandidates {
         self.selected_row()
             .map(|row| scan_candidates_for(&row.collections))
             .unwrap_or_default()
@@ -1410,21 +1423,35 @@ fn sync_gkey_fields(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_g6_macro(actions[5].expression().into());
 }
 
-/// The three states the window must always expose near the G-key controls.
+/// The four states the window must always expose near the G-key controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RemapStatus {
     Inactive,
     Active,
     PermissionNeeded,
+    InputMonitoringNeeded,
 }
 
 impl RemapStatus {
-    /// Numeric contract with `g-remap-state` in `app.slint`.
+    /// Numeric contract with `g-remap-state` in `app.slint`. Appended, never
+    /// renumbered: the badge labels and colours key off these ids.
     const fn code(self) -> i32 {
         match self {
             Self::Inactive => 0,
             Self::Active => 1,
             Self::PermissionNeeded => 2,
+            Self::InputMonitoringNeeded => 3,
+        }
+    }
+
+    /// The badge label `app.slint` draws for this state. Kept here too so the
+    /// state -> (label, id) mapping is testable without a Slint event loop.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Inactive => "INACTIVE",
+            Self::Active => "ACTIVE",
+            Self::PermissionNeeded => "PERMISSION NEEDED",
+            Self::InputMonitoringNeeded => "INPUT MONITORING NEEDED",
         }
     }
 }
@@ -1457,14 +1484,23 @@ fn should_auto_start_remap(
     trusted && !stopped_by_user && has_gkey_binding(actions)
 }
 
-/// Which of ACTIVE / INACTIVE / PERMISSION NEEDED the window must show.
-/// Active always wins; otherwise an untrusted build with real bindings is the
-/// loud permission state, not a silent INACTIVE.
-fn remap_status(trusted: bool, active: bool, actions: &[gkey::GAction; 6]) -> RemapStatus {
+/// Which of ACTIVE / INACTIVE / PERMISSION NEEDED / INPUT MONITORING NEEDED
+/// the window must show. Active always wins. A lost Accessibility grant is the
+/// first blocker (the worker refuses to start at all), so it wins over a stale
+/// Input Monitoring state; that state is independent of whether a binding is
+/// still present because the worker only records it after an attempted read.
+fn remap_status(
+    trusted: bool,
+    input_monitoring_needed: bool,
+    active: bool,
+    actions: &[gkey::GAction; 6],
+) -> RemapStatus {
     if active {
         RemapStatus::Active
     } else if !trusted && has_gkey_binding(actions) {
         RemapStatus::PermissionNeeded
+    } else if input_monitoring_needed {
+        RemapStatus::InputMonitoringNeeded
     } else {
         RemapStatus::Inactive
     }
@@ -1474,6 +1510,30 @@ const REMAP_PERMISSION_TEXT: &str = "G-key remap is OFF: macOS has not granted A
      Open Accessibility, then press SET G-KEYS.";
 const REMAP_PERMISSION_STATUS: &str = "G-key remap is OFF: macOS has not granted Accessibility to this build. \
      Use OPEN ACCESSIBILITY, then press SET G-KEYS.";
+const REMAP_INPUT_MONITORING_TEXT: &str = "G-key remap is OFF: G-keys will fall through to the keyboard's own keys \
+     until macOS grants Input Monitoring to this build. Add this app in Privacy & Security > Input \
+     Monitoring, then quit and reopen the app.";
+
+/// What to do about Input Monitoring, in one line. Built from the badge label
+/// so the status line and the badge can never name different states.
+fn input_monitoring_status() -> String {
+    format!(
+        "{}: add this app in System Settings > Privacy & Security > Input Monitoring, then quit \
+         and reopen the app. A re-grant does not take effect in a running process.",
+        RemapStatus::InputMonitoringNeeded.label()
+    )
+}
+
+/// Say the remap is off for lack of Input Monitoring, loudly. macOS exposes no
+/// in-process prompt for this grant (and a re-grant does not apply to a running
+/// process), so the only path is the System Settings pane and a relaunch. The
+/// worker emits this state only after Accessibility has already been granted.
+fn announce_input_monitoring_needed(ui: &AppWindow) {
+    ui.set_g_remap_active(false);
+    ui.set_g_remap_state(RemapStatus::InputMonitoringNeeded.code());
+    ui.set_g_remap_text(REMAP_INPUT_MONITORING_TEXT.into());
+    ui.set_status(input_monitoring_status().into());
+}
 
 /// Say the remap is off for lack of Accessibility, loudly, and ask macOS for
 /// trust at most once per session. The existing OPEN ACCESSIBILITY button is
@@ -1481,6 +1541,10 @@ const REMAP_PERMISSION_STATUS: &str = "G-key remap is OFF: macOS has not granted
 fn announce_permission_needed(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     let prompt = {
         let mut state = state.lock().unwrap();
+        // Accessibility is now the active blocker: the worker refuses to start
+        // before it ever tries to read report 0x03, so a stale Input Monitoring
+        // flag must not outrank the grant the user has to fix first.
+        state.input_monitoring_needed = false;
         let prompt = !state.remap_trust_prompted;
         state.remap_trust_prompted = true;
         prompt
@@ -1494,12 +1558,13 @@ fn announce_permission_needed(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_status(REMAP_PERMISSION_STATUS.into());
 }
 
-/// Push the three-state readout from Rust-owned state. The badge label is
+/// Push the four-state readout from Rust-owned state. The badge label is
 /// derived in `app.slint`; only the small numeric contract crosses the FFI.
 fn push_remap_state(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     let state = state.lock().unwrap();
     let status = remap_status(
         peripheral_host::input::is_trusted(),
+        state.input_monitoring_needed,
         ui.get_g_remap_active(),
         &state.gkey_actions,
     );
@@ -2621,6 +2686,24 @@ fn install_callbacks(
         }
     });
 
+    let open_input_monitoring_ui = ui.as_weak();
+    ui.on_open_input_monitoring(move || {
+        // Input Monitoring (TCC `ListenEvent`) is a different grant from
+        // Accessibility: it governs reading the G-key collection, not posting
+        // events, so it has its own pane.
+        let open = std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+            .spawn();
+        if let Some(ui) = open_input_monitoring_ui.upgrade() {
+            match open {
+                Ok(_) => ui.set_status(input_monitoring_status().into()),
+                Err(error) => {
+                    ui.set_status(format!("Could not open System Settings: {error}").into())
+                }
+            }
+        }
+    });
+
     let open_accessibility_ui = ui.as_weak();
     ui.on_open_accessibility(move || {
         let _ = peripheral_host::input::request_trust();
@@ -2958,10 +3041,20 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         // as failed and clears "active" instead of claiming to work.
         let permission_failure = event.gkey == Some(worker::GkeyState::RemapFailed)
             && !peripheral_host::input::is_trusted();
+        let input_monitoring_failure =
+            event.gkey == Some(worker::GkeyState::InputMonitoringRequired);
         if let Some(gkey_state) = event.gkey {
             let (scan_active, remap_active) = gkey_state.activity();
             ui.set_g_scan_active(scan_active);
             ui.set_g_remap_active(remap_active);
+            // A started session opened a real `0x03` transport, which proves
+            // the grant is present now; clear any earlier denial.
+            if matches!(
+                gkey_state,
+                worker::GkeyState::ScanStarted | worker::GkeyState::RemapStarted
+            ) {
+                state.lock().unwrap().input_monitoring_needed = false;
+            }
             match gkey_state {
                 worker::GkeyState::ScanStarted => {
                     ui.set_g_scan_text("Scanning; press G1-G6.".into())
@@ -2990,6 +3083,10 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                         );
                     }
                 }
+                worker::GkeyState::InputMonitoringRequired => {
+                    state.lock().unwrap().input_monitoring_needed = true;
+                    announce_input_monitoring_needed(ui);
+                }
             }
         }
         let suffix = save_error
@@ -2997,6 +3094,8 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             .unwrap_or_default();
         if permission_failure {
             ui.set_status(REMAP_PERMISSION_STATUS.into());
+        } else if input_monitoring_failure {
+            ui.set_status(input_monitoring_status().into());
         } else {
             ui.set_status(
                 format!("{}: {}{suffix}", event.model.display_name(), event.message).into(),
@@ -3035,10 +3134,12 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     });
     ui.set_current_dpi(i32::from(state.current_dpi));
     ui.set_active_preset(state.active_preset.map(i32::from).unwrap_or(0));
-    // The badge is driven from Rust so ACTIVE / INACTIVE / PERMISSION NEEDED
-    // can never disagree with the actual remap and Accessibility state.
+    // The badge is driven from Rust so ACTIVE / INACTIVE / PERMISSION NEEDED /
+    // INPUT MONITORING NEEDED can never disagree with the actual remap,
+    // Accessibility and probe outcomes.
     let remap = remap_status(
         peripheral_host::input::is_trusted(),
+        state.input_monitoring_needed,
         ui.get_g_remap_active(),
         &state.gkey_actions,
     );
@@ -3689,10 +3790,20 @@ mod tests {
             1,
             "ffc2:0004 cannot carry report 3, so it is not a candidate: {candidates:?}"
         );
-        assert_eq!(candidates[0].0, "keyboard-path");
-        assert!(candidates[0].1.contains("0001:0006"), "{:?}", candidates[0]);
+        assert_eq!(candidates[0].path, "keyboard-path");
         assert!(
-            !candidates.iter().any(|(path, _)| path == "vendor-path"),
+            candidates[0].label.contains("0001:0006"),
+            "{:?}",
+            candidates[0]
+        );
+        assert!(
+            candidates[0].declares_report,
+            "a descriptor that declares 0x03 must mark the candidate as proven"
+        );
+        assert!(
+            !candidates
+                .iter()
+                .any(|candidate| candidate.path == "vendor-path"),
             "a collection whose descriptor has no report IDs must never be probed"
         );
     }
@@ -3712,10 +3823,22 @@ mod tests {
         let candidates = scan_candidates_for(&row.collections);
 
         assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0].0, "keyboard-path");
-        assert!(candidates[0].1.contains("0001:0006"), "{:?}", candidates[0]);
-        assert_eq!(candidates[1].0, "vendor-path");
-        assert!(candidates[1].1.contains("ffc2:0004"), "{:?}", candidates[1]);
+        assert_eq!(candidates[0].path, "keyboard-path");
+        assert!(
+            candidates[0].label.contains("0001:0006"),
+            "{:?}",
+            candidates[0]
+        );
+        assert_eq!(candidates[1].path, "vendor-path");
+        assert!(
+            candidates[1].label.contains("ffc2:0004"),
+            "{:?}",
+            candidates[1]
+        );
+        assert!(
+            !candidates[0].declares_report && !candidates[1].declares_report,
+            "without a parsed descriptor neither candidate is proven"
+        );
     }
 
     /// A collection outside the Keyboard role still qualifies when its
@@ -3735,11 +3858,12 @@ mod tests {
         let candidates = scan_candidates_for(&row.collections);
 
         assert_eq!(candidates.len(), 2, "{candidates:?}");
-        assert_eq!(candidates[0].0, "keyboard-path", "keyboard first");
+        assert_eq!(candidates[0].path, "keyboard-path", "keyboard first");
         assert_eq!(
-            candidates[1].0, "other-path",
+            candidates[1].path, "other-path",
             "another collection that declares 0x03 is still usable"
         );
+        assert!(candidates.iter().all(|candidate| candidate.declares_report));
     }
 
     /// A device missing the vendor collection still gets the keyboard
@@ -3752,7 +3876,8 @@ mod tests {
             .expect("the fixture is a K95");
         let candidates = scan_candidates_for(&row.collections);
         assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].0, "only-keyboard");
+        assert_eq!(candidates[0].path, "only-keyboard");
+        assert!(!candidates[0].declares_report, "no descriptor was parsed");
     }
 
     #[test]
@@ -3846,28 +3971,75 @@ mod tests {
         assert!(!should_auto_start_remap(true, false, &actions));
     }
 
-    /// The badge contract: exactly one of the three states, in the numeric
-    /// order `app.slint` expects.
+    /// The badge contract: exactly one of the four states, in the numeric
+    /// order and with the labels `app.slint` expects. Kept as one mapping test
+    /// so a new state cannot be added without naming its id and label.
     #[test]
-    fn remap_status_maps_the_three_visible_states() {
+    fn remap_status_maps_the_four_visible_states() {
         let defaults = default_gkey_actions();
         let mut bound = defaults.clone();
         bound[0] = gkey::GAction::Key { usage: 75 };
 
-        assert_eq!(remap_status(true, true, &defaults), RemapStatus::Active);
         assert_eq!(
-            remap_status(false, false, &bound),
+            remap_status(true, false, true, &defaults),
+            RemapStatus::Active
+        );
+        assert_eq!(
+            remap_status(false, false, false, &bound),
             RemapStatus::PermissionNeeded
         );
-        assert_eq!(remap_status(true, false, &bound), RemapStatus::Inactive);
         assert_eq!(
-            remap_status(false, false, &defaults),
+            remap_status(true, true, false, &bound),
+            RemapStatus::InputMonitoringNeeded
+        );
+        assert_eq!(
+            remap_status(true, false, false, &bound),
+            RemapStatus::Inactive
+        );
+        assert_eq!(
+            remap_status(false, false, false, &defaults),
             RemapStatus::Inactive,
             "nothing to authorize before a binding exists"
         );
-        assert_eq!(RemapStatus::Inactive.code(), 0);
-        assert_eq!(RemapStatus::Active.code(), 1);
-        assert_eq!(RemapStatus::PermissionNeeded.code(), 2);
+        // Active wins; Accessibility is the first blocker when both grants are
+        // missing, because the worker refuses to start before reading report 3.
+        assert_eq!(remap_status(true, true, true, &bound), RemapStatus::Active);
+        assert_eq!(
+            remap_status(false, true, false, &bound),
+            RemapStatus::PermissionNeeded
+        );
+
+        let expected = [
+            (RemapStatus::Inactive, 0, "INACTIVE"),
+            (RemapStatus::Active, 1, "ACTIVE"),
+            (RemapStatus::PermissionNeeded, 2, "PERMISSION NEEDED"),
+            (
+                RemapStatus::InputMonitoringNeeded,
+                3,
+                "INPUT MONITORING NEEDED",
+            ),
+        ];
+        for (state, code, label) in expected {
+            assert_eq!(state.code(), code, "{state:?}");
+            assert_eq!(state.label(), label, "{state:?}");
+        }
+        for pair in expected.windows(2) {
+            assert!(
+                pair[0].1 < pair[1].1,
+                "badge ids must stay ordered: {:?} then {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // The labels also live in the Slint badge; assert both layers agree so
+        // the Rust status line cannot name a state the badge draws differently.
+        let slint = include_str!("../ui/app.slint");
+        for (_, _, label) in expected {
+            assert!(
+                slint.contains(&format!("\"{label}\"")),
+                "app.slint is missing the {label} badge"
+            );
+        }
     }
 
     #[test]

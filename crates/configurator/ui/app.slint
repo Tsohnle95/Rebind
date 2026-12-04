@@ -135,9 +135,10 @@ component SectionLabel inherits HorizontalBox {
     }
 }
 
-// Three-state G-key remap readout. One component so the KEYBOARD footer, the
+// Four-state G-key remap readout. One component so the KEYBOARD footer, the
 // KEY BINDING card and the MACROS panel can never disagree. `state` is the
-// Rust-owned contract: 0 = inactive, 1 = active, 2 = permission needed.
+// Rust-owned contract: 0 = inactive, 1 = active, 2 = permission needed
+// (Accessibility), 3 = input monitoring needed (TCC ListenEvent).
 component RemapStatus inherits VerticalBox {
     in property <int> state: 0;
     in property <string> detail: "";
@@ -154,14 +155,17 @@ component RemapStatus inherits VerticalBox {
             height: 7px;
             border-radius: 4px;
             background: root.state == 1 ? Theme.success
+                : root.state == 3 ? Theme.danger
                 : root.state == 2 ? Theme.warning
                 : Theme.dim;
         }
         Text {
             text: root.state == 1 ? "ACTIVE"
                 : root.state == 2 ? "PERMISSION NEEDED"
+                : root.state == 3 ? "INPUT MONITORING NEEDED"
                 : "INACTIVE";
             color: root.state == 1 ? Theme.success
+                : root.state == 3 ? Theme.danger
                 : root.state == 2 ? Theme.warning
                 : Theme.muted;
             font-size: 10px;
@@ -172,7 +176,7 @@ component RemapStatus inherits VerticalBox {
     }
     Text {
         text: root.detail;
-        color: root.state == 2 ? Theme.muted : Theme.dim;
+        color: root.state >= 2 ? Theme.muted : Theme.dim;
         font-size: 10px;
         wrap: word-wrap;
     }
@@ -1983,7 +1987,8 @@ export component AppWindow inherits Window {
     in-out property <string> binding-current: "Not bound";
     in-out property <bool> inspector-open: false;
     in-out property <bool> g-remap-active: false;
-    // 0 = INACTIVE, 1 = ACTIVE, 2 = PERMISSION NEEDED. Rust owns this; the
+    // 0 = INACTIVE, 1 = ACTIVE, 2 = PERMISSION NEEDED (Accessibility),
+    // 3 = INPUT MONITORING NEEDED (TCC ListenEvent). Rust owns this; the
     // RemapStatus badge derives its label and colour from it.
     in-out property <int> g-remap-state: 0;
     in-out property <string> g-remap-text: "G-key remap is not running. Press SET G-KEYS to activate.";
@@ -2019,6 +2024,9 @@ export component AppWindow inherits Window {
     callback restart-remap();
     callback stop-g-remap();
     callback open-accessibility();
+    // Input Monitoring (TCC ListenEvent) is the grant that lets this app read
+    // the G-key collection; Accessibility only governs posting events.
+    callback open-input-monitoring();
 
     in-out property <int> remap-source: 4;
     in-out property <string> remap-source-label: "A";
@@ -2628,8 +2636,8 @@ export component AppWindow inherits Window {
                                         spacing: 12px;
                                         GameButton {
                                             label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS";
-                                            primary: root.g-remap-state != 2;
-                                            ghost: root.g-remap-state == 2;
+                                            primary: root.g-remap-state != 2 && root.g-remap-state != 3;
+                                            ghost: root.g-remap-state == 2 || root.g-remap-state == 3;
                                             btn-width: 142px;
                                             btn-height: 30px;
                                             enabled: !root.busy;
@@ -2651,10 +2659,19 @@ export component AppWindow inherits Window {
                                             btn-height: 30px;
                                             clicked => { root.open-accessibility(); }
                                         }
+                                        if root.g-remap-state == 3 : GameButton {
+                                            label: "OPEN INPUT MONITORING";
+                                            primary: true;
+                                            btn-width: 178px;
+                                            btn-height: 30px;
+                                            clicked => { root.open-input-monitoring(); }
+                                        }
                                     }
 
                                     Text {
-                                        text: "macOS will not let this app inject keys until it is enabled in System Settings > Privacy & Security > Accessibility. Binding is host-side only; it does not write firmware.";
+                                        text: root.g-remap-state == 3
+                                            ? "macOS will not let this app read the G-key collection until it is enabled in System Settings > Privacy & Security > Input Monitoring. Quit and reopen this build after granting. Binding is host-side only; it does not write firmware."
+                                            : "macOS will not let this app inject keys until it is enabled in System Settings > Privacy & Security > Accessibility. Binding is host-side only; it does not write firmware.";
                                         color: Theme.dim;
                                         font-size: 10px;
                                         wrap: word-wrap;
@@ -2685,14 +2702,18 @@ export component AppWindow inherits Window {
                                 if root.selected-key-g > 0 && root.g-remap-state != 1 : HorizontalBox {
                                     spacing: 8px;
                                     GameButton {
-                                        label: root.g-remap-state == 2 ? "OPEN ACCESSIBILITY" : "SET G-KEYS";
+                                        label: root.g-remap-state == 3 ? "OPEN INPUT MONITORING"
+                                            : root.g-remap-state == 2 ? "OPEN ACCESSIBILITY"
+                                            : "SET G-KEYS";
                                         primary: true;
                                         btn-width: 168px;
                                         btn-height: 26px;
                                         text-size: 10px;
                                         enabled: !root.busy;
                                         clicked => {
-                                            if root.g-remap-state == 2 {
+                                            if root.g-remap-state == 3 {
+                                                root.open-input-monitoring();
+                                            } else if root.g-remap-state == 2 {
                                                 root.open-accessibility();
                                             } else {
                                                 root.start-g-remap();
