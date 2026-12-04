@@ -823,6 +823,35 @@ component BindingCard inherits Panel {
     }
 }
 
+// One G-key: the caption sits directly above its field so the two always read
+// as one unit. Columns are equalised by the parent row, not by the label's text
+// width, so the six fields stay on a single even grid.
+component GKeyField inherits VerticalBox {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <string> text;
+    callback edited;
+
+    alignment: start;
+    spacing: 6px;
+
+    Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 1.2px;
+        height: 14px;
+        vertical-alignment: center;
+    }
+    LineEdit {
+        text <=> root.text;
+        placeholder-text: root.hint;
+        height: 34px;
+        edited => { root.edited(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
@@ -1431,78 +1460,146 @@ export component AppWindow inherits Window {
                         if root.k95-page == 2 : VerticalBox {
                             spacing: 16px;
                             alignment: start;
-                        SectionLabel { text: "G-KEY BINDINGS"; }
-                        Panel {
-                            VerticalBox {
-                                padding: 12px;
-                                spacing: 8px;
-                                Text {
-                                    text: "Each G-key takes a macro: a key (b), a chord (cmd+shift+4), text (text:hello), or steps (cmd+c, cmd+v). Edit a field and press SET G-KEYS; it stays active until STOP. APPLY LIGHTING is separate.";
-                                    color: Theme.muted;
-                                    font-size: 10px;
-                                    wrap: word-wrap;
-                                }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    Text { text: "G1"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    LineEdit { text <=> root.g1-macro; width: 150px; placeholder-text: "cmd+shift+4"; edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; } }
-                                    Text { text: "G2"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    LineEdit { text <=> root.g2-macro; width: 150px; placeholder-text: "cmd+c"; edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; } }
-                                    Text { text: "G3"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    LineEdit { text <=> root.g3-macro; width: 150px; placeholder-text: "text:hello"; edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; } }
-                                }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    Text { text: "G4"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    LineEdit { text <=> root.g4-macro; width: 150px; placeholder-text: "cmd+c, cmd+v"; edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; } }
-                                    Text { text: "G5"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    LineEdit { text <=> root.g5-macro; width: 150px; placeholder-text: "shift+tab"; edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; } }
-                                    Text { text: "G6"; color: Theme.text; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    LineEdit { text <=> root.g6-macro; width: 150px; placeholder-text: "b"; edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; } }
-                                }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    GameButton {
-                                        label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS";
-                                        primary: true;
-                                        btn-width: 142px;
-                                        btn-height: 30px;
-                                        enabled: !root.busy;
-                                        clicked => { root.start-g-remap(); }
+                            SectionLabel { text: "G-KEY BINDINGS"; }
+                            Panel {
+                                VerticalBox {
+                                    padding: 16px;
+                                    spacing: 16px;
+                                    alignment: start;
+
+                                    // Two short readings instead of one long
+                                    // sentence: the examples keep their own line
+                                    // and the instructions never split "APPLY
+                                    // LIGHTING" across a wrap.
+                                    VerticalBox {
+                                        spacing: 3px;
+                                        Text {
+                                            text: "Each G-key holds a macro: a key (b), a chord (cmd+shift+4), text (text:hello), or a step list (cmd+c, cmd+v).";
+                                            color: Theme.muted;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "Edit a field, then press SET G-KEYS. The remap stays active until STOP. APPLY LIGHTING is separate.";
+                                            color: Theme.muted;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
                                     }
-                                    GameButton {
-                                        label: "STOP";
-                                        ghost: true;
-                                        btn-width: 80px;
-                                        btn-height: 30px;
-                                        enabled: root.g-remap-active;
-                                        clicked => { root.stop-g-remap(); }
+
+                                    // 3 x 2 grid. Every unit stretches by the same
+                                    // amount and carries no preferred width of its
+                                    // own, so all six columns are identical and the
+                                    // gutters stay even at any window width.
+                                    VerticalBox {
+                                        spacing: 16px;
+                                        HorizontalBox {
+                                            spacing: 16px;
+                                            GKeyField {
+                                                label: "G1";
+                                                hint: "cmd+shift+4";
+                                                text <=> root.g1-macro;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                preferred-width: 0px;
+                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
+                                            }
+                                            GKeyField {
+                                                label: "G2";
+                                                hint: "cmd+c";
+                                                text <=> root.g2-macro;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                preferred-width: 0px;
+                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
+                                            }
+                                            GKeyField {
+                                                label: "G3";
+                                                hint: "text:hello";
+                                                text <=> root.g3-macro;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                preferred-width: 0px;
+                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
+                                            }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 16px;
+                                            GKeyField {
+                                                label: "G4";
+                                                hint: "cmd+c, cmd+v";
+                                                text <=> root.g4-macro;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                preferred-width: 0px;
+                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
+                                            }
+                                            GKeyField {
+                                                label: "G5";
+                                                hint: "shift+tab";
+                                                text <=> root.g5-macro;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                preferred-width: 0px;
+                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
+                                            }
+                                            GKeyField {
+                                                label: "G6";
+                                                hint: "b";
+                                                text <=> root.g6-macro;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                preferred-width: 0px;
+                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
+                                            }
+                                        }
                                     }
-                                    GameButton {
-                                        label: "OPEN ACCESSIBILITY";
-                                        ghost: true;
-                                        btn-width: 148px;
-                                        btn-height: 30px;
-                                        clicked => { root.open-accessibility(); }
+
+                                    Rectangle { height: 1px; background: Theme.border; }
+
+                                    HorizontalBox {
+                                        spacing: 12px;
+                                        GameButton {
+                                            label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS";
+                                            primary: true;
+                                            btn-width: 142px;
+                                            btn-height: 30px;
+                                            enabled: !root.busy;
+                                            clicked => { root.start-g-remap(); }
+                                        }
+                                        GameButton {
+                                            label: "STOP";
+                                            ghost: true;
+                                            btn-width: 80px;
+                                            btn-height: 30px;
+                                            enabled: root.g-remap-active;
+                                            clicked => { root.stop-g-remap(); }
+                                        }
+                                        GameButton {
+                                            label: "OPEN ACCESSIBILITY";
+                                            ghost: true;
+                                            btn-width: 148px;
+                                            btn-height: 30px;
+                                            clicked => { root.open-accessibility(); }
+                                        }
+                                        Text {
+                                            text: root.g-remap-text;
+                                            color: root.g-remap-active ? Theme.accent : Theme.dim;
+                                            font-size: 10px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
                                     }
+
                                     Text {
-                                        text: root.g-remap-text;
-                                        color: root.g-remap-active ? Theme.accent : Theme.dim;
-                                        font-size: 9px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
+                                        text: "macOS will not let this app inject keys until it is enabled in System Settings > Privacy & Security > Accessibility. Binding is host-side only; it does not write firmware.";
+                                        color: Theme.dim;
+                                        font-size: 10px;
+                                        wrap: word-wrap;
                                     }
-                                }
-                                Text {
-                                    text: "macOS will not let this app inject keys until it is enabled in System Settings > Privacy & Security > Accessibility. Binding is host-side only; it does not write firmware.";
-                                    color: Theme.dim;
-                                    font-size: 9px;
-                                    wrap: word-wrap;
                                 }
                             }
-                        }
-
                         }
                         if root.k95-page == 0 : VerticalBox {
                             spacing: 16px;
