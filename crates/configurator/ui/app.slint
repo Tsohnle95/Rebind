@@ -62,12 +62,18 @@ component GameButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> btn-width: 112px;
     in property <length> btn-height: 38px;
+    in property <length> text-size: 12px;
+    // Stretch lets a button fill a HorizontalBox row. Fixed buttons keep
+    // their requested width and are never squeezed below it.
+    in property <bool> stretch: false;
 
     callback clicked;
 
-    width: root.btn-width;
+    preferred-width: root.btn-width;
+    min-width: root.stretch ? 0px : root.btn-width;
+    horizontal-stretch: root.stretch ? 1 : 0;
     height: root.btn-height;
-    border-radius: 10px;
+    border-radius: Theme.radius;
     border-width: 1px;
     background: !root.enabled ? Theme.panel-2
         : root.primary ? (ta.has-hover ? #f6d06e : Theme.accent)
@@ -84,11 +90,12 @@ component GameButton inherits Rectangle {
 
     Text {
         text: root.label;
-        font-size: 12px;
+        font-size: root.text-size;
         font-weight: 800;
         color: root.primary ? #041018 : root.danger ? #ffffff : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -257,11 +264,11 @@ component ColorCard inherits Panel {
     in-out property <int> green;
     in-out property <int> blue;
     callback changed;
-    height: 250px;
 
     VerticalBox {
         padding: 10px;
-        spacing: 5px;
+        spacing: 6px;
+        alignment: start;
         HorizontalBox {
             spacing: 10px;
             Text {
@@ -407,10 +414,14 @@ component TabButton inherits Rectangle {
     in property <bool> active;
     callback clicked;
     height: 38px;
-    border-radius: 9px;
-    background: root.active ? Theme.accent-soft : (tab-ta.has-hover ? Theme.panel-2 : transparent);
+    // Content-sized segmented control: never let the tabs stretch across the
+    // page, but keep every tab wide enough to read and click comfortably.
+    min-width: 108px;
+    max-width: 170px;
+    border-radius: Theme.radius;
+    background: root.active ? Theme.accent-soft : (tab-ta.has-hover ? Theme.panel-2 : Theme.panel);
     border-width: 1px;
-    border-color: root.active ? Theme.accent : transparent;
+    border-color: root.active ? Theme.accent : (tab-ta.has-hover ? Theme.border-hot : Theme.border);
     animate background { duration: 110ms; }
     Text {
         text: root.label;
@@ -419,6 +430,7 @@ component TabButton inherits Rectangle {
         font-weight: 800;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
     }
     tab-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -588,16 +600,241 @@ component MouseCallout inherits Rectangle {
             background: root.selected ? Theme.accent : Theme.panel-3;
             Text { text: root.badge; color: root.selected ? #111 : Theme.text; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
         }
-        Text { text: root.label; color: root.selected ? Theme.accent : Theme.text; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+        Text { text: root.label; color: root.selected ? Theme.accent : Theme.text; font-size: 10px; font-weight: 800; vertical-alignment: center; overflow: elide; }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+
+// The side-button diagram is a fixed-coordinate 500x360 drawing. Extracting it
+// lets the page place it above the binding card on narrow windows and next to
+// it on wide ones without duplicating any interaction code.
+component SenseiButtonBoard inherits Rectangle {
+    in-out property <int> button-index: 1;
+    in-out property <int> mouse-zone: 1;
+    in property <color> logo-color: #00ff00;
+    in property <color> wheel-color: #00ff00;
+    in property <bool> centered: true;
+
+    min-width: 480px;
+    height: 338px;
+    background: transparent;
+
+    // A fixed 480px drawing block. The explicit root height keeps the
+    // component a layout participant, while the block's x position centres it
+    // in a wide side-by-side column and pins it to the left edge when stacked.
+    Rectangle {
+        x: root.centered ? (parent.width - 480px) / 2 : 0px;
+        width: 480px;
+        height: 338px;
+        Rectangle {
+            height: 330px;
+            Rectangle { x: 178px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
+            Rectangle { x: 178px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
+            Rectangle { x: 298px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
+            Rectangle { x: 298px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 7 ? Theme.accent : Theme.border-hot; }
+            MouseBoard {
+                x: 120px;
+                y: 0;
+                selected-zone <=> root.mouse-zone;
+                logo-color: root.logo-color;
+                wheel-color: root.wheel-color;
+                zone(z) => {
+                    root.mouse-zone = z;
+                    if z == 2 { root.button-index = 3; }
+                    if z == 3 { root.button-index = 4; }
+                    if z == 4 { root.button-index = 5; }
+                    if z == 5 { root.button-index = 6; }
+                    if z == 6 { root.button-index = 7; }
+                    if z == 7 { root.button-index = 8; }
+                    if z == 8 { root.button-index = 1; }
+                    if z == 9 { root.button-index = 2; }
+                }
+            }
+            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 140 L 174 150"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 196 L 174 183"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 140 L 300 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 196 L 300 183"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+            Rectangle { x: 172px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
+            Rectangle { x: 168px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
+            Rectangle { x: 294px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
+            Rectangle { x: 298px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 7 ? Theme.accent : transparent; }
+            Rectangle { x: 168px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.muted; }
+            Rectangle { x: 168px; y: 179px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.accent : Theme.muted; }
+            Rectangle { x: 299px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.muted; }
+            Rectangle { x: 299px; y: 179px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.accent : Theme.muted; }
+            MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
+            MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
+            MouseCallout { x: 340px; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
+            MouseCallout { x: 340px; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
+        }
+    }
+}
+
+// Extraction of the binding card keeps the narrow/wide page variants identical:
+// every callback is forwarded to AppWindow, which owns the state.
+component BindingCard inherits Panel {
+    in property <string> badge-label;
+    in property <string> binding-label;
+    in property <bool> busy: false;
+    // The wide stacked card has room for a single action row; the narrow
+    // side-by-side card stacks the two buttons instead.
+    in property <bool> inline-actions: false;
+    callback close;
+    callback set-new;
+    callback clear;
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 8px;
+        alignment: start;
+
+        // Header: the close control is fixed and the title yields (elides)
+        // before it can ever be pushed outside the padding.
+        HorizontalBox {
+            height: 28px;
+            spacing: 8px;
+            SectionLabel {
+                text: "BUTTON BINDING";
+                height: 28px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GameButton {
+                label: "×";
+                ghost: true;
+                btn-width: 28px;
+                btn-height: 28px;
+                text-size: 14px;
+                clicked => { root.close(); }
+            }
+        }
+
+        // Which mouse button is being edited: its own line, so the badge text
+        // can never fight the header for space.
+        Rectangle {
+            height: 32px;
+            border-radius: Theme.radius;
+            background: Theme.accent-soft;
+            border-width: 1px;
+            border-color: #f0c24a66;
+            HorizontalBox {
+                padding-left: 11px;
+                padding-right: 11px;
+                spacing: 8px;
+                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; }
+                Text {
+                    text: root.badge-label;
+                    color: Theme.accent;
+                    font-size: 12px;
+                    font-weight: 800;
+                    letter-spacing: 0.4px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // Current binding: the readout is the focal point of the card.
+        VerticalBox {
+            spacing: 6px;
+            Text {
+                text: "CURRENT BINDING";
+                color: Theme.dim;
+                font-size: 10px;
+                font-weight: 800;
+                letter-spacing: 1px;
+            }
+            Rectangle {
+                height: 46px;
+                border-radius: Theme.radius;
+                background: Theme.bg-2;
+                border-width: 1px;
+                border-color: Theme.border;
+                HorizontalBox {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: root.binding-label;
+                        color: Theme.text;
+                        font-size: 17px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+
+        if root.inline-actions : HorizontalBox {
+            spacing: 8px;
+            GameButton {
+                label: "SET NEW BINDING";
+                primary: true;
+                stretch: true;
+                btn-width: 0px;
+                btn-height: 38px;
+                enabled: !root.busy;
+                clicked => { root.set-new(); }
+            }
+            GameButton {
+                label: "CLEAR BINDING";
+                ghost: true;
+                stretch: true;
+                btn-width: 0px;
+                btn-height: 38px;
+                enabled: !root.busy;
+                clicked => { root.clear(); }
+            }
+        }
+        if !root.inline-actions : VerticalBox {
+            spacing: 8px;
+            // The HorizontalBox supplies the full width; the button's stretch
+            // fills it.
+            HorizontalBox {
+                GameButton {
+                    label: "SET NEW BINDING";
+                    primary: true;
+                    stretch: true;
+                    btn-width: 0px;
+                    btn-height: 38px;
+                    enabled: !root.busy;
+                    clicked => { root.set-new(); }
+                }
+            }
+            HorizontalBox {
+                GameButton {
+                    label: "CLEAR BINDING";
+                    ghost: true;
+                    stretch: true;
+                    btn-width: 0px;
+                    btn-height: 34px;
+                    enabled: !root.busy;
+                    clicked => { root.clear(); }
+                }
+            }
+        }
+        Text {
+            text: "Click any button on the mouse, then press a key to bind it.";
+            color: Theme.muted;
+            font-size: 10px;
+            wrap: word-wrap;
+        }
+    }
 }
 
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
     preferred-height: 880px;
-    min-width: 940px;
+    // The side-button page stacks below 1160px, so 980px is enough for the
+    // 300px sidebar, the page padding and the centred 480px diagram. Every
+    // page adapts above this floor; this is not a fixed-size window.
+    min-width: 980px;
     min-height: 620px;
     background: Theme.bg;
 
@@ -942,6 +1179,7 @@ export component AppWindow inherits Window {
 
     VerticalBox {
         HorizontalBox {
+            vertical-stretch: 1;
             // ── sidebar ───────────────────────────────────────────────────
             Rectangle {
                 width: 300px;
@@ -1002,20 +1240,34 @@ export component AppWindow inherits Window {
             // ── main ──────────────────────────────────────────────────────
             ScrollView {
                 vertical-stretch: 1;
+                // The page never scrolls horizontally; hiding that bar also
+                // keeps the content anchored left instead of drifting right
+                // when its preferred width is under the viewport.
+                horizontal-scrollbar-policy: always-off;
                 VerticalBox {
-                    padding: 18px;
+                    padding: 16px;
+                    // Extra bottom padding so the last line of any card can
+                    // always be scrolled clear of the viewport edge.
+                    padding-bottom: 28px;
                     spacing: 13px;
+                    // Pack content from the top. The layout default (stretch)
+                    // spreads leftover vertical space between every child, which
+                    // produced the huge, accidental gaps on short pages.
+                    alignment: start;
 
                     if root.is-sensei : VerticalBox {
                         spacing: 16px;
+                        alignment: start;
                         HorizontalBox {
-                            spacing: 8px;
+                            spacing: 6px;
+                            alignment: start;
                             TabButton { label: "LIGHTING"; active: root.sensei-page == 0; clicked => { root.sensei-page = 0; } }
                             TabButton { label: "DPI"; active: root.sensei-page == 1; clicked => { root.sensei-page = 1; } }
                             TabButton { label: "SIDE BUTTONS"; active: root.sensei-page == 2; clicked => { root.sensei-page = 2; } }
                         }
                         if root.sensei-page == 0 : VerticalBox {
                             spacing: 16px;
+                            alignment: start;
                         SectionLabel { text: "LIGHTING"; }
                         HorizontalBox {
                             spacing: 20px;
@@ -1035,6 +1287,7 @@ export component AppWindow inherits Window {
                         }
                         if root.sensei-page == 1 : VerticalBox {
                             spacing: 16px;
+                            alignment: start;
                         SectionLabel { text: "SENSITIVITY"; }
                         HorizontalBox {
                             spacing: 10px;
@@ -1107,79 +1360,63 @@ export component AppWindow inherits Window {
                         }
                         }
                         if root.sensei-page == 2 : VerticalBox {
-                            spacing: 16px;
+                            spacing: 12px;
+                            alignment: start;
                             SectionLabel { text: "BUTTONS"; }
-                            HorizontalBox {
-                                spacing: 16px;
-                                Rectangle {
-                                    width: 500px;
-                                    background: transparent;
-                                    VerticalBox {
-                                        padding: 0px;
-                                        spacing: 8px;
-                                        Text { text: "Click a side button, or any button on the mouse."; color: Theme.muted; font-size: 11px; }
-                                        Rectangle {
-                                            height: 360px;
-                                            Rectangle { x: 178px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 4 ? Theme.accent : Theme.border-hot; }
-                                            Rectangle { x: 178px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 5 ? Theme.accent : Theme.border-hot; }
-                                            Rectangle { x: 298px; y: 147px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 6 ? Theme.accent : Theme.border-hot; }
-                                            Rectangle { x: 298px; y: 180px; width: 6px; height: 6px; border-radius: 3px; background: root.button-index == 7 ? Theme.accent : Theme.border-hot; }
-                                            MouseBoard {
-                                                x: 120px;
-                                                y: 0;
-                                                selected-zone <=> root.mouse-zone;
-                                                logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                                wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                                zone(z) => {
-                                                    root.mouse-zone = z;
-                                                    if z == 2 { root.button-index = 3; }
-                                                    if z == 3 { root.button-index = 4; }
-                                                    if z == 4 { root.button-index = 5; }
-                                                    if z == 5 { root.button-index = 6; }
-                                                    if z == 6 { root.button-index = 7; }
-                                                    if z == 7 { root.button-index = 8; }
-                                                    if z == 8 { root.button-index = 1; }
-                                                    if z == 9 { root.button-index = 2; }
-                                                }
-                                            }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 140 L 174 150"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 196 L 174 183"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 362 140 L 300 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 362 196 L 300 183"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-                                            Rectangle { x: 172px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
-                                            Rectangle { x: 168px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
-                                            Rectangle { x: 294px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
-                                            Rectangle { x: 298px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 7 ? Theme.accent : transparent; }
-                                            Rectangle { x: 168px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.muted; }
-                                            Rectangle { x: 168px; y: 179px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.accent : Theme.muted; }
-                                            Rectangle { x: 299px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.muted; }
-                                            Rectangle { x: 299px; y: 179px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.accent : Theme.muted; }
-                                            MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
-                                            MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
-                                            MouseCallout { x: 350px; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
-                                            MouseCallout { x: 350px; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
-                                        }
+                            // Two real layouts rather than a dead fixed width.
+                            // 1160px is the last width at which the 480px
+                            // diagram + 16px gap + 300px card + sidebar and page
+                            // padding stop fitting side by side; below it the
+                            // diagram and card stack as one centred 480px column.
+                            if root.width < 1160px : HorizontalBox {
+                                alignment: center;
+                                VerticalBox {
+                                    width: 480px;
+                                    spacing: 8px;
+                                    alignment: start;
+                                    SenseiButtonBoard {
+                                        width: 100%;
+                                        centered: false;
+                                        button-index <=> root.button-index;
+                                        mouse-zone <=> root.mouse-zone;
+                                        logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                        wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    }
+                                    if root.button-card-open : BindingCard {
+                                        max-width: 420px;
+                                        inline-actions: true;
+                                        badge-label: root.button-label(root.button-index);
+                                        binding-label: root.button-binding;
+                                        busy: root.busy;
+                                        close => { root.button-card-open = false; }
+                                        set-new => { root.begin-button-capture(); }
+                                        clear => { root.clear-button(); }
                                     }
                                 }
-                                if root.button-card-open : Panel {
-                                    width: 270px;
-                                    height: 280px;
-                                    VerticalBox {
-                                        padding: 16px;
-                                        spacing: 10px;
-                                        HorizontalBox {
-                                            spacing: 8px;
-                                            SectionLabel { text: "BUTTON BINDING"; }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            Text { text: root.button-label(root.button-index); color: Theme.accent; font-size: 13px; font-weight: 800; vertical-alignment: center; }
-                                            GameButton { label: "×"; ghost: true; btn-width: 28px; btn-height: 24px; clicked => { root.button-card-open = false; } }
-                                        }
-                                        Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                        Text { text: root.button-binding; color: Theme.text; font-size: 17px; font-weight: 700; }
-                                        GameButton { label: "SET NEW BINDING"; primary: true; btn-width: 210px; btn-height: 34px; enabled: !root.busy; clicked => { root.begin-button-capture(); } }
-                                        GameButton { label: "CLEAR BINDING"; ghost: true; btn-width: 210px; btn-height: 32px; enabled: !root.busy; clicked => { root.clear-button(); } }
-                                        Text { text: "Click any button on the mouse, then press a key to bind it."; color: Theme.dim; font-size: 9px; wrap: word-wrap; }
-                                    }
+                            }
+                            if root.width >= 1160px : HorizontalBox {
+                                spacing: 16px;
+                                SenseiButtonBoard {
+                                    centered: true;
+                                    horizontal-stretch: 1;
+                                    button-index <=> root.button-index;
+                                    mouse-zone <=> root.mouse-zone;
+                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                }
+                                if root.button-card-open : BindingCard {
+                                    // The card keeps a comfortable reading width
+                                    // and the board column absorbs the rest.
+                                    horizontal-stretch: 1;
+                                    preferred-width: 320px;
+                                    min-width: 300px;
+                                    max-width: 380px;
+                                    badge-label: root.button-label(root.button-index);
+                                    binding-label: root.button-binding;
+                                    busy: root.busy;
+                                    close => { root.button-card-open = false; }
+                                    set-new => { root.begin-button-capture(); }
+                                    clear => { root.clear-button(); }
                                 }
                             }
                         }
@@ -1187,14 +1424,17 @@ export component AppWindow inherits Window {
 
                     if root.is-k95 : VerticalBox {
                         spacing: 16px;
+                        alignment: start;
                         HorizontalBox {
-                            spacing: 8px;
+                            spacing: 6px;
+                            alignment: start;
                             TabButton { label: "KEYBOARD"; active: root.k95-page == 0; clicked => { root.k95-page = 0; } }
                             TabButton { label: "LIGHTING"; active: root.k95-page == 1; clicked => { root.cancel-capture(); root.k95-page = 1; } }
                             TabButton { label: "MACROS"; active: root.k95-page == 2; clicked => { root.cancel-capture(); root.k95-page = 2; } }
                         }
                         if root.k95-page == 2 : VerticalBox {
                             spacing: 16px;
+                            alignment: start;
                         SectionLabel { text: "G-KEY BINDINGS"; }
                         Panel {
                             VerticalBox {
@@ -1270,6 +1510,7 @@ export component AppWindow inherits Window {
                         }
                         if root.k95-page == 0 : VerticalBox {
                             spacing: 16px;
+                            alignment: start;
                         if root.inspector-open : Panel {
                             VerticalBox {
                                 padding: 12px;
@@ -1304,10 +1545,14 @@ export component AppWindow inherits Window {
                             background: transparent;
                             vertical-stretch: 0;
                             VerticalBox {
-                                padding: 10px;
+                                padding: 0px;
                                 spacing: 6px;
-                                HorizontalBox {
-                                    alignment: center;
+                                // Fixed-coordinate diagram: at narrow widths it
+                                // gets a horizontal scroll instead of clipping
+                                // the right-hand keys.
+                                ScrollView {
+                                    height: 314px;
+                                    horizontal-stretch: 1;
                                     Rectangle {
                                         width: 740px;
                                         height: 300px;
@@ -1356,6 +1601,7 @@ export component AppWindow inherits Window {
 
                         if root.k95-page == 1 : VerticalBox {
                             spacing: 16px;
+                            alignment: start;
                         SectionLabel { text: "KEYBOARD LIGHTING"; }
                         HorizontalBox {
                             spacing: 16px;
@@ -1407,36 +1653,49 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    Rectangle { height: 1px; background: Theme.border; }
-                    HorizontalBox {
-                        spacing: 10px;
-                        padding-top: 4px;
-                        Rectangle { horizontal-stretch: 1; }
-                        if root.is-sensei : CheckBox {
-                            text: "Overwrite onboard";
-                            checked <=> root.save-ack;
-                        }
-                        if root.is-sensei : GameButton {
-                            label: "SAVE DEVICE";
-                            ghost: true;
-                            btn-width: 118px;
-                            enabled: root.save-ack && !root.busy && !root.dirty;
-                            clicked => { root.save-to-device(); }
-                        }
-                        GameButton {
-                            label: "UNDO";
-                            ghost: true;
-                            btn-width: 86px;
-                            enabled: root.dirty && !root.busy;
-                            clicked => { root.undo(); }
-                        }
-                        GameButton {
-                            label: root.is-k95 ? "APPLY LIGHTING" : "APPLY";
-                            primary: true;
-                            btn-width: 138px;
-                            enabled: root.has-selection && !root.busy;
-                            clicked => { root.apply(); }
-                        }
+                }
+            }
+        }
+
+        // ── pinned action bar ─────────────────────────────────────────────
+        // Lives outside the ScrollView so APPLY / SAVE stay reachable no matter
+        // how short the window is or how far the page content scrolls.
+        Rectangle { height: 1px; background: Theme.border; }
+        Rectangle {
+            height: 60px;
+            background: Theme.bg-2;
+            VerticalBox {
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                HorizontalBox {
+                    spacing: 10px;
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.is-sensei : CheckBox {
+                        text: "Overwrite onboard";
+                        checked <=> root.save-ack;
+                    }
+                    if root.is-sensei : GameButton {
+                        label: "SAVE DEVICE";
+                        ghost: true;
+                        btn-width: 118px;
+                        enabled: root.save-ack && !root.busy && !root.dirty;
+                        clicked => { root.save-to-device(); }
+                    }
+                    GameButton {
+                        label: "UNDO";
+                        ghost: true;
+                        btn-width: 86px;
+                        enabled: root.dirty && !root.busy;
+                        clicked => { root.undo(); }
+                    }
+                    GameButton {
+                        label: root.is-k95 ? "APPLY LIGHTING" : "APPLY";
+                        primary: true;
+                        btn-width: 138px;
+                        enabled: root.has-selection && !root.busy;
+                        clicked => { root.apply(); }
                     }
                 }
             }
