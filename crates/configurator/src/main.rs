@@ -36,6 +36,8 @@ const POLL_BACKSTOP: Duration = Duration::from_secs(4);
 #[derive(Clone)]
 enum Applied {
     Sensei(SenseiSettings),
+    /// Only the side-button map was written; colours and DPI were not re-sent.
+    SenseiButtons,
     K95(Rgb),
 }
 
@@ -65,6 +67,12 @@ struct AppState {
     active_preset: Option<u8>,
     gkey_actions: [gkey::GAction; 6],
     buttons: Option<peripheral_core::sensei::ButtonMap>,
+    /// True once the user changes a binding in this session. The device's map
+    /// is never read back, so an untouched map must stay out of Apply.
+    buttons_dirty: bool,
+    /// A standalone button-map write is in flight; its completion still counts
+    /// as an applied Sensei change for the Save gate.
+    pending_button: bool,
     keyboard: Rgb,
     dirty: bool,
     k95_active: bool,
@@ -145,6 +153,8 @@ impl AppState {
             active_preset: None,
             gkey_actions,
             buttons: Some(peripheral_core::sensei::ButtonMap::default_map()),
+            buttons_dirty: false,
+            pending_button: false,
             keyboard: Rgb::BLACK,
             dirty: false,
             k95_active: false,
@@ -180,8 +190,59 @@ impl AppState {
             wheel: self.wheel,
             dpi_preset_1: self.dpi1,
             dpi_preset_2: self.dpi2,
-            buttons: self.buttons,
+            // The button map is write-only on this model. Including an
+            // untouched map would replace a custom map that Apply never read.
+            buttons: if self.buttons_dirty {
+                self.buttons
+            } else {
+                None
+            },
         }
+    }
+
+    /// Why a flash save must not be queued, or `None` when it may be.
+    ///
+    /// The transport never acknowledges writes, so the only safe gate is an
+    /// applied Sensei transaction (including a standalone button-map write).
+    fn save_block_reason(&self, acknowledged: bool) -> Option<&'static str> {
+        if !acknowledged {
+            Some("Tick the overwrite acknowledgement before saving to the device.")
+        } else if !matches!(
+            self.last_applied,
+            Some(Applied::Sensei(_) | Applied::SenseiButtons)
+        ) {
+            Some("Apply the mouse settings before saving to flash.")
+        } else {
+            None
+        }
+    }
+
+    /// Change one button binding and remember that the map is now ours to send.
+    fn set_button_action(
+        &mut self,
+        index: usize,
+        action: peripheral_core::sensei::ButtonAction,
+    ) -> Result<peripheral_core::sensei::ButtonMap, String> {
+        let base = self
+            .buttons
+            .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
+        let map = base
+            .with(index, action)
+            .map_err(|error| error.to_string())?;
+        self.buttons = Some(map);
+        self.buttons_dirty = true;
+        Ok(map)
+    }
+
+    /// A standalone button-map write completed. It stages a real change even
+    /// though the port does not confirm it, so Save must be possible afterwards.
+    /// A previous full apply already describes the colour/DPI state and stays
+    /// the target for Undo.
+    fn record_button_map_sent(&mut self) {
+        if matches!(self.last_applied, Some(Applied::Sensei(_))) {
+            return;
+        }
+        self.last_applied = Some(Applied::SenseiButtons);
     }
 
     fn load_profile(&mut self, model: Model) {
@@ -344,6 +405,8 @@ impl AppState {
                     self.dpi1 = settings.dpi_preset_1;
                     self.dpi2 = settings.dpi_preset_2;
                 }
+                // A button-only write made no colour/DPI claim to revert to.
+                Applied::SenseiButtons => {}
                 Applied::K95(color) => self.keyboard = *color,
             }
         }
@@ -970,22 +1033,19 @@ fn apply_button_action(
         ui.set_status("No writable control collection.".into());
         return;
     };
-    let base = guard
-        .buttons
-        .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
-    let map = match base.with(index, action) {
+    let map = match guard.set_button_action(index, action) {
         Ok(map) => map,
         Err(error) => {
             ui.set_status(format!("Button map rejected: {error}").into());
             return;
         }
     };
-    guard.buttons = Some(map);
     ui.set_button_binding(button_action_text(action).into());
     match commands.try_send(Command::SenseiButton { path, map }) {
         Ok(()) => {
             counter.fetch_add(1, Ordering::Relaxed);
             guard.busy = true;
+            guard.pending_button = true;
             ui.set_status(
                 format!(
                     "Button {} set to {}; sending map...",
@@ -1026,8 +1086,14 @@ fn install_callbacks(
         let Some(ui) = select_ui.upgrade() else {
             return;
         };
+        // The acknowledgement belongs to one device and one deliberate save.
+        ui.set_save_ack(false);
         let mut state = select_state.lock().unwrap();
         state.selected = usize::try_from(index).ok();
+        // An applied state and an in-flight button write belong to the old
+        // device and must not authorise a save for the new selection.
+        state.last_applied = None;
+        state.pending_button = false;
         if let Some(model) = state.selected_model() {
             state.load_profile(model);
         }
@@ -1217,6 +1283,7 @@ fn install_callbacks(
             Ok(()) => {
                 button_counter.fetch_add(1, Ordering::Relaxed);
                 state.busy = true;
+                state.pending_button = true;
                 ui.set_status("Sending the full button map...".into());
             }
             Err(TrySendError::Full(_)) => {
@@ -1245,10 +1312,12 @@ fn install_callbacks(
             return;
         };
         state.buttons = Some(peripheral_core::sensei::ButtonMap::default_map());
+        state.buttons_dirty = true;
         match reset_button_tx.try_send(Command::SenseiButtonReset { path }) {
             Ok(()) => {
                 reset_button_counter.fetch_add(1, Ordering::Relaxed);
                 state.busy = true;
+                state.pending_button = true;
                 ui.set_status("Sending the documented default button map...".into());
             }
             Err(TrySendError::Full(_)) => {
@@ -1411,8 +1480,8 @@ fn install_callbacks(
             return;
         };
         let mut state = save_state.lock().unwrap();
-        if !ui.get_save_ack() {
-            ui.set_status("Tick the overwrite acknowledgement before saving to the device.".into());
+        if let Some(reason) = state.save_block_reason(ui.get_save_ack()) {
+            ui.set_status(reason.into());
             return;
         }
         let Some(path) = state.control_path() else {
@@ -1423,6 +1492,9 @@ fn install_callbacks(
             Ok(()) => {
                 save_counter.fetch_add(1, Ordering::Relaxed);
                 state.busy = true;
+                // One tick authorises one flash write. A failed queue attempt
+                // keeps the tick so the user can retry deliberately.
+                ui.set_save_ack(false);
                 ui.set_status("Save queued: this writes flash and cannot be undone.".into());
             }
             Err(TrySendError::Full(_)) => {
@@ -1475,7 +1547,12 @@ fn install_callbacks(
         drop(state);
         if let Some(ui) = load_ui.upgrade() {
             match result {
-                Ok(()) => ui.set_status(format!("Loaded profile {name:?}.").into()),
+                Ok(()) => {
+                    // Loading drops the applied state, so the old tick must not
+                    // authorise a flash write of values that are no longer staged.
+                    ui.set_save_ack(false);
+                    ui.set_status(format!("Loaded profile {name:?}.").into());
+                }
                 Err(error) => ui.set_status(format!("Profile not loaded: {error}").into()),
             }
             sync_ui(&ui, &load_state);
@@ -2021,6 +2098,14 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             guard.active_preset = Some(readback.active_preset + 1);
         }
         let mut save_error = None;
+        // A button-map write is the one Sensei command that returns no
+        // `applied` settings, so remember that it was in flight. Only one write
+        // is queued at a time, and scans report the K95, so a Sensei event here
+        // is that button write.
+        let button_event = guard.pending_button && event.model == Model::Sensei310;
+        if button_event {
+            guard.pending_button = false;
+        }
         if event.ok {
             let mut committed = false;
             if let Some(settings) = event.applied {
@@ -2031,6 +2116,11 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                 guard.last_applied = Some(Applied::Sensei(settings));
                 guard.dirty = false;
                 committed = true;
+            }
+            if button_event {
+                // The map is staged even though the transport cannot confirm
+                // it; Save-after-button-change stays available.
+                guard.record_button_map_sent();
             }
             if event.k95_active == Some(true) {
                 guard.last_applied = Some(Applied::K95(event.k95_color.unwrap_or(guard.keyboard)));
@@ -2093,7 +2183,10 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
     ui.set_k95_lighting_active(state.k95_active);
-    ui.set_save_available(matches!(state.last_applied, Some(Applied::Sensei(_))));
+    ui.set_save_available(matches!(
+        state.last_applied,
+        Some(Applied::Sensei(_) | Applied::SenseiButtons)
+    ));
     ui.set_dirty(state.dirty);
     ui.set_profile_name(state.profile_name.clone().into());
     ui.set_profile_hint(state.profile_hint().into());
@@ -2225,6 +2318,9 @@ fn last_applied_text(state: &AppState) -> String {
             settings.dpi_preset_1,
             settings.dpi_preset_2
         ),
+        Some(Applied::SenseiButtons) => {
+            "Last applied: side-button map only; colours and DPI were not re-sent.".to_string()
+        }
         Some(Applied::K95(color)) => format!(
             "Last applied: static keyboard colour {}. Removed when the app quits.",
             color.to_hex()
@@ -2327,14 +2423,24 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         // the cached readback and let the query timer refresh it.
                         guard.active_preset = None;
                         guard.k95_active = false;
+                        guard.last_applied = None;
+                        guard.pending_button = false;
                     }
-                    if model_changed && let Some(model) = guard.selected_model() {
-                        guard.load_profile(model);
+                    if model_changed {
+                        guard.pending_button = false;
+                        if let Some(model) = guard.selected_model() {
+                            guard.load_profile(model);
+                        }
                     }
                     if guard.first_inventory_at.is_none() {
                         guard.first_inventory_at = Some(Instant::now());
                     }
                     drop(guard);
+                    if identity_changed || model_changed {
+                        // A different device may hold different staged RAM; the
+                        // old acknowledgement must not authorise a flash write.
+                        ui.set_save_ack(false);
+                    }
                     ui.set_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(
                         entries,
                     ))));
@@ -2769,6 +2875,73 @@ mod tests {
         assert!(app.profiles.profiles.is_empty());
         assert!(app.profile_warning.contains("could not be read"));
         assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_is_refused_until_a_sensei_change_is_applied() {
+        let dir = temp_dir("save-gate");
+        let mut app = AppState::new_at(dir.clone());
+        assert_eq!(
+            app.save_block_reason(false),
+            Some("Tick the overwrite acknowledgement before saving to the device.")
+        );
+        assert_eq!(
+            app.save_block_reason(true),
+            Some("Apply the mouse settings before saving to flash.")
+        );
+
+        let settings = app.sensei_settings();
+        app.last_applied = Some(Applied::Sensei(settings));
+        assert_eq!(app.save_block_reason(true), None);
+
+        // Loading a profile drops the applied state again.
+        app.load_profile(Model::Sensei310);
+        assert_eq!(
+            app.save_block_reason(true),
+            Some("Apply the mouse settings before saving to flash.")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn colour_only_apply_omits_the_button_map() {
+        use peripheral_core::sensei::ButtonAction;
+
+        let dir = temp_dir("button-map-dirty");
+        let mut app = AppState::new_at(dir.clone());
+        assert_eq!(app.sensei_settings().buttons, None);
+        assert_eq!(app.sensei_settings().encode_apply().unwrap().len(), 4);
+
+        let map = app
+            .set_button_action(4, ButtonAction::Keyboard { usage: 0x05 })
+            .unwrap();
+        let settings = app.sensei_settings();
+        assert_eq!(settings.buttons, Some(map));
+        assert_eq!(
+            settings.buttons.unwrap().buttons[4],
+            ButtonAction::Keyboard { usage: 0x05 }
+        );
+        assert_eq!(settings.encode_apply().unwrap().len(), 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_sent_button_map_permits_save() {
+        use peripheral_core::sensei::ButtonAction;
+
+        let dir = temp_dir("button-save");
+        let mut app = AppState::new_at(dir.clone());
+        app.set_button_action(4, ButtonAction::Keyboard { usage: 0x05 })
+            .unwrap();
+        assert_eq!(
+            app.save_block_reason(true),
+            Some("Apply the mouse settings before saving to flash.")
+        );
+
+        app.record_button_map_sent();
+        assert_eq!(app.save_block_reason(true), None);
+        assert!(matches!(app.last_applied, Some(Applied::SenseiButtons)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

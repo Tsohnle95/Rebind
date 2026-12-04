@@ -1153,9 +1153,11 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
         Ok(()) => Event {
             model: Model::Sensei310,
             ok: true,
-            message: "Save command sent: the staged lighting/DPI/buttons write to the mouse's \
-                      flash. The previous onboard values cannot be read back."
-                .into(),
+            message: format!(
+                "Save sent ({} bytes). The mouse does not confirm flash writes - unplug it and \
+                 check that the settings survived.",
+                report.payload.len()
+            ),
             applied: None,
             k95_active: None,
             k95_color: None,
@@ -1417,6 +1419,30 @@ mod tests {
             writes[1].payload[2 + 4 * 5..2 + 4 * 5 + 5],
             [0x05, 0, 0, 0, 0]
         );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn save_reports_the_write_without_claiming_confirmation() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiSave {
+                path: "test".into(),
+            })
+            .unwrap();
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        assert_eq!(
+            event.message,
+            "Save sent (2 bytes). The mouse does not confirm flash writes - unplug it and check \
+             that the settings survived."
+        );
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].payload[..2], [0x59, 0x00]);
+        drop(writes);
         worker.shutdown();
     }
 
