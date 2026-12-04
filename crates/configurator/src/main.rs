@@ -206,7 +206,7 @@ impl AppState {
     /// applied Sensei transaction (including a standalone button-map write).
     fn save_block_reason(&self, acknowledged: bool) -> Option<&'static str> {
         if !acknowledged {
-            Some("Tick the overwrite acknowledgement before saving to the device.")
+            Some("Tick the save acknowledgement before writing the mouse's flash.")
         } else if !matches!(
             self.last_applied,
             Some(Applied::Sensei(_) | Applied::SenseiButtons)
@@ -2884,7 +2884,7 @@ mod tests {
         let mut app = AppState::new_at(dir.clone());
         assert_eq!(
             app.save_block_reason(false),
-            Some("Tick the overwrite acknowledgement before saving to the device.")
+            Some("Tick the save acknowledgement before writing the mouse's flash.")
         );
         assert_eq!(
             app.save_block_reason(true),

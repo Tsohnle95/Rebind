@@ -1662,7 +1662,7 @@ export component AppWindow inherits Window {
         // how short the window is or how far the page content scrolls.
         Rectangle { height: 1px; background: Theme.border; }
         Rectangle {
-            height: 60px;
+            height: 66px;
             background: Theme.bg-2;
             VerticalBox {
                 padding-left: 18px;
@@ -1672,15 +1672,25 @@ export component AppWindow inherits Window {
                 HorizontalBox {
                     spacing: 10px;
                     Rectangle { horizontal-stretch: 1; }
-                    if root.is-sensei : CheckBox {
-                        text: "Overwrite onboard";
-                        checked <=> root.save-ack;
+                    if root.is-sensei : VerticalBox {
+                        alignment: center;
+                        spacing: 1px;
+                        CheckBox {
+                            text: "Save to mouse flash";
+                            checked <=> root.save-ack;
+                        }
+                        Text {
+                            text: root.save-available ? "Overwrites the settings stored on the mouse; cannot be undone or read back." : "Apply your changes first; saving is enabled afterwards.";
+                            color: Theme.dim;
+                            font-size: 9px;
+                            overflow: elide;
+                        }
                     }
                     if root.is-sensei : GameButton {
-                        label: "SAVE DEVICE";
+                        label: "SAVE TO MOUSE";
                         ghost: true;
-                        btn-width: 118px;
-                        enabled: root.save-ack && !root.busy && !root.dirty;
+                        btn-width: 132px;
+                        enabled: root.save-ack && root.save-available && !root.busy && !root.dirty;
                         clicked => { root.save-to-device(); }
                     }
                     GameButton {
