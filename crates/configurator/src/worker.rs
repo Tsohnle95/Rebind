@@ -238,17 +238,14 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 keyboard_path,
                 actions,
             } => {
-                if scan_stop.is_some() {
-                    let _ = tx.send(Event {
-                        model: Model::K95Platinum,
-                        ok: false,
-                        message: "A G-key scan or remap is already running.".into(),
-                        applied: None,
-                        k95_active: None,
-                        k95_color: None,
-                        readback: None,
-                    });
-                    continue;
+                // A new map replaces whatever is running. Rebinding a key while
+                // the remap is active used to be refused here, which left the
+                // previous map injecting until the user stopped it by hand.
+                if let Some(stop) = scan_stop.take() {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                if let Some(join) = scan_join.take() {
+                    let _ = join.join();
                 }
                 if !peripheral_host::input::is_trusted() {
                     let _ = tx.send(Event {
@@ -727,6 +724,16 @@ fn scan_gkeys(
     } else {
         "G-key scan started in software input mode"
     });
+    if let Some(map) = &actions {
+        // Record exactly which map this scan is injecting; the old failure mode
+        // was a running scan with a previous map and no way to see it.
+        let labels: Vec<String> = map
+            .iter()
+            .enumerate()
+            .map(|(index, action)| format!("G{}={}", index + 1, action.label()))
+            .collect();
+        log_scan(&format!("G-key remap map: {}", labels.join(" ")));
+    }
     let _ = tx.send(event(if remap {
         "G-key remap active: G1-G6 now inject their chosen keys. Press Stop when done.".into()
     } else {

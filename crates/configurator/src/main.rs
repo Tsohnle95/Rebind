@@ -737,7 +737,7 @@ fn apply_captured_key(
         sync_gkey_fields(ui, state);
         ui.set_binding_current(format!("G{} → {name}", target.g).into());
         ui.set_bind_result(format!("G{} bound to {name}", target.g).into());
-        ui.invoke_start_g_remap();
+        ui.invoke_restart_remap();
     } else if target.usage > 0 {
         match commands.try_send(Command::K95Map {
             src: target.usage,
@@ -1303,6 +1303,69 @@ fn sync_gkey_fields(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_g4_macro(actions[3].expression().into());
     ui.set_g5_macro(actions[4].expression().into());
     ui.set_g6_macro(actions[5].expression().into());
+}
+
+/// The G-key actions the live remap must inject. The bound state is the single
+/// source of truth: a binding made from the card or by clicking a key has
+/// already been persisted there, and re-parsing the macro text fields here used
+/// to clobber it with a stale value (the fields are only drawn on the MACROS
+/// tab, so a binding made elsewhere could be undone by text that never updated).
+fn remap_actions(state: &AppState) -> [gkey::GAction; 6] {
+    state.gkey_actions.clone()
+}
+
+/// Send the remap start with `actions`. The worker replaces any running scan,
+/// so rebinding a key takes effect without stopping and restarting by hand.
+fn queue_remap_start(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    tx: &SyncSender<Command>,
+    actions: [gkey::GAction; 6],
+) {
+    let replacing = ui.get_g_remap_active();
+    if !peripheral_host::input::is_trusted() {
+        let _ = peripheral_host::input::request_trust();
+        ui.set_g_remap_active(false);
+        ui.set_g_remap_text("Saved. Grant Accessibility to activate.".into());
+        ui.set_status(
+            "G-key macros saved. Grant Accessibility, then press SET G-KEYS to activate.".into(),
+        );
+        return;
+    }
+    let (control_path, keyboard_path) = {
+        let state = state.lock().unwrap();
+        (state.control_path(), state.k95_keyboard_path())
+    };
+    let Some(control_path) = control_path else {
+        ui.set_status("G-key macros saved; no writable K95 control collection.".into());
+        return;
+    };
+    let Some(keyboard_path) = keyboard_path else {
+        ui.set_status("G-key macros saved; K95 keyboard collection is missing.".into());
+        return;
+    };
+    match tx.try_send(Command::K95RemapStart {
+        control_path,
+        keyboard_path,
+        actions,
+    }) {
+        Ok(()) => {
+            ui.set_g_remap_active(true);
+            let text = if replacing {
+                "Updating G-key macros..."
+            } else {
+                "Activating G-key macros..."
+            };
+            ui.set_g_remap_text(text.into());
+            ui.set_status(text.into());
+        }
+        Err(TrySendError::Full(_)) => {
+            ui.set_status("Worker busy; G-key macros saved but not started.".into());
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            ui.set_status("Device worker stopped; G-key macros saved.".into());
+        }
+    }
 }
 
 fn install_callbacks(
@@ -2175,7 +2238,6 @@ fn install_callbacks(
         let Some(ui) = remap_ui.upgrade() else {
             return;
         };
-        let was_active = ui.get_g_remap_active();
         let fields = [
             ui.get_g1_macro(),
             ui.get_g2_macro(),
@@ -2210,62 +2272,23 @@ fn install_callbacks(
                 return;
             }
         }
-        if !peripheral_host::input::is_trusted() {
-            let _ = peripheral_host::input::request_trust();
-            ui.set_g_remap_active(false);
-            ui.set_g_remap_text("Saved. Grant Accessibility to activate.".into());
-            ui.set_status(
-                "G-key macros saved. Grant Accessibility, then press SET G-KEYS to activate."
-                    .into(),
-            );
-            return;
-        }
-        let (control_path, keyboard_path) = {
-            let state = remap_state.lock().unwrap();
-            (state.control_path(), state.k95_keyboard_path())
-        };
-        let Some(control_path) = control_path else {
-            ui.set_status("G-key macros saved; no writable K95 control collection.".into());
+        queue_remap_start(&ui, &remap_state, &remap_tx, actions);
+    });
+
+    // A binding or a clear writes the state directly, so the live remap must
+    // pick those actions up as-is instead of re-reading the text fields.
+    let restart_remap_ui = ui.as_weak();
+    let restart_remap_state = Arc::clone(state);
+    let restart_remap_tx = commands.clone();
+    ui.on_restart_remap(move || {
+        let Some(ui) = restart_remap_ui.upgrade() else {
             return;
         };
-        let Some(keyboard_path) = keyboard_path else {
-            ui.set_status("G-key macros saved; K95 keyboard collection is missing.".into());
-            return;
+        let actions = {
+            let state = restart_remap_state.lock().unwrap();
+            remap_actions(&state)
         };
-        if was_active {
-            let _ = remap_tx.try_send(Command::K95RemapStop);
-        }
-        match remap_tx.try_send(Command::K95RemapStart {
-            control_path,
-            keyboard_path,
-            actions,
-        }) {
-            Ok(()) => {
-                ui.set_g_remap_active(true);
-                ui.set_g_remap_text(
-                    if was_active {
-                        "Updating G-key macros..."
-                    } else {
-                        "Activating G-key macros..."
-                    }
-                    .into(),
-                );
-                ui.set_status(
-                    if was_active {
-                        "Updating G-key macros..."
-                    } else {
-                        "Activating G-key macros..."
-                    }
-                    .into(),
-                );
-            }
-            Err(TrySendError::Full(_)) => {
-                ui.set_status("Worker busy; G-key macros saved but not started.".into());
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                ui.set_status("Device worker stopped; G-key macros saved.".into());
-            }
-        }
+        queue_remap_start(&ui, &restart_remap_state, &restart_remap_tx, actions);
     });
 
     let stop_remap_ui = ui.as_weak();
@@ -2379,7 +2402,7 @@ fn install_callbacks(
             ui.set_binding_current(format!("G{source_g} → {target_name}").into());
             ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
             ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
-            ui.invoke_start_g_remap();
+            ui.invoke_restart_remap();
             return;
         }
         if source_usage == 0 {
@@ -2462,7 +2485,7 @@ fn install_callbacks(
             sync_gkey_fields(&ui, &clear_state);
             ui.set_binding_current("Not bound".into());
             ui.set_bind_result(format!("G{g} binding cleared").into());
-            ui.invoke_start_g_remap();
+            ui.invoke_restart_remap();
             return;
         }
         let usage = u32::try_from(ui.get_selected_key_usage().max(0)).unwrap_or(0);
@@ -3553,6 +3576,30 @@ mod tests {
         assert_eq!(app.logo, Rgb::new(12, 34, 56));
         assert_eq!(app.sensei_settings().buttons, None);
         assert_eq!(app.sensei_settings().encode_apply().unwrap().len(), 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_live_remap_uses_the_bound_state_not_stale_fields() {
+        let dir = temp_dir("remap-state");
+        let mut app = AppState::new_at(dir.clone());
+        // Bind G1 to the numpad star exactly as the card does.
+        app.set_gkey_action(0, gkey::GAction::Key { usage: 85 })
+            .unwrap();
+        assert_eq!(
+            remap_actions(&app)[0],
+            gkey::GAction::Key { usage: 85 },
+            "the remap must follow the binding, not a text field"
+        );
+
+        // A restart loads the same action, so the live remap injects it too.
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            remap_actions(&reopened)[0],
+            gkey::GAction::Key { usage: 85 }
+        );
+        // The other slots are untouched.
+        assert_eq!(remap_actions(&reopened)[1], gkey::GAction::Key { usage: 4 });
         std::fs::remove_dir_all(dir).unwrap();
     }
 

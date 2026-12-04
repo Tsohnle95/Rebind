@@ -341,6 +341,44 @@ mod tests {
     }
 
     #[test]
+    fn every_offered_key_round_trips_between_name_and_usage() {
+        for (name, usage) in TARGET_KEYS {
+            let usage = u16::from(*usage);
+            assert_eq!(
+                usage_for_name(name),
+                Some(usage),
+                "{name} must parse back to usage {usage}"
+            );
+            assert_eq!(
+                name_for_usage(usage),
+                *name,
+                "usage {usage} must be named {name}"
+            );
+        }
+    }
+
+    /// The numpad keys are the ones that bit the owner: the card said
+    /// "KeypadStar" but the remap was still injecting the previous key.
+    #[test]
+    fn a_keypad_binding_keeps_its_identity_through_expression_and_parse() {
+        for expression in ["KeypadStar", "KeypadMinus", "KeypadPlus", "KeypadSlash"] {
+            let action = GAction::parse(expression).unwrap();
+            assert!(matches!(action, GAction::Key { .. }));
+            assert_eq!(action.expression(), expression);
+            assert_eq!(action.label(), expression);
+            assert_eq!(
+                GAction::parse(&action.expression()).unwrap(),
+                action,
+                "{expression} must survive the round trip the remap uses"
+            );
+        }
+        assert_eq!(
+            GAction::parse("KeypadStar").unwrap(),
+            GAction::Key { usage: 85 }
+        );
+    }
+
+    #[test]
     fn bad_chord_is_an_error() {
         assert!(GAction::parse("cmd+notakey").is_err());
         assert!(GAction::parse("hyper+a").is_err());

@@ -1973,6 +1973,9 @@ export component AppWindow inherits Window {
     callback scan-gkeys();
     callback stop-g-scan();
     callback start-g-remap();
+    // Restart the live remap from the persisted binding, without re-reading
+    // the macro text fields (a card binding must not be undone by stale text).
+    callback restart-remap();
     callback stop-g-remap();
     callback open-accessibility();
 
