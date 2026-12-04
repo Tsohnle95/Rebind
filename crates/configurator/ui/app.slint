@@ -306,6 +306,10 @@ component GameSlider inherits Rectangle {
     in-out property <float> value: 0.0;
     in property <float> minimum: 0.0;
     in property <float> maximum: 255.0;
+    // Compact sliders shrink these; the default keeps the DPI slider exactly
+    // as it was. Sizes are static so the software renderer stays cheap.
+    in property <length> track-height: 6px;
+    in property <length> knob-size: 14px;
     property <bool> dragging: false;
     callback changed(float);
     height: 22px;
@@ -316,44 +320,44 @@ component GameSlider inherits Rectangle {
     // card, not painted on top of it.
     Rectangle {
         x: 0;
-        y: parent.height / 2 - 3px;
+        y: parent.height / 2 - root.track-height / 2;
         width: parent.width;
-        height: 6px;
-        border-radius: 3px;
+        height: root.track-height;
+        border-radius: root.track-height / 2;
         background: @linear-gradient(180deg, #20262e 0%, #0e1116 55%, #171c23 100%);
         border-width: 1px;
         border-color: Theme.border-hot;
     }
     Rectangle {
         x: 4px;
-        y: parent.height / 2 - 2px;
+        y: parent.height / 2 - root.track-height / 2 + 1px;
         width: max(parent.width - 8px, 0px);
         height: 1px;
         background: #000000cc;
     }
     Rectangle {
         x: 0;
-        y: parent.height / 2 - 2px;
+        y: parent.height / 2 - max(root.track-height - 2px, 2px) / 2;
         width: parent.width * root.ratio;
-        height: 4px;
-        border-radius: 2px;
+        height: max(root.track-height - 2px, 2px);
+        border-radius: max(root.track-height - 2px, 2px) / 2;
         background: @linear-gradient(90deg, #b9872c 0%, #f0c24a 72%, #f8d97e 100%);
     }
     // Fixed shadow ring + gradient knob: depth with two static circles.
     Rectangle {
-        x: root.ratio * (parent.width - 18px);
-        y: parent.height / 2 - 9px;
-        width: 18px;
-        height: 18px;
-        border-radius: 9px;
+        x: root.ratio * (parent.width - (root.knob-size + 4px));
+        y: parent.height / 2 - (root.knob-size + 4px) / 2;
+        width: root.knob-size + 4px;
+        height: root.knob-size + 4px;
+        border-radius: (root.knob-size + 4px) / 2;
         background: #00000056;
     }
     Rectangle {
-        x: root.ratio * (parent.width - 14px);
-        y: parent.height / 2 - 7px;
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
+        x: root.ratio * (parent.width - root.knob-size);
+        y: parent.height / 2 - root.knob-size / 2;
+        width: root.knob-size;
+        height: root.knob-size;
+        border-radius: root.knob-size / 2;
         background: @linear-gradient(180deg, #ffffff 0%, #c9ced6 100%);
         border-width: 2px;
         border-color: Theme.accent;
@@ -383,15 +387,19 @@ component ColorSlider inherits VerticalBox {
     in property <string> channel;
     in property <int> value: 0;
     callback value-changed(int);
-    spacing: 2px;
+    // One tight row: the cards hold three of these, so the track, knob and
+    // padding are all smaller than the DPI slider while the language stays
+    // the same (sunken track, gold fill, white knob with an accent ring).
+    spacing: 0px;
+    height: 20px;
 
     HorizontalBox {
-        spacing: 8px;
+        spacing: 6px;
         Text {
             text: root.channel;
-            width: 14px;
+            width: 11px;
             color: Theme.muted;
-            font-size: 11px;
+            font-size: 10px;
             font-weight: 700;
             vertical-alignment: center;
         }
@@ -399,16 +407,19 @@ component ColorSlider inherits VerticalBox {
             value: root.value * 1.0;
             minimum: 0.0;
             maximum: 255.0;
+            height: 20px;
+            track-height: 4px;
+            knob-size: 12px;
             changed(v) => {
                 root.value-changed(v.round());
             }
         }
         Text {
             text: "\{root.value}";
-            width: 34px;
+            width: 27px;
             horizontal-alignment: right;
             color: Theme.text;
-            font-size: 11px;
+            font-size: 10px;
             vertical-alignment: center;
         }
     }
@@ -582,6 +593,88 @@ component SavedPalette inherits VerticalBox {
     }
 }
 
+// The colour lens is the picker's front door: a machined bezel around the live
+// colour, a permanent "+" target badge so it reads as a control even before
+// hovering, and a PICK overlay plus accent rim on hover.
+component ColorLens inherits Rectangle {
+    in property <color> swatch;
+    in property <length> lens-size: 44px;
+    callback clicked;
+
+    width: root.lens-size;
+    height: root.lens-size;
+    border-radius: Theme.radius-control;
+    background: @linear-gradient(180deg, #1a1e24 0%, #0f1216 100%);
+    border-width: 1px;
+    border-color: lens-ta.has-hover ? Theme.accent : Theme.border;
+    animate border-color { duration: 100ms; }
+
+    Rectangle {
+        x: 8px;
+        y: 1px;
+        width: max(parent.width - 16px, 0px);
+        height: 1px;
+        background: #000000;
+    }
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: max(Theme.radius-control - 3px, 4px);
+        background: root.swatch;
+        border-width: 1px;
+        border-color: #ffffff4d;
+    }
+    Rectangle {
+        x: 8px;
+        y: 5px;
+        width: max(parent.width - 16px, 0px);
+        height: 1px;
+        background: #ffffff4d;
+    }
+    // Target badge: always visible, gold on hover.
+    Rectangle {
+        x: parent.width - 15px;
+        y: parent.height - 15px;
+        width: 13px;
+        height: 13px;
+        border-radius: 7px;
+        background: #0b0d10d9;
+        border-width: 1px;
+        border-color: lens-ta.has-hover ? Theme.accent : #ffffff66;
+        Text {
+            text: "+";
+            color: lens-ta.has-hover ? Theme.accent-light : #ffffffcc;
+            font-size: 10px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if lens-ta.has-hover : Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: max(Theme.radius-control - 3px, 4px);
+        background: #00000080;
+        Text {
+            text: "PICK";
+            color: #ffffff;
+            font-size: 9px;
+            font-weight: 800;
+            letter-spacing: 1px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    lens-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component ColorCard inherits Panel {
     in property <string> title;
     in-out property <int> red;
@@ -595,12 +688,16 @@ component ColorCard inherits Panel {
     callback pick-saved(color);
     callback save-saved;
     callback forget-saved(color);
+    callback open-picker;
 
     VerticalBox {
-        padding: 10px;
-        spacing: 6px;
+        padding: 12px;
+        spacing: 8px;
         alignment: start;
+        // One short header row replaces the old 48px readout row: title and
+        // channel numbers share a column, so the lens can own the right edge.
         HorizontalBox {
+            height: 44px;
             spacing: 8px;
             VerticalBox {
                 padding: 0px;
@@ -612,85 +709,49 @@ component ColorCard inherits Panel {
                     background: Theme.accent;
                 }
             }
-            Text {
-                text: root.title;
-                color: Theme.text;
-                font-size: 14px;
-                font-weight: 800;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            // Instrument-style colour readout in a small sunken chip.
-            Rectangle {
-                width: 92px;
-                height: 24px;
-                border-radius: Theme.radius-well;
-                background: #0b0d1080;
-                border-width: 1px;
-                border-color: Theme.border-soft;
-                Text {
-                    x: 5px;
-                    y: 0;
-                    width: parent.width - 10px;
-                    height: parent.height;
-                    text: "R \{root.red}  G \{root.green}  B \{root.blue}";
-                    color: Theme.muted;
-                    font-size: 10px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            // The live colour sits inside a machined bezel so even a black
-            // colour still reads as a lens rather than an empty hole.
-            Rectangle {
-                width: 48px;
-                height: 48px;
-                border-radius: Theme.radius-control;
-                background: @linear-gradient(180deg, #1a1e24 0%, #0f1216 100%);
-                border-width: 1px;
-                border-color: Theme.border;
-                Rectangle {
-                    x: 10px;
-                    y: 1px;
-                    width: 28px;
-                    height: 1px;
-                    background: #000000;
-                }
-                Rectangle {
-                    x: 5px;
-                    y: 5px;
-                    width: 38px;
-                    height: 38px;
-                    border-radius: 7px;
-                    background: rgb(root.red, root.green, root.blue);
-                    border-width: 1px;
-                    border-color: #ffffff4d;
-                }
-                Rectangle {
-                    x: 8px;
-                    y: 6px;
-                    width: 32px;
-                    height: 1px;
-                    background: #ffffff4d;
-                }
-            }
-        }
-        HorizontalBox {
-            spacing: 12px;
-            // The mouse cards are wide: keep the three channel sliders in
-            // their own column and let the palette use the spare right-hand
-            // space, so adding saved colours costs no vertical room.
             VerticalBox {
                 horizontal-stretch: 1;
-                spacing: 6px;
-                ColorSlider { channel: "R"; value: root.red; value-changed(v) => { root.red = v; root.changed(); } }
-                ColorSlider { channel: "G"; value: root.green; value-changed(v) => { root.green = v; root.changed(); } }
-                ColorSlider { channel: "B"; value: root.blue; value-changed(v) => { root.blue = v; root.changed(); } }
+                min-width: 0px;
+                spacing: 1px;
+                alignment: center;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                HorizontalBox {
+                    spacing: 6px;
+                    Text {
+                        text: "R \{root.red}  G \{root.green}  B \{root.blue}";
+                        color: Theme.dim;
+                        font-size: 9px;
+                        font-weight: 700;
+                        letter-spacing: 0.2px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
             }
-            if root.has-palette : Rectangle { width: 1px; background: Theme.border-soft; }
-            if root.has-palette : SavedPalette {
-                width: 172px;
+            ColorLens {
+                swatch: rgb(root.red, root.green, root.blue);
+                clicked => { root.open-picker(); }
+            }
+        }
+        // Finer control is kept: all three channels stay, only their rows are
+        // tighter (20px each at 5px gutters instead of the old 28px rows).
+        VerticalBox {
+            spacing: 5px;
+            ColorSlider { channel: "R"; value: root.red; value-changed(v) => { root.red = v; root.changed(); } }
+            ColorSlider { channel: "G"; value: root.green; value-changed(v) => { root.green = v; root.changed(); } }
+            ColorSlider { channel: "B"; value: root.blue; value-changed(v) => { root.blue = v; root.changed(); } }
+        }
+        if root.has-palette : VerticalBox {
+            spacing: 6px;
+            Rectangle { height: 1px; background: Theme.border-soft; }
+            SavedPalette {
                 saved-colors: root.saved-colors;
                 pick(c) => { root.pick-saved(c); }
                 save => { root.save-saved(); }
@@ -1334,6 +1395,313 @@ component GKeyField inherits VerticalBox {
     }
 }
 
+// Brightness rail: a full black-to-hue gradient with the same knob language as
+// GameSlider. The gradient is a static brush; only the knob moves.
+component PickerBrightness inherits Rectangle {
+    in property <color> tint: #ff0000;
+    in-out property <float> value: 1.0;
+    callback changed(float);
+    property <bool> dragging: false;
+    height: 26px;
+    property <float> ratio: root.value.clamp(0.0, 1.0);
+
+    Rectangle {
+        x: 0;
+        y: parent.height / 2 - 5px;
+        width: parent.width;
+        height: 10px;
+        border-radius: 5px;
+        background: @linear-gradient(90deg, #000000 0%, root.tint 100%);
+        border-width: 1px;
+        border-color: Theme.border-hot;
+    }
+    Rectangle {
+        x: 4px;
+        y: parent.height / 2 - 4px;
+        width: max(parent.width - 8px, 0px);
+        height: 1px;
+        background: #ffffff26;
+    }
+    Rectangle {
+        x: root.ratio * (parent.width - 16px);
+        y: parent.height / 2 - 8px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #00000066;
+    }
+    Rectangle {
+        x: root.ratio * (parent.width - 14px);
+        y: parent.height / 2 - 7px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: @linear-gradient(180deg, #ffffff 0%, #c9ced6 100%);
+        border-width: 2px;
+        border-color: #ffffff;
+    }
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.dragging = true;
+                root.changed((self.mouse-x / self.width).clamp(0.0, 1.0));
+            } else if event.kind == PointerEventKind.move && root.dragging && self.pressed {
+                root.changed((self.mouse-x / self.width).clamp(0.0, 1.0));
+            } else if event.kind == PointerEventKind.move && !self.pressed {
+                root.dragging = false;
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+    }
+}
+
+// Modal colour picker. It only forwards pointer positions and slider values:
+// every HSV/RGB conversion, the hue from the wheel angle and the cursor
+// position all come from Rust, so Slint never computes atan2.
+component ColorPickerModal inherits Rectangle {
+    in property <string> target-label;
+    in property <color> colour;
+    in property <color> tint;
+    in property <string> hex-value;
+    in property <float> hue: 0.0;
+    in property <float> saturation: 0.0;
+    in property <float> brightness: 1.0;
+    in property <float> cursor-x: 0.5;
+    in property <float> cursor-y: 0.5;
+    callback wheel(float, float);
+    callback brightness-changed(float);
+    callback cancel;
+    callback apply;
+    property <bool> wheel-dragging: false;
+
+    width: 376px;
+    height: 500px;
+    background: Theme.surface-card;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.accent-line;
+    // Static accent rail: the same machined marker as the other panels.
+    Rectangle {
+        x: 1px;
+        y: 16px;
+        width: 3px;
+        height: parent.height - 32px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: 16px;
+        y: 1px;
+        width: max(parent.width - 32px, 0px);
+        height: 1px;
+        background: #f0c24a40;
+    }
+
+    VerticalBox {
+        padding: 16px;
+        spacing: 10px;
+        alignment: start;
+
+        HorizontalBox {
+            height: 26px;
+            spacing: 8px;
+            SectionLabel { label: "COLOUR PICKER"; height: 26px; }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                height: 22px;
+                border-radius: Theme.radius-well;
+                background: @linear-gradient(90deg, #f0c24a2e 0%, #f0c24a12 100%);
+                border-width: 1px;
+                border-color: Theme.accent-line;
+                HorizontalBox {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    spacing: 5px;
+                    Rectangle { width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
+                    Text {
+                        text: root.target-label;
+                        color: Theme.accent;
+                        font-size: 9px;
+                        font-weight: 800;
+                        letter-spacing: 1px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            GameButton {
+                label: "×";
+                ghost: true;
+                btn-width: 26px;
+                btn-height: 26px;
+                text-size: 13px;
+                clicked => { root.cancel(); }
+            }
+        }
+
+        HorizontalBox {
+            alignment: center;
+            Rectangle {
+                width: 224px;
+                height: 224px;
+                Image {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    source: @image-url("palette/hue-wheel.png");
+                    image-fit: fill;
+                    image-rendering: smooth;
+                }
+                // Dark ring under the white ring keeps the cursor readable on
+                // both pale and saturated hues.
+                Rectangle {
+                    x: root.cursor-x * parent.width - 9px;
+                    y: root.cursor-y * parent.height - 9px;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: transparent;
+                    border-width: 3px;
+                    border-color: #000000a6;
+                }
+                Rectangle {
+                    x: root.cursor-x * parent.width - 7px;
+                    y: root.cursor-y * parent.height - 7px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: transparent;
+                    border-width: 2px;
+                    border-color: #ffffff;
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                            root.wheel-dragging = true;
+                            root.wheel(self.mouse-x / self.width, self.mouse-y / self.height);
+                        } else if event.kind == PointerEventKind.move && root.wheel-dragging && self.pressed {
+                            root.wheel(self.mouse-x / self.width, self.mouse-y / self.height);
+                        } else if event.kind == PointerEventKind.move && !self.pressed {
+                            root.wheel-dragging = false;
+                        } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                            root.wheel-dragging = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // A plain rectangle rather than a layout: the two labels are pinned to
+        // the edges and cannot be squeezed out by the wheel row above.
+        Rectangle {
+            height: 14px;
+            Text {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: "BRIGHTNESS";
+                color: Theme.dim;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1px;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+            }
+            Text {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: "\{round(root.brightness * 100)}%";
+                color: Theme.text;
+                font-size: 10px;
+                font-weight: 700;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+        PickerBrightness {
+            tint: root.tint;
+            value: root.brightness;
+            changed(v) => { root.brightness-changed(v); }
+        }
+
+        Rectangle { height: 1px; background: Theme.border-soft; }
+
+        HorizontalBox {
+            height: 46px;
+            spacing: 10px;
+            Rectangle {
+                width: 46px;
+                height: 46px;
+                border-radius: Theme.radius-well;
+                background: @linear-gradient(180deg, #1a1e24 0%, #0f1216 100%);
+                border-width: 1px;
+                border-color: Theme.border;
+                Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    border-radius: 6px;
+                    background: root.colour;
+                    border-width: 1px;
+                    border-color: #ffffff4d;
+                }
+            }
+            VerticalBox {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                alignment: center;
+                Text {
+                    text: root.hex-value;
+                    color: Theme.text;
+                    font-size: 19px;
+                    font-weight: 800;
+                    letter-spacing: 0.4px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "H \{round(root.hue)}°   S \{round(root.saturation * 100)}%   V \{round(root.brightness * 100)}%";
+                    color: Theme.dim;
+                    font-size: 9px;
+                    font-weight: 700;
+                    letter-spacing: 0.4px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalBox {
+            height: 36px;
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            GameButton {
+                label: "CANCEL";
+                ghost: true;
+                btn-width: 96px;
+                btn-height: 36px;
+                clicked => { root.cancel(); }
+            }
+            GameButton {
+                label: "APPLY";
+                primary: true;
+                btn-width: 96px;
+                btn-height: 36px;
+                clicked => { root.apply(); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
@@ -1401,6 +1769,32 @@ export component AppWindow inherits Window {
     callback save-saved-color(int);
     callback pick-saved-color(color, int);
     callback forget-saved-color(color);
+
+    // ── modal colour picker ───────────────────────────────────────────────
+    // Rust owns the HSV state for the open session; these are the display
+    // values it pushes back. Additive only: the existing callbacks above are
+    // untouched.
+    in-out property <bool> picker-open: false;
+    in-out property <string> picker-target-label: "";
+    in-out property <color> picker-color: #00ff00;
+    // Full-brightness version of the current hue/saturation: the brightness
+    // rail's gradient and nothing else.
+    in-out property <color> picker-tint: #00ff00;
+    in-out property <string> picker-hex: "#00ff00";
+    in-out property <float> picker-hue: 0.0;
+    in-out property <float> picker-sat: 0.0;
+    in-out property <float> picker-value: 1.0;
+    in-out property <float> picker-cursor-x: 0.5;
+    in-out property <float> picker-cursor-y: 0.5;
+    // The lens on LOGO / WHEEL / ALL KEYS invokes this with the colour target.
+    callback open-picker(int);
+    // Normalised wheel coordinates (0..1, origin top-left). Rust maps them to
+    // hue and saturation.
+    callback picker-wheel(float, float);
+    // Brightness 0..1 from the picker rail.
+    callback picker-brightness(float);
+    callback picker-cancel();
+    callback picker-apply();
 
     in-out property <bool> k95-lighting-active: false;
     in-out property <bool> save-ack: false;
@@ -1848,23 +2242,36 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
+                            // Two compact cards. They stack: side by side the
+                            // right column only gets ~130px per card at the
+                            // 980px minimum, which truncates the titles and
+                            // leaves a 56px slider track. Stacked, each card
+                            // keeps a comfortable track and stays ~166px tall.
                             VerticalBox {
-                                spacing: 14px;
+                                spacing: 12px;
+                                alignment: start;
+                                horizontal-stretch: 1;
                                 ColorCard {
+                                    min-width: 0px;
+                                    vertical-stretch: 0;
                                     title: "LOGO";
                                     red <=> root.logo-red;
                                     green <=> root.logo-green;
                                     blue <=> root.logo-blue;
                                     has-palette: false;
                                     changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 1; }
+                                    open-picker => { root.open-picker(1); }
                                 }
                                 ColorCard {
+                                    min-width: 0px;
+                                    vertical-stretch: 0;
                                     title: "WHEEL";
                                     red <=> root.wheel-red;
                                     green <=> root.wheel-green;
                                     blue <=> root.wheel-blue;
                                     has-palette: false;
                                     changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 2; }
+                                    open-picker => { root.open-picker(2); }
                                 }
                             }
                         }
@@ -2270,7 +2677,7 @@ export component AppWindow inherits Window {
                         SectionLabel { label: "KEYBOARD LIGHTING"; }
                         HorizontalBox {
                             spacing: 16px;
-                            ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } }
+                            ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } open-picker => { root.open-picker(3); } }
                             Panel {
                                 width: 240px;
                                 VerticalBox {
@@ -2476,6 +2883,55 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 GameButton { label: "CANCEL"; ghost: true; btn-width: 100px; btn-height: 30px; clicked => { root.cancel-capture(); } }
                 Text { text: "Esc also cancels."; color: Theme.dim; font-size: 10px; vertical-alignment: center; }
+            }
+        }
+    }
+    // ── modal colour picker ───────────────────────────────────────────────
+    // Full-window scrim blocks the page behind the panel; the FocusScope grabs
+    // focus when the session opens so Esc reaches the picker. The backdrop
+    // deliberately does not close on click: CANCEL / APPLY / Esc are explicit.
+    if root.picker-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #050608c4;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { }
+        }
+
+        ColorPickerModal {
+            x: (parent.width - self.width) / 2;
+            y: max((parent.height - self.height) / 2, 24px);
+            target-label: root.picker-target-label;
+            colour: root.picker-color;
+            tint: root.picker-tint;
+            hex-value: root.picker-hex;
+            hue: root.picker-hue;
+            saturation: root.picker-sat;
+            brightness: root.picker-value;
+            cursor-x: root.picker-cursor-x;
+            cursor-y: root.picker-cursor-y;
+            wheel(x, y) => { root.picker-wheel(x, y); }
+            brightness-changed(v) => { root.picker-brightness(v); }
+            cancel => { root.picker-cancel(); }
+            apply => { root.picker-apply(); }
+        }
+
+        picker-focus := FocusScope {
+            width: parent.width;
+            height: parent.height;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.picker-cancel();
+                    accept
+                } else {
+                    reject
+                }
             }
         }
     }
