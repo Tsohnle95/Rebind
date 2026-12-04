@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::gkey::GAction;
 use peripheral_core::k95;
-use peripheral_core::sensei::{self, ButtonAction, ButtonMap, Settings};
+use peripheral_core::sensei::{self, ButtonMap, Settings};
 use peripheral_core::session::{Purpose, Session};
 use peripheral_core::transport::{Report, Transport};
 use peripheral_core::{Model, Rgb};
@@ -41,8 +41,7 @@ pub enum Command {
     },
     SenseiButton {
         path: String,
-        index: usize,
-        action: ButtonAction,
+        map: ButtonMap,
     },
     SenseiButtonReset {
         path: String,
@@ -180,12 +179,8 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 let event = sensei_query(&path, &factory);
                 let _ = tx.send(event);
             }
-            Command::SenseiButton {
-                path,
-                index,
-                action,
-            } => {
-                let event = sensei_button(&path, index, action, &factory);
+            Command::SenseiButton { path, map } => {
+                let event = sensei_button(&path, map, &factory);
                 let _ = tx.send(event);
             }
             Command::SenseiButtonReset { path } => {
@@ -558,35 +553,12 @@ fn write_button_map(
     }
 }
 
-fn sensei_button(
-    path: &str,
-    index: usize,
-    action: ButtonAction,
-    factory: &TransportFactory,
-) -> Event {
-    let map = match ButtonMap::default_map().with(index, action) {
-        Ok(map) => map,
-        Err(error) => {
-            return Event {
-                model: Model::Sensei310,
-                ok: false,
-                message: format!("button map rejected: {error}"),
-                applied: None,
-                k95_active: None,
-                k95_color: None,
-                readback: None,
-            };
-        }
-    };
+fn sensei_button(path: &str, map: ButtonMap, factory: &TransportFactory) -> Event {
     write_button_map(
         path,
         &map,
         factory,
-        format!(
-            "Sent the full 8-button map with button {} set to {}; nothing saved.",
-            index + 1,
-            action.label()
-        ),
+        "Sent the full 8-button map; nothing saved.".to_string(),
     )
 }
 

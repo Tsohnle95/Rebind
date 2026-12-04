@@ -64,6 +64,7 @@ struct AppState {
     current_dpi: u16,
     active_preset: Option<u8>,
     gkey_actions: [gkey::GAction; 6],
+    buttons: Option<peripheral_core::sensei::ButtonMap>,
     keyboard: Rgb,
     dirty: bool,
     k95_active: bool,
@@ -143,6 +144,7 @@ impl AppState {
             current_dpi: 800,
             active_preset: None,
             gkey_actions,
+            buttons: Some(peripheral_core::sensei::ButtonMap::default_map()),
             keyboard: Rgb::BLACK,
             dirty: false,
             k95_active: false,
@@ -178,7 +180,7 @@ impl AppState {
             wheel: self.wheel,
             dpi_preset_1: self.dpi1,
             dpi_preset_2: self.dpi2,
-            buttons: None,
+            buttons: self.buttons,
         }
     }
 
@@ -608,6 +610,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     let capture_active = Arc::new(AtomicBool::new(false));
     let capture_target: Arc<Mutex<Option<CaptureTarget>>> = Arc::new(Mutex::new(None));
+    let button_capture: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
     let (key_tx, key_rx) = std::sync::mpsc::channel::<u16>();
     let _key_monitor = install_key_capture(Arc::clone(&capture_active), key_tx);
     let (mut worker, events) = match spawn_worker() {
@@ -627,7 +630,16 @@ fn main() -> Result<(), slint::PlatformError> {
         &worker_commands,
         &capture_active,
         &capture_target,
+        &button_capture,
     );
+    {
+        let map = state
+            .lock()
+            .unwrap()
+            .buttons
+            .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
+        ui.set_button_binding(button_action_text(map.buttons[0]).into());
+    }
 
     start_refresh(&ui, &state);
 
@@ -828,6 +840,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let key_ui = ui.as_weak();
     let key_state = Arc::clone(&state);
     let key_target = Arc::clone(&capture_target);
+    let key_button_target = Arc::clone(&button_capture);
     let key_flag = Arc::clone(&capture_active);
     let key_tx = command_tx.clone();
     let key_counter = Arc::clone(&worker_commands);
@@ -837,11 +850,31 @@ fn main() -> Result<(), slint::PlatformError> {
         Duration::from_millis(30),
         move || {
             while let Ok(keycode) = key_rx.try_recv() {
-                let target = key_target.lock().unwrap().take();
-                key_flag.store(false, Ordering::SeqCst);
                 let Some(ui) = key_ui.upgrade() else {
                     continue;
                 };
+                if let Some(index) = key_button_target.lock().unwrap().take() {
+                    key_flag.store(false, Ordering::SeqCst);
+                    ui.set_button_capture_active(false);
+                    if keycode == 53 {
+                        continue;
+                    }
+                    if let Some(usage) = peripheral_host::input::usage_for_keycode(keycode) {
+                        apply_button_action(
+                            &ui,
+                            &key_state,
+                            &key_tx,
+                            &key_counter,
+                            index,
+                            peripheral_core::sensei::ButtonAction::Keyboard {
+                                usage: u8::try_from(usage).unwrap_or(4),
+                            },
+                        );
+                    }
+                    continue;
+                }
+                let target = key_target.lock().unwrap().take();
+                key_flag.store(false, Ordering::SeqCst);
                 ui.set_capture_active(false);
                 apply_captured_key(&ui, keycode, target, &key_state, &key_tx, &key_counter);
             }
@@ -901,6 +934,71 @@ fn binding_label(
     }
 }
 
+fn button_action_text(action: peripheral_core::sensei::ButtonAction) -> String {
+    use peripheral_core::sensei::ButtonAction;
+    match action {
+        ButtonAction::Disabled => "Disabled".into(),
+        ButtonAction::MouseButton(n) => format!("Mouse Button {n}"),
+        ButtonAction::Keyboard { usage } => {
+            let name = gkey::name_for_usage(u16::from(usage));
+            if name == "?" {
+                format!("Keyboard {usage}")
+            } else {
+                name.to_string()
+            }
+        }
+        ButtonAction::Multimedia { usage } => format!("Media {usage}"),
+        ButtonAction::DpiSwitch => "DPI Switch".into(),
+        ButtonAction::ScrollUp => "Scroll Up".into(),
+        ButtonAction::ScrollDown => "Scroll Down".into(),
+    }
+}
+
+fn apply_button_action(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+    counter: &Arc<AtomicU64>,
+    index: usize,
+    action: peripheral_core::sensei::ButtonAction,
+) {
+    let mut guard = state.lock().unwrap();
+    if guard.busy {
+        return;
+    }
+    let Some(path) = guard.control_path() else {
+        ui.set_status("No writable control collection.".into());
+        return;
+    };
+    let base = guard
+        .buttons
+        .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
+    let map = match base.with(index, action) {
+        Ok(map) => map,
+        Err(error) => {
+            ui.set_status(format!("Button map rejected: {error}").into());
+            return;
+        }
+    };
+    guard.buttons = Some(map);
+    ui.set_button_binding(button_action_text(action).into());
+    match commands.try_send(Command::SenseiButton { path, map }) {
+        Ok(()) => {
+            counter.fetch_add(1, Ordering::Relaxed);
+            guard.busy = true;
+            ui.set_status(
+                format!(
+                    "Button {} set to {}; sending map...",
+                    index + 1,
+                    button_action_text(action)
+                )
+                .into(),
+            );
+        }
+        Err(_) => ui.set_status("Worker busy; button not sent.".into()),
+    }
+}
+
 fn sync_gkey_fields(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     let actions = state.lock().unwrap().gkey_actions.clone();
     ui.set_g1_macro(actions[0].expression().into());
@@ -918,6 +1016,7 @@ fn install_callbacks(
     worker_commands: &Arc<AtomicU64>,
     capture_active: &Arc<AtomicBool>,
     capture_target: &Arc<Mutex<Option<CaptureTarget>>>,
+    button_capture: &Arc<Mutex<Option<usize>>>,
 ) {
     let select_ui = ui.as_weak();
     let select_state = Arc::clone(state);
@@ -1111,33 +1210,14 @@ fn install_callbacks(
             ui.set_status("No writable control collection.".into());
             return;
         };
-        let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
-        let value = ui.get_button_value().clamp(1, 255);
-        let action = match ui.get_button_kind() {
-            0 => peripheral_core::sensei::ButtonAction::Keyboard {
-                usage: u8::try_from(value).unwrap_or(4),
-            },
-            1 => peripheral_core::sensei::ButtonAction::MouseButton(
-                u8::try_from(value.clamp(1, 8)).unwrap_or(1),
-            ),
-            2 => peripheral_core::sensei::ButtonAction::DpiSwitch,
-            _ => peripheral_core::sensei::ButtonAction::Disabled,
-        };
-        match button_tx.try_send(Command::SenseiButton {
-            path,
-            index,
-            action,
-        }) {
+        let map = state
+            .buttons
+            .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
+        match button_tx.try_send(Command::SenseiButton { path, map }) {
             Ok(()) => {
                 button_counter.fetch_add(1, Ordering::Relaxed);
                 state.busy = true;
-                ui.set_status(
-                    format!(
-                        "Sending the full button map with button {} remapped...",
-                        index + 1
-                    )
-                    .into(),
-                );
+                ui.set_status("Sending the full button map...".into());
             }
             Err(TrySendError::Full(_)) => {
                 ui.set_status("Worker busy; button map not queued.".into());
@@ -1164,6 +1244,7 @@ fn install_callbacks(
             ui.set_status("No writable control collection.".into());
             return;
         };
+        state.buttons = Some(peripheral_core::sensei::ButtonMap::default_map());
         match reset_button_tx.try_send(Command::SenseiButtonReset { path }) {
             Ok(()) => {
                 reset_button_counter.fetch_add(1, Ordering::Relaxed);
@@ -1176,6 +1257,99 @@ fn install_callbacks(
             Err(TrySendError::Disconnected(_)) => {
                 ui.set_status("Device worker stopped.".into());
             }
+        }
+    });
+
+    let refresh_button_ui = ui.as_weak();
+    let refresh_button_state = Arc::clone(state);
+    ui.on_refresh_button(move || {
+        if let Some(ui) = refresh_button_ui.upgrade() {
+            let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
+            let map = refresh_button_state
+                .lock()
+                .unwrap()
+                .buttons
+                .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
+            ui.set_button_binding(button_action_text(map.buttons[index]).into());
+        }
+    });
+
+    let mouse1_ui = ui.as_weak();
+    let mouse1_state = Arc::clone(state);
+    let mouse1_tx = commands.clone();
+    let mouse1_counter = Arc::clone(worker_commands);
+    ui.on_set_button_mouse(move |number: i32| {
+        if let Some(ui) = mouse1_ui.upgrade() {
+            let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
+            let number = u8::try_from(number.clamp(1, 8)).unwrap_or(1);
+            apply_button_action(
+                &ui,
+                &mouse1_state,
+                &mouse1_tx,
+                &mouse1_counter,
+                index,
+                peripheral_core::sensei::ButtonAction::MouseButton(number),
+            );
+        }
+    });
+
+    let dpi_button_ui = ui.as_weak();
+    let dpi_button_state = Arc::clone(state);
+    let dpi_button_tx = commands.clone();
+    let dpi_button_counter = Arc::clone(worker_commands);
+    ui.on_set_button_dpi(move || {
+        if let Some(ui) = dpi_button_ui.upgrade() {
+            let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
+            apply_button_action(
+                &ui,
+                &dpi_button_state,
+                &dpi_button_tx,
+                &dpi_button_counter,
+                index,
+                peripheral_core::sensei::ButtonAction::DpiSwitch,
+            );
+        }
+    });
+
+    let off_button_ui = ui.as_weak();
+    let off_button_state = Arc::clone(state);
+    let off_button_tx = commands.clone();
+    let off_button_counter = Arc::clone(worker_commands);
+    ui.on_set_button_disabled(move || {
+        if let Some(ui) = off_button_ui.upgrade() {
+            let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
+            apply_button_action(
+                &ui,
+                &off_button_state,
+                &off_button_tx,
+                &off_button_counter,
+                index,
+                peripheral_core::sensei::ButtonAction::Disabled,
+            );
+        }
+    });
+
+    let begin_button_ui = ui.as_weak();
+    let begin_button_target = Arc::clone(button_capture);
+    let begin_button_flag = Arc::clone(capture_active);
+    ui.on_begin_button_capture(move || {
+        if let Some(ui) = begin_button_ui.upgrade() {
+            let index = usize::try_from(ui.get_button_index().clamp(1, 8) - 1).unwrap_or(0);
+            *begin_button_target.lock().unwrap() = Some(index);
+            begin_button_flag.store(true, Ordering::SeqCst);
+            ui.set_button_capture_active(true);
+            ui.set_status("Press a key to bind to this mouse button. Esc cancels.".into());
+        }
+    });
+
+    let cancel_button_ui = ui.as_weak();
+    let cancel_button_target = Arc::clone(button_capture);
+    let cancel_button_flag = Arc::clone(capture_active);
+    ui.on_cancel_button_capture(move || {
+        *cancel_button_target.lock().unwrap() = None;
+        cancel_button_flag.store(false, Ordering::SeqCst);
+        if let Some(ui) = cancel_button_ui.upgrade() {
+            ui.set_button_capture_active(false);
         }
     });
 

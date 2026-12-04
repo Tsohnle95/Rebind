@@ -634,6 +634,15 @@ export component AppWindow inherits Window {
     in-out property <int> button-index: 1;
     in-out property <int> button-kind: 0;
     in-out property <int> button-value: 4;
+    in-out property <string> button-binding: "";
+    in-out property <bool> button-capture-active: false;
+    callback refresh-button();
+    callback begin-button-capture();
+    callback cancel-button-capture();
+    callback set-button-mouse(int);
+    callback set-button-dpi();
+    callback set-button-disabled();
+    changed button-index => { root.refresh-button(); }
     in-out property <int> kb-red: 0;
     in-out property <int> kb-green: 0;
     in-out property <int> kb-blue: 0;
@@ -1155,26 +1164,21 @@ export component AppWindow inherits Window {
                                     VerticalBox {
                                         padding: 16px;
                                         spacing: 10px;
-                                        Text { text: "ASSIGN"; color: Theme.dim; font-size: 9px; font-weight: 800; }
+                                        Text { text: "BUTTON"; color: Theme.dim; font-size: 9px; font-weight: 800; }
                                         Text { text: root.button-label(root.button-index); color: Theme.accent; font-size: 17px; font-weight: 800; }
-                                        Text { text: "ACTION"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                        ComboBox {
-                                            model: ["Keyboard key", "Mouse button", "DPI switch", "Disabled"];
-                                            current-index <=> root.button-kind;
-                                            width: 100%;
-                                            accessible-label: "Button action";
-                                        }
-                                        Text { text: "USAGE / BUTTON"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                        SpinBox {
-                                            width: 100%;
-                                            minimum: 1;
-                                            maximum: 255;
-                                            value <=> root.button-value;
-                                            enabled: root.button-kind == 0 || root.button-kind == 1;
-                                            accessible-label: "Keyboard usage or mouse button";
+                                        Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
+                                        Text { text: root.button-binding; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                        GameButton { label: "SET NEW BINDING"; primary: true; btn-width: 210px; btn-height: 34px; enabled: !root.busy; clicked => { root.begin-button-capture(); } }
+                                        Text { text: "Press a key on the keyboard to bind it."; color: Theme.dim; font-size: 9px; wrap: word-wrap; }
+                                        HorizontalBox {
+                                            spacing: 6px;
+                                            GameButton { label: "MOUSE 1"; ghost: true; btn-width: 62px; btn-height: 28px; clicked => { root.set-button-mouse(1); } }
+                                            GameButton { label: "MOUSE 2"; ghost: true; btn-width: 62px; btn-height: 28px; clicked => { root.set-button-mouse(2); } }
+                                            GameButton { label: "DPI"; ghost: true; btn-width: 54px; btn-height: 28px; clicked => { root.set-button-dpi(); } }
+                                            GameButton { label: "OFF"; ghost: true; btn-width: 54px; btn-height: 28px; clicked => { root.set-button-disabled(); } }
                                         }
                                         Rectangle { height: 1px; background: Theme.border; }
-                                        GameButton { label: "SEND MAP"; primary: true; btn-width: 210px; btn-height: 34px; enabled: !root.busy; clicked => { root.send-button(); } }
+                                        GameButton { label: "SEND MAP"; ghost: true; btn-width: 210px; btn-height: 34px; enabled: !root.busy; clicked => { root.send-button(); } }
                                         GameButton { label: "DEFAULT"; ghost: true; btn-width: 210px; btn-height: 32px; enabled: !root.busy; clicked => { root.reset-button(); } }
                                         Text { text: "Sends the complete eight-button map."; color: Theme.dim; font-size: 9px; wrap: word-wrap; }
                                     }
@@ -1440,6 +1444,32 @@ export component AppWindow inherits Window {
             }
         }
 
+    }
+
+    if root.button-capture-active : Rectangle {
+        x: (root.width - 620px) / 2;
+        y: 96px;
+        width: 620px;
+        height: 136px;
+        border-radius: 12px;
+        background: Theme.panel;
+        border-width: 2px;
+        border-color: Theme.accent;
+        VerticalBox {
+            padding: 18px;
+            spacing: 6px;
+            HorizontalBox {
+                spacing: 10px;
+                Text { text: "WAITING FOR KEY"; color: Theme.accent; font-size: 11px; font-weight: 800; letter-spacing: 1px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: root.button-label(root.button-index); color: Theme.text; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+            }
+            Text { text: "Press the key you want this mouse button to send. Esc cancels."; color: Theme.text; font-size: 13px; }
+            HorizontalBox {
+                spacing: 8px;
+                GameButton { label: "CANCEL"; ghost: true; btn-width: 100px; btn-height: 30px; clicked => { root.cancel-button-capture(); } }
+            }
+        }
     }
 
     if root.capture-active && root.is-k95 && root.inspector-open : Rectangle {
