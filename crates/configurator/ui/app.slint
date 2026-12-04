@@ -258,12 +258,172 @@ component ColorSlider inherits VerticalBox {
     }
 }
 
+// One saved quick-palette colour. The whole tile applies the colour; the small
+// corner badge is a separate, deliberately low-contrast remove target that
+// strengthens on hover so it never competes with the colour itself.
+component SavedSwatch inherits Rectangle {
+    in property <color> swatch;
+    callback picked;
+    callback forgotten;
+
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: root.swatch;
+    border-width: 1px;
+    border-color: body.has-hover || forget.has-hover ? Theme.text : Theme.border-hot;
+    animate border-color { duration: 110ms; }
+
+    body := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+
+    // Drawn after the body so it sits on top and receives its own clicks.
+    Rectangle {
+        x: parent.width - 11px;
+        y: 1px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: forget.has-hover ? #000000e6 : #00000066;
+        Text {
+            text: "×";
+            color: forget.has-hover ? #ffffff : #ffffff99;
+            font-size: 8px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        forget := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.forgotten(); }
+        }
+    }
+}
+
+// The add tile: saves the colour currently shown by the slider card that owns
+// the palette. It is greyed out and inert once the palette holds ten colours.
+component AddSwatch inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: root.enabled && add.has-hover ? Theme.panel-3 : transparent;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border
+        : add.has-hover ? Theme.accent : Theme.border-hot;
+    animate border-color { duration: 110ms; }
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    Text {
+        text: "+";
+        color: !root.enabled ? Theme.dim : add.has-hover ? Theme.accent : Theme.muted;
+        font-size: 17px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    add := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Saved colours for one device, shown both under the keyboard's QUICK PALETTE
+// and inside each mouse colour card. Ten 28px tiles in two rows of five plus
+// four 8px gutters take 172px, so they fit the 208px content width of the
+// 240px quick-palette panel without clipping.
+component SavedPalette inherits VerticalBox {
+    in property <[color]> saved-colors;
+    callback pick(color);
+    callback save;
+    callback forget(color);
+
+    out property <int> count: root.saved-colors.length;
+    out property <bool> full: root.count >= 10;
+
+    spacing: 6px;
+    alignment: start;
+
+    HorizontalBox {
+        height: 28px;
+        spacing: 8px;
+        SectionLabel {
+            text: "SAVED";
+            height: 28px;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: "\{root.count}/10";
+            color: root.full ? Theme.warning : Theme.dim;
+            font-size: 10px;
+            vertical-alignment: center;
+        }
+        AddSwatch {
+            enabled: !root.full;
+            clicked => { root.save(); }
+        }
+    }
+
+    if root.count > 0 : VerticalBox {
+        spacing: 6px;
+        alignment: start;
+        HorizontalBox {
+            height: 28px;
+            spacing: 8px;
+            alignment: start;
+            for i in 5 : Rectangle {
+                width: 28px;
+                height: 28px;
+                if i < root.count : SavedSwatch {
+                    swatch: root.saved-colors[i];
+                    picked => { root.pick(root.saved-colors[i]); }
+                    forgotten => { root.forget(root.saved-colors[i]); }
+                }
+            }
+        }
+        if root.count > 5 : HorizontalBox {
+            height: 28px;
+            spacing: 8px;
+            alignment: start;
+            for i in 5 : Rectangle {
+                width: 28px;
+                height: 28px;
+                if i + 5 < root.count : SavedSwatch {
+                    swatch: root.saved-colors[i + 5];
+                    picked => { root.pick(root.saved-colors[i + 5]); }
+                    forgotten => { root.forget(root.saved-colors[i + 5]); }
+                }
+            }
+        }
+    }
+
+    if root.count == 0 : Text {
+        text: "Click + to save the current colour.";
+        color: Theme.dim;
+        font-size: 9px;
+        wrap: word-wrap;
+    }
+}
+
 component ColorCard inherits Panel {
     in property <string> title;
     in-out property <int> red;
     in-out property <int> green;
     in-out property <int> blue;
+    in property <[color]> saved-colors;
+    // The keyboard's ALL KEYS card uses the shared QUICK PALETTE panel for
+    // saved colours instead, so it turns its own copy off.
+    in property <bool> has-palette: true;
     callback changed;
+    callback pick-saved(color);
+    callback save-saved;
+    callback forget-saved(color);
 
     VerticalBox {
         padding: 10px;
@@ -294,9 +454,27 @@ component ColorCard inherits Panel {
                 border-color: Theme.border-hot;
             }
         }
-        ColorSlider { channel: "R"; value: root.red; value-changed(v) => { root.red = v; root.changed(); } }
-        ColorSlider { channel: "G"; value: root.green; value-changed(v) => { root.green = v; root.changed(); } }
-        ColorSlider { channel: "B"; value: root.blue; value-changed(v) => { root.blue = v; root.changed(); } }
+        HorizontalBox {
+            spacing: 12px;
+            // The mouse cards are wide: keep the three channel sliders in
+            // their own column and let the palette use the spare right-hand
+            // space, so adding saved colours costs no vertical room.
+            VerticalBox {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                ColorSlider { channel: "R"; value: root.red; value-changed(v) => { root.red = v; root.changed(); } }
+                ColorSlider { channel: "G"; value: root.green; value-changed(v) => { root.green = v; root.changed(); } }
+                ColorSlider { channel: "B"; value: root.blue; value-changed(v) => { root.blue = v; root.changed(); } }
+            }
+            if root.has-palette : Rectangle { width: 1px; background: Theme.border; }
+            if root.has-palette : SavedPalette {
+                width: 172px;
+                saved-colors: root.saved-colors;
+                pick(c) => { root.pick-saved(c); }
+                save => { root.save-saved(); }
+                forget(c) => { root.forget-saved(c); }
+            }
+        }
     }
 }
 
@@ -911,6 +1089,14 @@ export component AppWindow inherits Window {
     in-out property <int> kb-green: 0;
     in-out property <int> kb-blue: 0;
 
+    // Quick-palette colours saved for the selected device. The same list is
+    // shown under the keyboard quick palette and in both mouse colour cards.
+    in-out property <[color]> saved-colors;
+    // target: 1 = logo, 2 = wheel, 3 = keyboard.
+    callback save-saved-color(int);
+    callback pick-saved-color(color, int);
+    callback forget-saved-color(color);
+
     in-out property <bool> k95-lighting-active: false;
     in-out property <bool> save-ack: false;
     in-out property <bool> save-available: false;
@@ -1304,8 +1490,28 @@ export component AppWindow inherits Window {
                             }
                             VerticalBox {
                                 spacing: 14px;
-                                ColorCard { title: "LOGO"; red <=> root.logo-red; green <=> root.logo-green; blue <=> root.logo-blue; changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 1; } }
-                                ColorCard { title: "WHEEL"; red <=> root.wheel-red; green <=> root.wheel-green; blue <=> root.wheel-blue; changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 2; } }
+                                ColorCard {
+                                    title: "LOGO";
+                                    red <=> root.logo-red;
+                                    green <=> root.logo-green;
+                                    blue <=> root.logo-blue;
+                                    saved-colors: root.saved-colors;
+                                    changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 1; }
+                                    pick-saved(c) => { root.mouse-zone = 1; root.pick-saved-color(c, 1); }
+                                    save-saved => { root.save-saved-color(1); }
+                                    forget-saved(c) => { root.forget-saved-color(c); }
+                                }
+                                ColorCard {
+                                    title: "WHEEL";
+                                    red <=> root.wheel-red;
+                                    green <=> root.wheel-green;
+                                    blue <=> root.wheel-blue;
+                                    saved-colors: root.saved-colors;
+                                    changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 2; }
+                                    pick-saved(c) => { root.mouse-zone = 2; root.pick-saved-color(c, 2); }
+                                    save-saved => { root.save-saved-color(2); }
+                                    forget-saved(c) => { root.forget-saved-color(c); }
+                                }
                             }
                         }
 
@@ -1698,7 +1904,7 @@ export component AppWindow inherits Window {
                         SectionLabel { text: "KEYBOARD LIGHTING"; }
                         HorizontalBox {
                             spacing: 16px;
-                            ColorCard { title: "ALL KEYS"; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } }
+                            ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } }
                             Panel {
                                 width: 240px;
                                 VerticalBox {
@@ -1712,6 +1918,13 @@ export component AppWindow inherits Window {
                                         Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; root.edit-changed(); } }
                                         Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; root.edit-changed(); } }
                                         Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
+                                    }
+                                    Rectangle { height: 1px; background: Theme.border; }
+                                    SavedPalette {
+                                        saved-colors: root.saved-colors;
+                                        pick(c) => { root.pick-saved-color(c, 3); }
+                                        save => { root.save-saved-color(3); }
+                                        forget(c) => { root.forget-saved-color(c); }
                                     }
                                     Text {
                                         text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
