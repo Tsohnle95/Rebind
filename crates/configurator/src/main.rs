@@ -546,6 +546,149 @@ fn rgb_to_slint(color: Rgb) -> slint::Color {
     slint::Color::from_rgb_u8(color.r, color.g, color.b)
 }
 
+/// HSV colour used by the picker.
+///
+/// `h` is degrees in `0..360`, `s` and `v` are normalised `0..1`. The picker
+/// keeps one of these per open session; Slint only ever displays the RGB and
+/// the wheel cursor that Rust derives from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hsv {
+    h: f32,
+    s: f32,
+    v: f32,
+}
+
+impl Hsv {
+    /// Convert an RGB colour to HSV.
+    ///
+    /// A fully black colour has no hue *and* no saturation, so it falls back
+    /// to `h = 0, s = 0`; the picker's cursor then starts at the wheel centre
+    /// instead of jumping to an arbitrary angle. Grey has no hue either and
+    /// gets the same hue fallback while keeping its value.
+    fn from_rgb(color: Rgb) -> Self {
+        let r = f32::from(color.r) / 255.0;
+        let g = f32::from(color.g) / 255.0;
+        let b = f32::from(color.b) / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+
+        if max <= f32::EPSILON {
+            return Self {
+                h: 0.0,
+                s: 0.0,
+                v: 0.0,
+            };
+        }
+        if delta <= f32::EPSILON {
+            // Grey: no meaningful hue, no saturation, value is the grey level.
+            return Self {
+                h: 0.0,
+                s: 0.0,
+                v: max,
+            };
+        }
+
+        let mut h = if (max - r).abs() <= f32::EPSILON {
+            60.0 * (((g - b) / delta) % 6.0)
+        } else if (max - g).abs() <= f32::EPSILON {
+            60.0 * ((b - r) / delta + 2.0)
+        } else {
+            60.0 * ((r - g) / delta + 4.0)
+        };
+        if h < 0.0 {
+            h += 360.0;
+        }
+        Self {
+            h: h.rem_euclid(360.0),
+            s: delta / max,
+            v: max,
+        }
+    }
+
+    /// Convert HSV back to RGB with rounding to the nearest 8-bit step.
+    fn to_rgb(self) -> Rgb {
+        let h = self.h.rem_euclid(360.0);
+        let s = self.s.clamp(0.0, 1.0);
+        let v = self.v.clamp(0.0, 1.0);
+
+        let c = v * s;
+        let h_prime = h / 60.0;
+        let x = c * (1.0 - ((h_prime % 2.0) - 1.0).abs());
+        let (r, g, b) = match h_prime as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        let channel = |value: f32| ((value + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+        Rgb::new(channel(r), channel(g), channel(b))
+    }
+
+    /// The colour with value forced to 1, used only to paint the brightness
+    /// rail's gradient.
+    fn full_brightness(self) -> Self {
+        Self { v: 1.0, ..self }
+    }
+}
+
+/// Map normalised wheel coordinates (`0..1`, origin top-left) to hue and
+/// saturation.
+///
+/// The wheel asset paints hue by angle (red at 3 o'clock, increasing
+/// anticlockwise) and saturation by radius. Centre is saturation 0, the right
+/// edge is hue 0 and the top is hue 90. The returned saturation is clamped to
+/// 1 so a drag past the rim still selects a fully saturated colour.
+fn wheel_to_hue_sat(x: f32, y: f32) -> (f32, f32) {
+    let dx = x.clamp(0.0, 1.0) * 2.0 - 1.0;
+    let dy = y.clamp(0.0, 1.0) * 2.0 - 1.0;
+    let hue = (-dy).atan2(dx).to_degrees().rem_euclid(360.0);
+    let saturation = (dx * dx + dy * dy).sqrt().min(1.0);
+    (hue, saturation)
+}
+
+/// Where the cursor sits on the wheel for a given hue/saturation: the inverse
+/// of [`wheel_to_hue_sat`], used to place the ring and to open the picker on
+/// the current colour.
+fn hue_sat_to_wheel(hsv: Hsv) -> (f32, f32) {
+    let radians = hsv.h.to_radians();
+    let saturation = hsv.s.clamp(0.0, 1.0);
+    (
+        0.5 + radians.cos() * saturation * 0.5,
+        0.5 - radians.sin() * saturation * 0.5,
+    )
+}
+
+/// One open picker session. Cancel restores `original` and the dirty flag the
+/// window had before the session, so simply opening and closing the picker can
+/// never leave a device looking modified.
+struct PickerSession {
+    target: ColorTarget,
+    original: Rgb,
+    hsv: Hsv,
+    was_dirty: bool,
+}
+
+/// Push the display half of a picker session to Slint. All conversions happen
+/// here; Slint just renders these values.
+fn sync_picker(ui: &AppWindow, hsv: Hsv) {
+    let color = hsv.to_rgb();
+    let tint = hsv.full_brightness().to_rgb();
+    let (cursor_x, cursor_y) = hue_sat_to_wheel(hsv);
+    ui.set_picker_color(rgb_to_slint(color));
+    ui.set_picker_tint(rgb_to_slint(tint));
+    ui.set_picker_hex(color.to_hex().into());
+    ui.set_picker_hue(hsv.h);
+    ui.set_picker_sat(hsv.s);
+    ui.set_picker_value(hsv.v);
+    // Keep the ring fully inside the wheel even for an edge colour.
+    ui.set_picker_cursor_x(cursor_x.clamp(0.035, 0.965));
+    ui.set_picker_cursor_y(cursor_y.clamp(0.035, 0.965));
+}
+
 fn log_bind(line: &str) {
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -1776,6 +1919,137 @@ fn install_callbacks(
             }
             Err(error) => ui.set_status(error.into()),
         }
+    });
+
+    // ── modal colour picker ───────────────────────────────────────────────
+    // One HSV session per open. Slint forwards normalised pointer positions
+    // and the brightness rail only; every conversion happens here, and the
+    // target colour is updated live so the cards and their sliders follow the
+    // wheel as it is dragged.
+    let picker = Arc::new(Mutex::new(None::<PickerSession>));
+
+    let open_picker_ui = ui.as_weak();
+    let open_picker_state = Arc::clone(state);
+    let open_picker_session = Arc::clone(&picker);
+    ui.on_open_picker(move |target| {
+        let Some(ui) = open_picker_ui.upgrade() else {
+            return;
+        };
+        let Some(target) = ColorTarget::from_index(target) else {
+            return;
+        };
+        let (original, was_dirty) = {
+            let guard = open_picker_state.lock().unwrap();
+            (guard.color(target), guard.dirty)
+        };
+        let hsv = Hsv::from_rgb(original);
+        *open_picker_session.lock().unwrap() = Some(PickerSession {
+            target,
+            original,
+            hsv,
+            was_dirty,
+        });
+        ui.set_picker_target_label(target.label().to_uppercase().into());
+        ui.set_picker_open(true);
+        sync_picker(&ui, hsv);
+    });
+
+    let picker_wheel_ui = ui.as_weak();
+    let picker_wheel_state = Arc::clone(state);
+    let picker_wheel_session = Arc::clone(&picker);
+    ui.on_picker_wheel(move |x, y| {
+        let Some(ui) = picker_wheel_ui.upgrade() else {
+            return;
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let (target, hsv) = {
+            let mut sessions = picker_wheel_session.lock().unwrap();
+            let Some(session) = sessions.as_mut() else {
+                return;
+            };
+            let (hue, saturation) = wheel_to_hue_sat(x, y);
+            session.hsv.h = hue;
+            session.hsv.s = saturation;
+            (session.target, session.hsv)
+        };
+        {
+            let mut guard = picker_wheel_state.lock().unwrap();
+            guard.set_color(target, hsv.to_rgb());
+            guard.dirty = true;
+        }
+        sync_ui(&ui, &picker_wheel_state);
+        sync_picker(&ui, hsv);
+    });
+
+    let picker_brightness_ui = ui.as_weak();
+    let picker_brightness_state = Arc::clone(state);
+    let picker_brightness_session = Arc::clone(&picker);
+    ui.on_picker_brightness(move |value| {
+        let Some(ui) = picker_brightness_ui.upgrade() else {
+            return;
+        };
+        if !value.is_finite() {
+            return;
+        }
+        let (target, hsv) = {
+            let mut sessions = picker_brightness_session.lock().unwrap();
+            let Some(session) = sessions.as_mut() else {
+                return;
+            };
+            session.hsv.v = value.clamp(0.0, 1.0);
+            (session.target, session.hsv)
+        };
+        {
+            let mut guard = picker_brightness_state.lock().unwrap();
+            guard.set_color(target, hsv.to_rgb());
+            guard.dirty = true;
+        }
+        sync_ui(&ui, &picker_brightness_state);
+        sync_picker(&ui, hsv);
+    });
+
+    // CANCEL puts the colour back exactly as the picker found it and restores
+    // the pre-session dirty flag, so a cancelled experiment leaves no trace.
+    let picker_cancel_ui = ui.as_weak();
+    let picker_cancel_state = Arc::clone(state);
+    let picker_cancel_session = Arc::clone(&picker);
+    ui.on_picker_cancel(move || {
+        let Some(ui) = picker_cancel_ui.upgrade() else {
+            return;
+        };
+        let session = picker_cancel_session.lock().unwrap().take();
+        let Some(session) = session else {
+            ui.set_picker_open(false);
+            return;
+        };
+        {
+            let mut guard = picker_cancel_state.lock().unwrap();
+            guard.set_color(session.target, session.original);
+            guard.dirty = session.was_dirty;
+        }
+        sync_ui(&ui, &picker_cancel_state);
+        ui.set_picker_open(false);
+        ui.set_status(format!("{} colour kept.", session.target.label()).into());
+    });
+
+    // APPLY keeps the colour the live session already staged; the main action
+    // bar still decides when it reaches the device.
+    let picker_apply_ui = ui.as_weak();
+    let picker_apply_state = Arc::clone(state);
+    let picker_apply_session = Arc::clone(&picker);
+    ui.on_picker_apply(move || {
+        let Some(ui) = picker_apply_ui.upgrade() else {
+            return;
+        };
+        let session = picker_apply_session.lock().unwrap().take();
+        ui.set_picker_open(false);
+        let Some(session) = session else {
+            return;
+        };
+        let color = picker_apply_state.lock().unwrap().color(session.target);
+        ui.set_status(format!("{} set to {}.", session.target.label(), color.to_hex()).into());
     });
 
     let bind_ui = ui.as_weak();
@@ -3302,5 +3576,116 @@ mod tests {
         assert_eq!(app.dpi2, 2000);
         assert!(!app.dirty);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // ── colour picker maths ───────────────────────────────────────────────
+
+    #[test]
+    fn hsv_rgb_round_trip_is_lossless() {
+        // Every grey level plus a dense RGB grid: the picker writes the
+        // converted colour back to the sliders, so a lossy conversion would
+        // visibly drift the channel values on every wheel move.
+        for value in 0..=255u8 {
+            let grey = Rgb::new(value, value, value);
+            assert_eq!(
+                Hsv::from_rgb(grey).to_rgb(),
+                grey,
+                "grey {value} did not round-trip"
+            );
+        }
+
+        let mut checked = 0usize;
+        for r in (0..=255u8).step_by(5) {
+            for g in (0..=255u8).step_by(5) {
+                for b in (0..=255u8).step_by(5) {
+                    let color = Rgb::new(r, g, b);
+                    assert_eq!(
+                        Hsv::from_rgb(color).to_rgb(),
+                        color,
+                        "{color} did not round-trip"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 10_000);
+    }
+
+    #[test]
+    fn wheel_centre_and_edges_map_to_expected_hue_and_saturation() {
+        let (_, centre_sat) = wheel_to_hue_sat(0.5, 0.5);
+        assert!(centre_sat.abs() < 1e-6, "centre saturation {centre_sat}");
+
+        let (right_hue, right_sat) = wheel_to_hue_sat(1.0, 0.5);
+        assert!((right_hue - 0.0).abs() < 1e-4, "right hue {right_hue}");
+        assert!((right_sat - 1.0).abs() < 1e-6, "right sat {right_sat}");
+
+        let (top_hue, top_sat) = wheel_to_hue_sat(0.5, 0.0);
+        assert!((top_hue - 90.0).abs() < 1e-4, "top hue {top_hue}");
+        assert!((top_sat - 1.0).abs() < 1e-6, "top sat {top_sat}");
+
+        // The asset's hue runs anticlockwise, so the bottom of the wheel is
+        // the third quadrant of the circle.
+        let (bottom_hue, _) = wheel_to_hue_sat(0.5, 1.0);
+        assert!((bottom_hue - 270.0).abs() < 1e-4, "bottom hue {bottom_hue}");
+
+        // A click outside the circle still selects a fully saturated colour.
+        let (_, past_rim) = wheel_to_hue_sat(2.0, 0.5);
+        assert!((past_rim - 1.0).abs() < 1e-6, "past-rim sat {past_rim}");
+    }
+
+    #[test]
+    fn wheel_cursor_is_the_inverse_of_the_pointer_mapping() {
+        for hue in (0..360).step_by(15) {
+            for saturation in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                let hsv = Hsv {
+                    h: hue as f32,
+                    s: saturation,
+                    v: 0.8,
+                };
+                let (x, y) = hue_sat_to_wheel(hsv);
+                let (mapped_hue, mapped_sat) = wheel_to_hue_sat(x, y);
+                // Saturation 0 sits exactly on the centre, where every hue
+                // maps to the same pixel and the angle is meaningless.
+                if saturation > 0.0 {
+                    let hue_delta = (mapped_hue - hsv.h)
+                        .abs()
+                        .min(360.0 - (mapped_hue - hsv.h).abs());
+                    assert!(hue_delta < 1e-3, "hue {hue} -> {mapped_hue}");
+                }
+                assert!(
+                    (mapped_sat - saturation).abs() < 1e-5,
+                    "saturation {saturation} -> {mapped_sat}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn black_falls_back_to_hue_zero_and_saturation_zero() {
+        let hsv = Hsv::from_rgb(Rgb::BLACK);
+        assert_eq!(hsv.h, 0.0);
+        assert_eq!(hsv.s, 0.0);
+        assert_eq!(hsv.v, 0.0);
+
+        // A composed black (all channels zero after a conversion) takes the
+        // same path, and the fallback still converts back to black.
+        let hsv = Hsv::from_rgb(
+            Hsv {
+                h: 217.0,
+                s: 0.9,
+                v: 0.0,
+            }
+            .to_rgb(),
+        );
+        assert_eq!(hsv.h, 0.0);
+        assert_eq!(hsv.s, 0.0);
+        assert_eq!(hsv.to_rgb(), Rgb::BLACK);
+
+        // Grey keeps its value but has no hue or saturation.
+        let grey = Hsv::from_rgb(Rgb::new(128, 128, 128));
+        assert_eq!(grey.h, 0.0);
+        assert_eq!(grey.s, 0.0);
+        assert!((grey.v - 128.0 / 255.0).abs() < 1e-6);
     }
 }
