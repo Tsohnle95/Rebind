@@ -608,6 +608,54 @@ impl AppState {
         Ok(())
     }
 
+    /// Delete `name` from the selected model's saved profiles, persist the
+    /// store, and report what was removed.
+    ///
+    /// Deletion is immediate: no dialog, matching the quick palette's remove
+    /// badge. Only the selected model is touched, so a same-named profile of
+    /// the other device survives.
+    ///
+    /// When the deleted profile is the active one (`self.profile_name` names
+    /// it), the staged values are reloaded through [`Self::load_profile`], the
+    /// same loader the selection path uses. That prefers the model's default
+    /// profile, otherwise the first remaining one, and resets to the built-in
+    /// values when none are left, so the panel and the sliders never point at
+    /// a profile that no longer exists.
+    fn delete_profile_named(&mut self, name: &str) -> Result<String, String> {
+        if self.busy {
+            return Err("a device operation is in progress".to_string());
+        }
+        let model = self
+            .selected_model()
+            .ok_or("select a device before deleting a profile")?;
+        // Keep the whole store in case the atomic write fails: the file on
+        // disk still holds the profile, so memory must not pretend otherwise.
+        let before = self.profiles.clone();
+        let Some(removed) = self.profiles.remove_named(model, name) else {
+            return Err(format!(
+                "\"{}\" was not found for {}.",
+                name.trim(),
+                model.display_name()
+            ));
+        };
+        if let Err(error) = self.persist_profiles() {
+            self.profiles = before;
+            return Err(format!("Profile not deleted: {error}"));
+        }
+        if self
+            .profile_name
+            .trim()
+            .eq_ignore_ascii_case(removed.name.trim())
+        {
+            self.load_profile(model);
+        }
+        Ok(format!(
+            "Deleted profile \"{}\" for {}.",
+            removed.name,
+            model.display_name()
+        ))
+    }
+
     /// Candidate transports a G-key scan/remap should probe, best guess first:
     /// the collection whose descriptor declares input report `0x03` (the
     /// Keyboard-role collection `0001:0006` qualifies; the unnumbered
@@ -2458,6 +2506,30 @@ fn install_callbacks(
             Err(error) => ui.set_status(format!("Profile not loaded: {error}").into()),
         }
         sync_ui(&ui, &named_state);
+    });
+
+    // Deleting a saved profile row's badge. Deletion is immediate, like the
+    // palette's "×": the status line is the confirmation.
+    let delete_named_ui = ui.as_weak();
+    let delete_named_state = Arc::clone(state);
+    ui.on_delete_profile_named(move |name: slint::SharedString| {
+        let Some(ui) = delete_named_ui.upgrade() else {
+            return;
+        };
+        let name = name.to_string();
+        let mut state = delete_named_state.lock().unwrap();
+        let result = state.delete_profile_named(&name);
+        drop(state);
+        match result {
+            Ok(message) => {
+                // Deleting the active profile falls back to another one, which
+                // drops the applied state; the old Save tick must not linger.
+                ui.set_save_ack(false);
+                ui.set_status(message.into());
+                sync_ui(&ui, &delete_named_state);
+            }
+            Err(error) => ui.set_status(format!("Profile not deleted: {error}").into()),
+        }
     });
 
     let edit_ui = ui.as_weak();
@@ -4789,6 +4861,134 @@ mod tests {
         assert_eq!(app.dpi2, 2000);
         assert_eq!(app.dpi3, Some(3000));
         assert_eq!(app.dpi4, Some(4000));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_profile_removes_it_from_the_disks_store() {
+        let dir = temp_dir("profile-delete-on-disk");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.profile_name = "Ty".into();
+        app.keyboard = Rgb::new(34, 230, 255);
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.profile_name = "Night".into();
+        app.keyboard = Rgb::new(255, 45, 149);
+        app.save_profile_for(Model::K95Platinum).unwrap();
+
+        let message = app.delete_profile_named("Ty").unwrap();
+        assert_eq!(
+            message,
+            "Deleted profile \"Ty\" for Corsair K95 RGB Platinum."
+        );
+        // `sync_ui` publishes `saved-profiles` from exactly this list.
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Night".to_string()]
+        );
+
+        // A fresh process on the same directory sees only the survivor.
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["Night".to_string()]
+        );
+        assert!(
+            reopened
+                .profiles
+                .find_named(Model::K95Platinum, "Ty")
+                .is_none()
+        );
+        assert!(
+            reopened
+                .profiles
+                .find_named(Model::K95Platinum, "Night")
+                .is_some()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_the_active_profile_falls_back_coherently() {
+        let dir = temp_dir("profile-delete-active");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+
+        let ty_logo = Rgb::new(255, 0, 0);
+        let daily_wheel = Rgb::new(1, 2, 3);
+        let daily_logo = Rgb::new(0, 255, 0);
+
+        app.profile_name = "Ty".into();
+        app.logo = ty_logo;
+        app.wheel = Rgb::new(0, 0, 255);
+        app.dpi1 = 1000;
+        app.dpi2 = 2000;
+        app.save_profile_for(Model::Sensei310).unwrap();
+
+        app.profile_name = "Daily".into();
+        app.logo = daily_logo;
+        app.wheel = daily_wheel;
+        app.dpi1 = 1200;
+        app.dpi2 = 2400;
+        app.save_profile_for(Model::Sensei310).unwrap();
+
+        // Make Ty active through the ordinary load path.
+        app.load_profile_named("Ty").unwrap();
+        assert_eq!(app.profile_name, "Ty");
+        assert_eq!(app.logo, ty_logo);
+        assert_eq!(app.dpi1, 1000);
+
+        app.delete_profile_named("Ty").unwrap();
+
+        assert_ne!(app.profile_name, "Ty");
+        assert_eq!(
+            app.profile_name, "Daily",
+            "the loader must adopt the first remaining profile"
+        );
+        assert!(
+            !app.profiles
+                .names_for(Model::Sensei310)
+                .iter()
+                .any(|name| name == "Ty"),
+            "the panel's saved list must no longer offer Ty"
+        );
+
+        // The staged values are the fallback's, so the sliders and the panel
+        // cannot disagree about which profile is active.
+        assert_eq!(app.logo, daily_logo);
+        assert_eq!(app.wheel, daily_wheel);
+        assert_eq!(app.dpi1, 1200);
+        assert_eq!(app.dpi2, 2400);
+        assert!(!app.dirty);
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::Sensei310),
+            vec!["Daily".to_string()]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_an_unknown_profile_reports_an_error() {
+        let dir = temp_dir("profile-delete-unknown");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.profile_name = "Ty".into();
+        app.keyboard = Rgb::new(34, 230, 255);
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        let before = app.profiles.clone();
+
+        let error = app
+            .delete_profile_named("Ghost")
+            .expect_err("an unknown name must fail instead of panicking");
+        assert!(error.contains("not found"), "got {error:?}");
+        assert_eq!(
+            app.profiles, before,
+            "a failed delete must leave the store untouched"
+        );
+        assert_eq!(app.profile_name, "Ty");
+        assert!(app.profiles.find_named(Model::K95Platinum, "Ty").is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
