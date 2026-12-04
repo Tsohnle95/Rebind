@@ -1800,6 +1800,9 @@ export component AppWindow inherits Window {
     in-out property <bool> save-ack: false;
     in-out property <bool> save-available: false;
     in-out property <string> profile-name: "";
+    // Names saved for the selected device; the panel lists them so a save is
+    // visible and a profile can be loaded without retyping its name.
+    in-out property <[string]> saved-profiles;
     in-out property <string> profile-hint: "";
     in-out property <string> last-applied: "Nothing applied yet.";
     in-out property <bool> dirty: false;
@@ -1961,6 +1964,7 @@ export component AppWindow inherits Window {
     callback undo();
     callback save-profile();
     callback load-profile();
+    callback load-profile-named(string);
     callback stop-k95-lighting();
     callback bind-key();
     callback reset-host-mappings();
@@ -2146,6 +2150,52 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 GameButton { label: "LOAD"; ghost: true; btn-width: 92px; enabled: root.has-selection && !root.busy; clicked => { root.load-profile(); } }
                                 GameButton { label: "SAVE"; ghost: true; btn-width: 92px; enabled: root.has-selection && !root.busy; clicked => { root.save-profile(); } }
+                            }
+                            // What is actually on disk for this device. Clicking a
+                            // row loads that profile; the current name is marked.
+                            if root.saved-profiles.length > 0 : VerticalBox {
+                                spacing: 4px;
+                                for name in root.saved-profiles : Rectangle {
+                                    height: 28px;
+                                    border-radius: Theme.radius-control;
+                                    background: name == root.profile-name
+                                        ? Theme.surface-accent
+                                        : (row-ta.has-hover ? Theme.panel-3 : transparent);
+                                    border-width: 1px;
+                                    border-color: name == root.profile-name ? Theme.accent-line : transparent;
+                                    HorizontalBox {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        Rectangle {
+                                            width: 3px;
+                                            height: 12px;
+                                            border-radius: 2px;
+                                            background: name == root.profile-name ? Theme.accent : Theme.border-hot;
+                                        }
+                                        Text {
+                                            text: name;
+                                            color: name == root.profile-name ? Theme.accent : Theme.text;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: name == root.profile-name ? "ACTIVE" : "LOAD";
+                                            color: Theme.dim;
+                                            font-size: 8px;
+                                            font-weight: 800;
+                                            letter-spacing: 0.8px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    row-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.load-profile-named(name); }
+                                    }
+                                }
                             }
                             Text {
                                 text: root.profile-hint;

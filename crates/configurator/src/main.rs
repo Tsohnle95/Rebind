@@ -124,28 +124,50 @@ impl AppState {
         let profile_path = root.join("profiles.json");
         let gkey_path = root.join("gkeys.json");
         let default_actions = || std::array::from_fn(|_| gkey::GAction::Key { usage: 4 });
-        let gkey_actions = load_json_opt::<GKeyFile>(&gkey_path)
-            .ok()
-            .flatten()
-            .and_then(|file| {
-                if let Some(actions) = file.actions.filter(|actions| actions.len() == 6) {
-                    Some(std::array::from_fn(|index| actions[index].clone()))
-                } else {
-                    file.targets
-                        .filter(|targets| targets.len() == 6)
-                        .map(|targets| {
-                            std::array::from_fn(|index| {
-                                let usage = gkey::TARGET_KEYS
-                                    .get(targets[index])
-                                    .map(|(_, usage)| u16::from(*usage))
-                                    .unwrap_or(4);
-                                gkey::GAction::Key { usage }
-                            })
-                        })
-                }
-            })
-            .unwrap_or_else(default_actions);
         let mut warnings = Vec::new();
+        // A damaged gkeys.json is reported and left on disk, exactly like a
+        // damaged profiles.json: silently falling back to defaults would hide
+        // lost bindings and the next save would overwrite the evidence.
+        let gkey_actions = match load_json_opt::<GKeyFile>(&gkey_path) {
+            Ok(Some(file)) => {
+                let actions = file
+                    .actions
+                    .filter(|actions| actions.len() == 6)
+                    .map(|actions| std::array::from_fn(|index| actions[index].clone()))
+                    .or_else(|| {
+                        file.targets
+                            .filter(|targets| targets.len() == 6)
+                            .map(|targets| {
+                                std::array::from_fn(|index| {
+                                    let usage = gkey::TARGET_KEYS
+                                        .get(targets[index])
+                                        .map(|(_, usage)| u16::from(*usage))
+                                        .unwrap_or(4);
+                                    gkey::GAction::Key { usage }
+                                })
+                            })
+                    });
+                match actions {
+                    Some(actions) => actions,
+                    None => {
+                        warnings.push(
+                            "gkeys.json has no valid six-slot action set; starting with default \
+                             G-key actions and leaving the old file untouched"
+                                .to_string(),
+                        );
+                        default_actions()
+                    }
+                }
+            }
+            Ok(None) => default_actions(),
+            Err(error) => {
+                warnings.push(format!(
+                    "gkeys.json could not be read ({error}); starting with default G-key actions \
+                     and leaving the old file untouched"
+                ));
+                default_actions()
+            }
+        };
         let profiles = match load_json_opt::<ProfileStore>(&profile_path) {
             Ok(Some(store)) => store,
             Ok(None) => ProfileStore::new(),
@@ -276,6 +298,28 @@ impl AppState {
         self.last_applied = Some(Applied::SenseiButtons);
     }
 
+    /// Adopt every stored value from `profile`. Both the automatic load on
+    /// selection and an explicit load by name go through here, so a value the
+    /// profile stores can never be silently skipped by one of the paths.
+    fn adopt_profile(&mut self, profile: &Profile) {
+        match &profile.settings {
+            Settings::Sensei310(settings) => {
+                self.logo = settings.logo;
+                self.wheel = settings.wheel;
+                self.dpi1 = settings.dpi_preset_1;
+                self.dpi2 = settings.dpi_preset_2;
+                self.dpi3 = settings.dpi_preset_3;
+                self.dpi4 = settings.dpi_preset_4;
+            }
+            Settings::K95Platinum(settings) => {
+                self.keyboard = settings.static_color;
+            }
+        }
+        self.profile_name = profile.name.clone();
+        self.dirty = false;
+        self.last_applied = None;
+    }
+
     fn load_profile(&mut self, model: Model) {
         let id = format!("default-{}", model.slug());
         let profile = self
@@ -284,20 +328,7 @@ impl AppState {
             .cloned()
             .or_else(|| self.profiles.profiles_for(model).next().cloned());
         if let Some(profile) = profile {
-            match profile.settings {
-                Settings::Sensei310(settings) => {
-                    self.logo = settings.logo;
-                    self.wheel = settings.wheel;
-                    self.dpi1 = settings.dpi_preset_1;
-                    self.dpi2 = settings.dpi_preset_2;
-                    self.dpi3 = settings.dpi_preset_3;
-                    self.dpi4 = settings.dpi_preset_4;
-                }
-                Settings::K95Platinum(settings) => {
-                    self.keyboard = settings.static_color;
-                }
-            }
-            self.profile_name = profile.name;
+            self.adopt_profile(&profile);
         } else {
             self.logo = Rgb::BLACK;
             self.wheel = Rgb::BLACK;
@@ -305,9 +336,9 @@ impl AppState {
             self.dpi2 = 1600;
             self.keyboard = Rgb::BLACK;
             self.profile_name = "Default".to_string();
+            self.dirty = false;
+            self.last_applied = None;
         }
-        self.dirty = false;
-        self.last_applied = None;
     }
 
     fn save_gkey_actions(&mut self, actions: [gkey::GAction; 6]) -> Result<(), String> {
@@ -350,20 +381,7 @@ impl AppState {
                     format!("no profile named {name:?}; stored: {}", names.join(", "))
                 }
             })?;
-        match profile.settings {
-            Settings::Sensei310(settings) => {
-                self.logo = settings.logo;
-                self.wheel = settings.wheel;
-                self.dpi1 = settings.dpi_preset_1;
-                self.dpi2 = settings.dpi_preset_2;
-            }
-            Settings::K95Platinum(settings) => {
-                self.keyboard = settings.static_color;
-            }
-        }
-        self.profile_name = profile.name;
-        self.dirty = false;
-        self.last_applied = None;
+        self.adopt_profile(&profile);
         Ok(())
     }
 
@@ -467,15 +485,14 @@ impl AppState {
             }),
         };
         let id = profile_id_for(&self.profiles, model, &name);
-        let profile = Profile::new(id, name, settings);
+        let profile = Profile::new(id, name.clone(), settings);
         self.profiles
             .upsert(profile)
             .map_err(|error| error.to_string())?;
         self.persist_profiles()?;
         Ok(format!(
-            "Profile saved to {} (schema {}).",
-            self.profile_path.display(),
-            self.profiles.schema_version
+            "Saved profile \"{name}\" for {}.",
+            model.display_name()
         ))
     }
 
@@ -1828,7 +1845,12 @@ fn install_callbacks(
         drop(state);
         if let Some(ui) = profile_ui.upgrade() {
             match result {
-                Ok(message) => ui.set_status(message.into()),
+                Ok(message) => {
+                    ui.set_status(message.into());
+                    // The panel only knew the old saved list; refresh it so the
+                    // new profile appears without waiting for an unrelated sync.
+                    sync_ui(&ui, &profile_state);
+                }
                 Err(error) => ui.set_status(format!("Profile not saved: {error}").into()),
             }
         }
@@ -1856,6 +1878,29 @@ fn install_callbacks(
             }
             sync_ui(&ui, &load_state);
         }
+    });
+
+    // Loading by clicking a saved profile row: same path as LOAD, with the name
+    // taken from the row instead of the text field.
+    let named_ui = ui.as_weak();
+    let named_state = Arc::clone(state);
+    ui.on_load_profile_named(move |name: slint::SharedString| {
+        let Some(ui) = named_ui.upgrade() else {
+            return;
+        };
+        let name = name.to_string();
+        let mut state = named_state.lock().unwrap();
+        state.profile_name = name.clone();
+        let result = state.load_profile_named(&name);
+        drop(state);
+        match result {
+            Ok(()) => {
+                ui.set_save_ack(false);
+                ui.set_status(format!("Loaded profile \"{name}\".").into());
+            }
+            Err(error) => ui.set_status(format!("Profile not loaded: {error}").into()),
+        }
+        sync_ui(&ui, &named_state);
     });
 
     let edit_ui = ui.as_weak();
@@ -2711,6 +2756,20 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_dirty(state.dirty);
     ui.set_profile_name(state.profile_name.clone().into());
     ui.set_profile_hint(state.profile_hint().into());
+    let saved_names: Vec<slint::SharedString> = state
+        .selected_model()
+        .map(|model| {
+            state
+                .profiles
+                .names_for(model)
+                .into_iter()
+                .map(|name| name.into())
+                .collect()
+        })
+        .unwrap_or_default();
+    ui.set_saved_profiles(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+        saved_names,
+    ))));
     ui.set_last_applied(last_applied_text(&state).into());
     ui.set_details(
         state
@@ -3194,6 +3253,26 @@ mod tests {
         path
     }
 
+    /// Give `app` one selected device so the profile helpers can see a model.
+    /// The tests never open hardware; only the model and selection matter.
+    fn select_device(app: &mut AppState, model: Model) {
+        let usb_id = match model {
+            Model::Sensei310 => peripheral_core::ids::SENSEI_310,
+            Model::K95Platinum => peripheral_core::ids::K95_PLATINUM,
+        };
+        app.inventory.devices.push(DeviceRow {
+            model,
+            usb_id,
+            name: model.display_name().to_string(),
+            serial_present: false,
+            identity: format!("test-{}", model.slug()),
+            state: DeviceState::Ready,
+            collections: Vec::new(),
+            control: None,
+        });
+        app.selected = Some(app.inventory.devices.len() - 1);
+    }
+
     #[test]
     fn gkey_actions_persist_across_restart() {
         let dir = temp_dir("gkeys");
@@ -3377,6 +3456,154 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_profile_publishes_it_to_the_saved_list() {
+        let dir = temp_dir("profile-published");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.profile_name = "Ty".into();
+        app.keyboard = Rgb::new(34, 230, 255);
+        app.save_profile_for(Model::K95Platinum).unwrap();
+
+        // `sync_ui` builds `saved-profiles` from exactly this list.
+        assert!(
+            app.profiles
+                .names_for(Model::K95Platinum)
+                .iter()
+                .any(|name| name == "Ty"),
+            "the panel's saved list must include the new name"
+        );
+        assert!(
+            app.profile_hint().contains("Ty"),
+            "the hint must mention the new name, got {:?}",
+            app.profile_hint()
+        );
+
+        // The list the panel shows on the next launch comes from disk.
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["Ty".to_string()]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loading_a_saved_profile_restores_its_values() {
+        let dir = temp_dir("profile-load-values");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let colour_a = Rgb::new(34, 230, 255);
+        let colour_b = Rgb::new(255, 45, 149);
+        app.profile_name = "Ty".into();
+        app.set_color(ColorTarget::Keyboard, colour_a);
+        app.save_profile_for(Model::K95Platinum).unwrap();
+
+        app.set_color(ColorTarget::Keyboard, colour_b);
+        assert_eq!(app.keyboard, colour_b);
+
+        app.load_profile_named("Ty").unwrap();
+        assert_eq!(app.keyboard, colour_a, "loading must restore saved values");
+        assert_eq!(app.profile_name, "Ty");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loading_a_named_profile_restores_every_stored_value() {
+        let dir = temp_dir("profile-load-every-value");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let logo = Rgb::new(1, 2, 3);
+        let wheel = Rgb::new(4, 5, 6);
+        app.profile_name = "Ty".into();
+        app.logo = logo;
+        app.wheel = wheel;
+        app.dpi1 = 1000;
+        app.dpi2 = 2000;
+        app.dpi3 = Some(3000);
+        app.dpi4 = Some(4000);
+        app.save_profile_for(Model::Sensei310).unwrap();
+
+        // A different load path used to skip the third and fourth DPI presets.
+        app.logo = Rgb::BLACK;
+        app.wheel = Rgb::BLACK;
+        app.dpi1 = 800;
+        app.dpi2 = 1600;
+        app.dpi3 = None;
+        app.dpi4 = None;
+        app.load_profile_named("Ty").unwrap();
+
+        assert_eq!(app.logo, logo);
+        assert_eq!(app.wheel, wheel);
+        assert_eq!(app.dpi1, 1000);
+        assert_eq!(app.dpi2, 2000);
+        assert_eq!(app.dpi3, Some(3000));
+        assert_eq!(app.dpi4, Some(4000));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_a_profile_twice_updates_in_place() {
+        let dir = temp_dir("profile-update-in-place");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let first = Rgb::new(34, 230, 255);
+        let second = Rgb::new(255, 45, 149);
+        app.profile_name = "Ty".into();
+        app.keyboard = first;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.keyboard = second;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+
+        assert_eq!(
+            app.profiles.profiles_for(Model::K95Platinum).count(),
+            1,
+            "saving the same name twice must not add a duplicate"
+        );
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Ty".to_string()]
+        );
+
+        let reopened = AppState::new_at(dir.clone());
+        let profile = reopened
+            .profiles
+            .find_named(Model::K95Platinum, "Ty")
+            .expect("Ty must survive a restart");
+        match &profile.settings {
+            Settings::K95Platinum(settings) => assert_eq!(
+                settings.static_color, second,
+                "the second save must replace the stored values"
+            ),
+            _ => panic!("Ty must keep its K95 settings"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_save_message_names_the_profile_and_device() {
+        let dir = temp_dir("profile-save-message");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.profile_name = "Ty".into();
+        app.keyboard = Rgb::new(34, 230, 255);
+
+        let message = app.save_profile_for(Model::K95Platinum).unwrap();
+        assert!(
+            message.contains("Ty"),
+            "the save message must name the profile, got {message:?}"
+        );
+        assert!(
+            message.contains(Model::K95Platinum.display_name()),
+            "the save message must name the device, got {message:?}"
+        );
+        assert_eq!(
+            message,
+            "Saved profile \"Ty\" for Corsair K95 RGB Platinum."
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn missing_profile_directory_starts_with_defaults() {
         let dir = temp_dir("fresh");
         let app = AppState::new_at(dir.clone());
@@ -3396,6 +3623,33 @@ mod tests {
         assert!(app.profiles.profiles.is_empty());
         assert!(app.profile_warning.contains("could not be read"));
         assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_gkey_file_is_reported_and_left_alone() {
+        let dir = temp_dir("gkeys-corrupt");
+        let path = dir.join("gkeys.json");
+        std::fs::write(&path, b"{ not json").unwrap();
+        let app = AppState::new_at(dir.clone());
+        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 4 });
+        assert!(
+            app.profile_warning.contains("gkeys.json"),
+            "a corrupt gkeys.json must not be swallowed silently, got {:?}",
+            app.profile_warning
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_gkey_file_without_six_actions_is_reported_and_left_alone() {
+        let dir = temp_dir("gkeys-wrong-shape");
+        let path = dir.join("gkeys.json");
+        std::fs::write(&path, br#"{"schema": 2, "actions": []}"#).unwrap();
+        let app = AppState::new_at(dir.clone());
+        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 4 });
+        assert!(app.profile_warning.contains("six-slot action set"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
