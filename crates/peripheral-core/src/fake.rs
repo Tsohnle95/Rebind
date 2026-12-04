@@ -24,8 +24,10 @@ pub struct ReadRequest {
 }
 
 /// Records every write and read, can answer reads from a script, and can
-/// simulate timeouts, denials and disconnects.
-#[derive(Debug, Default)]
+/// simulate timeouts, denials and disconnects. Cloning gives a test another
+/// handle with its own scripted queue but the same recorded history snapshot;
+/// scan-probe tests use one clone per candidate path.
+#[derive(Clone, Debug, Default)]
 pub struct FakeTransport {
     written: Vec<Report>,
     read_requests: Vec<ReadRequest>,
