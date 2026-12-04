@@ -534,6 +534,9 @@ component MouseBoard inherits Rectangle {
         image-fit: fill;
         image-rendering: smooth;
     }
+    // Selection is lit through the part's own mask, so the highlight traces the
+    // button's real perimeter instead of drawing a box over it. The mask is a
+    // thin ring, so a high opacity still leaves the button's shape readable.
     for part in root.parts : Image {
         x: 0;
         y: 0;
@@ -541,7 +544,8 @@ component MouseBoard inherits Rectangle {
         height: parent.height;
         source: part.highlight;
         colorize: Theme.accent;
-        opacity: root.selected-zone == part.id ? 0.35 : 0.0;
+        opacity: root.selected-zone == part.id ? 0.9 : 0.0;
+        animate opacity { duration: 120ms; }
         image-fit: fill;
         image-rendering: smooth;
     }
@@ -651,10 +655,6 @@ component SenseiButtonBoard inherits Rectangle {
             Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 196 L 180 185"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
             Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 140 L 306 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
             Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 196 L 309 185"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-            Rectangle { x: 172px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 4 ? Theme.accent : transparent; }
-            Rectangle { x: 168px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 5 ? Theme.accent : transparent; }
-            Rectangle { x: 294px; y: 132px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 6 ? Theme.accent : transparent; }
-            Rectangle { x: 298px; y: 167px; width: 24px; height: 34px; border-radius: 6px; background: transparent; border-width: 1px; border-color: root.button-index == 7 ? Theme.accent : transparent; }
             Rectangle { x: 179px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.muted; }
             Rectangle { x: 176px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.accent : Theme.muted; }
             Rectangle { x: 302px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.muted; }
