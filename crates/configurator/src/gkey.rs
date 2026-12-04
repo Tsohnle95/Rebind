@@ -16,6 +16,39 @@ pub const MOD_CTRL: u8 = 2;
 pub const MOD_OPT: u8 = 4;
 pub const MOD_SHIFT: u8 = 8;
 
+/// Report ID of the Corsair software-mode input report that carries G-key
+/// state. HIDAPI returns it as byte 0 of the report, not as a separate framing
+/// byte.
+pub const GKEY_REPORT_ID: u8 = 0x03;
+/// First firmware bit of G1 in that report; bits 120-125 are G1-G6.
+pub const FIRST_GKEY_BIT: usize = 120;
+/// G-keys on the K95.
+pub const GKEY_COUNT: usize = 6;
+
+/// HIDAPI prepends the report ID, so bit 120 lives at byte `1 + 120 / 8 = 16`.
+const REPORT_ID_BYTES: usize = 1;
+
+/// Decode G1-G6 from one HID input report.
+///
+/// Returns `None` when the report is not the Corsair 0x03 report, which is how
+/// the scan loop tells ordinary keyboard traffic (or a wrong collection) apart
+/// from G-key state. Missing bytes in a short 0x03 report decode as released
+/// instead of panicking.
+pub fn decode_report(report: &[u8]) -> Option<[bool; GKEY_COUNT]> {
+    if report.first().copied() != Some(GKEY_REPORT_ID) {
+        return None;
+    }
+    let mut keys = [false; GKEY_COUNT];
+    for (index, key) in keys.iter_mut().enumerate() {
+        let bit = FIRST_GKEY_BIT + index;
+        let offset = REPORT_ID_BYTES + bit / 8;
+        *key = report
+            .get(offset)
+            .is_some_and(|byte| byte & (1 << (bit % 8)) != 0);
+    }
+    Some(keys)
+}
+
 pub const TARGET_KEYS: &[(&str, u8)] = &[
     ("A", 4),
     ("B", 5),
@@ -382,5 +415,61 @@ mod tests {
     fn bad_chord_is_an_error() {
         assert!(GAction::parse("cmd+notakey").is_err());
         assert!(GAction::parse("hyper+a").is_err());
+    }
+
+    fn gkey_report(byte: usize, value: u8) -> [u8; 64] {
+        let mut report = [0u8; 64];
+        report[0] = GKEY_REPORT_ID;
+        if let Some(slot) = report.get_mut(byte) {
+            *slot = value;
+        }
+        report
+    }
+
+    #[test]
+    fn each_gkey_bit_decodes_to_its_own_index() {
+        for index in 0..GKEY_COUNT {
+            let bit = FIRST_GKEY_BIT + index;
+            let keys = decode_report(&gkey_report(REPORT_ID_BYTES + bit / 8, 1 << (bit % 8)))
+                .expect("a 0x03 report must decode");
+            let mut expected = [false; GKEY_COUNT];
+            expected[index] = true;
+            assert_eq!(keys, expected, "firmware bit {bit} must be G{}", index + 1);
+        }
+    }
+
+    #[test]
+    fn a_zero_report_means_no_gkey_is_pressed() {
+        assert_eq!(
+            decode_report(&gkey_report(REPORT_ID_BYTES + FIRST_GKEY_BIT / 8, 0)),
+            Some([false; GKEY_COUNT])
+        );
+    }
+
+    #[test]
+    fn all_six_gkeys_decode_together_from_byte_sixteen() {
+        // Bits 120-125 live in the low six bits of byte 16 (after the report
+        // ID). Writing the whole report this way pins the offset, not just the
+        // per-bit loop above.
+        let mut report = [0u8; 64];
+        report[0] = GKEY_REPORT_ID;
+        report[16] = 0b0011_1111;
+        assert_eq!(decode_report(&report), Some([true; GKEY_COUNT]));
+    }
+
+    #[test]
+    fn reports_that_are_not_the_corsair_input_report_are_filtered_out() {
+        for command in [0x00u8, 0x01, 0x02, 0x04, 0x07, 0x40, 0xff] {
+            let mut report = [0xffu8; 64];
+            report[0] = command;
+            assert_eq!(decode_report(&report), None, "command {command:#04x}");
+        }
+        assert_eq!(decode_report(&[]), None);
+    }
+
+    #[test]
+    fn a_short_gkey_report_does_not_panic_or_fabricate_presses() {
+        let report = [GKEY_REPORT_ID];
+        assert_eq!(decode_report(&report), Some([false; GKEY_COUNT]));
     }
 }
