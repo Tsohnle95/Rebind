@@ -6,9 +6,9 @@
 //! its handle while software lighting is active (the mode is host-owned RAM
 //! state) and always sends the exit sequence on stop or shutdown.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,105 @@ pub struct ScanCandidate {
 }
 
 pub type ScanCandidates = Vec<ScanCandidate>;
+
+/// Monotonic milliseconds on one process-wide clock.
+///
+/// The scan thread and the window must agree on what "now" means; a fixed
+/// origin makes the heartbeat a plain `AtomicU64` instead of a shared lock.
+pub fn monotonic_millis() -> u64 {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    let origin = ORIGIN.get_or_init(Instant::now);
+    u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Liveness of the one G-key scan/remap thread, shared with the window.
+///
+/// The thread beats on every loop iteration, including the iterations where
+/// `read` only times out. That makes a dead thread observable instead of
+/// inferred: the window derives "the remap is active" from the age of this
+/// clock, never from a stored belief. `record_exit` keeps the reason the thread
+/// stopped so a recovery log can name the failure instead of saying "stalled".
+pub struct RemapHeartbeat {
+    last_beat_ms: AtomicU64,
+    has_beaten: AtomicBool,
+    stopped_at_ms: AtomicU64,
+    has_stopped: AtomicBool,
+    exit_reason: Mutex<Option<String>>,
+}
+
+impl RemapHeartbeat {
+    pub fn new() -> Self {
+        Self {
+            last_beat_ms: AtomicU64::new(0),
+            has_beaten: AtomicBool::new(false),
+            stopped_at_ms: AtomicU64::new(0),
+            has_stopped: AtomicBool::new(false),
+            exit_reason: Mutex::new(None),
+        }
+    }
+
+    /// Start a session: the first beat happens now, so the window's stall
+    /// grace starts with the request rather than with the previous session.
+    pub fn begin(&self) {
+        self.last_beat_ms
+            .store(monotonic_millis(), Ordering::SeqCst);
+        self.has_beaten.store(true, Ordering::SeqCst);
+        self.has_stopped.store(false, Ordering::SeqCst);
+        *self.exit_reason.lock().unwrap() = None;
+    }
+
+    pub fn beat(&self) {
+        self.last_beat_ms
+            .store(monotonic_millis(), Ordering::SeqCst);
+        self.has_beaten.store(true, Ordering::SeqCst);
+    }
+
+    /// Record both the stop time and why the thread ended. Always called on the
+    /// way out, so an ended thread can never look like an idle one.
+    pub fn record_exit(&self, reason: impl Into<String>) {
+        self.stopped_at_ms
+            .store(monotonic_millis(), Ordering::SeqCst);
+        self.has_stopped.store(true, Ordering::SeqCst);
+        *self.exit_reason.lock().unwrap() = Some(reason.into());
+    }
+
+    /// Age of the last beat, or `None` when no session has ever started.
+    pub fn age(&self) -> Option<Duration> {
+        if !self.has_beaten.load(Ordering::SeqCst) {
+            return None;
+        }
+        let last = self.last_beat_ms.load(Ordering::SeqCst);
+        Some(Duration::from_millis(
+            monotonic_millis().saturating_sub(last),
+        ))
+    }
+
+    /// Milliseconds of the last beat, for tests that need to observe progress.
+    #[cfg(test)]
+    pub fn last_beat_ms(&self) -> u64 {
+        self.last_beat_ms.load(Ordering::SeqCst)
+    }
+
+    pub fn exit_reason(&self) -> Option<String> {
+        self.exit_reason.lock().unwrap().clone()
+    }
+
+    pub fn stopped_age(&self) -> Option<Duration> {
+        if !self.has_stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        let stopped = self.stopped_at_ms.load(Ordering::SeqCst);
+        Some(Duration::from_millis(
+            monotonic_millis().saturating_sub(stopped),
+        ))
+    }
+}
+
+impl Default for RemapHeartbeat {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub enum Command {
     SenseiApply {
@@ -75,12 +174,14 @@ pub enum Command {
     K95ScanStart {
         control_path: String,
         candidates: ScanCandidates,
+        heartbeat: Arc<RemapHeartbeat>,
     },
     K95ScanStop,
     K95RemapStart {
         control_path: String,
         candidates: ScanCandidates,
         actions: [GAction; 6],
+        heartbeat: Arc<RemapHeartbeat>,
     },
     K95RemapStop,
     K95Color {
@@ -261,6 +362,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             Command::K95ScanStart {
                 control_path,
                 candidates,
+                heartbeat,
             } => {
                 if scan_thread_running(&scan_join) {
                     let _ = tx.send(Event {
@@ -295,6 +397,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     tx.clone(),
                     stop,
                     None,
+                    heartbeat,
                 ));
             }
             Command::K95ScanStop => {
@@ -306,6 +409,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 control_path,
                 candidates,
                 actions,
+                heartbeat,
             } => {
                 // A new map replaces whatever is running. Tear the old scan
                 // down completely (it leaves software mode and drops its HID
@@ -369,6 +473,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     tx.clone(),
                     stop,
                     Some(actions),
+                    heartbeat,
                 ));
             }
             Command::K95RemapStop => {
@@ -789,7 +894,7 @@ fn k95_map_reset() -> Event {
 /// project must not touch, so the whole session lifecycle is written here:
 /// control writes, keyboard open attempts, the first reports, read errors and
 /// the reason the loop exited. Never write serial numbers to it.
-fn log_scan(message: &str) {
+pub(crate) fn log_scan(message: &str) {
     // Unit tests must not append to the owner's diagnostic log; probe tests
     // capture their lines through an injected sink instead.
     #[cfg(test)]
@@ -830,6 +935,17 @@ const SILENCE_LOG_REMINDER: Duration = Duration::from_secs(30);
 /// once, because a just-closed collection may still be settling.
 const ENTER_ATTEMPTS: usize = 2;
 
+/// A panicking scan thread must still report a terminal event. `catch_unwind`
+/// turns the unwind into a `RemapFailed`/`ScanFailed` carrying the payload, so
+/// the window can never be left believing a dead session is active.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic payload".to_string())
+}
+
 fn spawn_scan(
     factory: TransportFactory,
     control_path: String,
@@ -837,20 +953,56 @@ fn spawn_scan(
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
     actions: Option<[GAction; 6]>,
+    heartbeat: Arc<RemapHeartbeat>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("k95-gkey-scan".into())
         .spawn(move || {
-            let mut sink = HostKeySink;
-            scan_gkeys(
-                &factory,
-                &control_path,
-                &candidates,
-                &tx,
-                &stop,
-                actions,
-                &mut sink,
-            )
+            let remap = actions.is_some();
+            let label = if remap { "remap" } else { "scan" };
+            heartbeat.begin();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut sink = HostKeySink;
+                scan_gkeys(ScanSession {
+                    factory: &factory,
+                    control_path: &control_path,
+                    candidates: &candidates,
+                    tx: &tx,
+                    stop: &stop,
+                    actions,
+                    sink: &mut sink,
+                    heartbeat: &heartbeat,
+                });
+            }));
+            match outcome {
+                Ok(()) => {
+                    // `scan_gkeys` records the specific reason on every exit
+                    // path; this fallback keeps the invariant even if a future
+                    // early return forgets to.
+                    if heartbeat.exit_reason().is_none() {
+                        heartbeat.record_exit(format!("G-key {label}: thread ended"));
+                    }
+                }
+                Err(payload) => {
+                    let reason = panic_message(payload.as_ref());
+                    heartbeat.record_exit(format!("G-key {label}: panicked: {reason}"));
+                    log_scan(&format!("G-key {label}: scan thread panicked: {reason}"));
+                    let _ = tx.send(Event {
+                        model: Model::K95Platinum,
+                        ok: false,
+                        message: format!("G-key {label}: scan thread panicked: {reason}"),
+                        applied: None,
+                        k95_active: None,
+                        k95_color: None,
+                        gkey: Some(if remap {
+                            GkeyState::RemapFailed
+                        } else {
+                            GkeyState::ScanFailed
+                        }),
+                        readback: None,
+                    });
+                }
+            }
         })
         .expect("spawn G-key scan thread")
 }
@@ -1215,17 +1367,33 @@ fn release_held(state: &mut ScanState, actions: Option<&[GAction; 6]>, sink: &mu
     }
 }
 
-fn scan_gkeys(
-    factory: &TransportFactory,
-    control_path: &str,
-    candidates: &[ScanCandidate],
-    tx: &Sender<Event>,
-    stop: &AtomicBool,
+/// Everything one scan/remap session needs, grouped so the session function
+/// has a single input (and tests read like a session description).
+struct ScanSession<'a> {
+    factory: &'a TransportFactory,
+    control_path: &'a str,
+    candidates: &'a [ScanCandidate],
+    tx: &'a Sender<Event>,
+    stop: &'a AtomicBool,
     actions: Option<[GAction; 6]>,
-    sink: &mut dyn KeySink,
-) {
+    sink: &'a mut dyn KeySink,
+    heartbeat: &'a RemapHeartbeat,
+}
+
+fn scan_gkeys(session: ScanSession<'_>) {
+    let ScanSession {
+        factory,
+        control_path,
+        candidates,
+        tx,
+        stop,
+        actions,
+        sink,
+        heartbeat,
+    } = session;
     use peripheral_core::transport::ReportKind;
 
+    heartbeat.begin();
     let remap = actions.is_some();
     // Every line and event says "scan" or "remap" so the owner can tell which
     // session it belongs to; the window keys its active state off `gkey`.
@@ -1275,6 +1443,9 @@ fn scan_gkeys(
         Err(error) => {
             let message = format!("G-key {label}: could not open the control collection: {error}");
             log_scan(&message);
+            heartbeat.record_exit(format!(
+                "G-key {label}: control collection open failed: {error}"
+            ));
             let _ = tx.send(session(failed, false, message));
             return;
         }
@@ -1287,11 +1458,15 @@ fn scan_gkeys(
     // probe retries the entry once after a settle pause.
     let mut probed: Option<ProbedTransport> = None;
     for attempt in 1..=ENTER_ATTEMPTS {
+        heartbeat.beat();
         if !enter_software_mode(control.as_mut(), label) {
             leave_software_mode(control.as_mut(), label);
             let message =
                 format!("G-key {label}: could not enter software input mode; see the scan log.");
             log_scan(&message);
+            heartbeat.record_exit(format!(
+                "G-key {label}: could not enter software input mode"
+            ));
             let _ = tx.send(session(failed, false, message));
             log_scan(STOPPED_MESSAGE);
             return;
@@ -1325,6 +1500,7 @@ fn scan_gkeys(
                 log_scan(&format!(
                     "G-key {label}: stopped while probing candidate transports"
                 ));
+                heartbeat.record_exit(format!("G-key {label}: stopped while probing"));
                 leave_software_mode(control.as_mut(), label);
                 log_scan(STOPPED_MESSAGE);
                 let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
@@ -1338,6 +1514,7 @@ fn scan_gkeys(
                 leave_software_mode(control.as_mut(), label);
                 let message = format!("G-key {label}: {reasons}");
                 log_scan(&message);
+                heartbeat.record_exit(format!("G-key {label}: Input Monitoring required"));
                 let _ = tx.send(session(GkeyState::InputMonitoringRequired, false, message));
                 log_scan(STOPPED_MESSAGE);
                 return;
@@ -1353,6 +1530,7 @@ fn scan_gkeys(
                     leave_software_mode(control.as_mut(), label);
                     let message = format!("G-key {label}: {reasons}");
                     log_scan(&message);
+                    heartbeat.record_exit(format!("G-key {label}: no candidate transport"));
                     let _ = tx.send(session(failed, false, message));
                     log_scan(STOPPED_MESSAGE);
                     return;
@@ -1365,6 +1543,7 @@ fn scan_gkeys(
         // rather than panic if the constant ever changes.
         let message = format!("G-key {label}: no candidate transport was selected");
         log_scan(&message);
+        heartbeat.record_exit(format!("G-key {label}: no candidate transport selected"));
         let _ = tx.send(session(failed, false, message));
         return;
     };
@@ -1399,6 +1578,9 @@ fn scan_gkeys(
     let mut failure: Option<String> = None;
 
     while !stop.load(Ordering::SeqCst) {
+        // Every iteration, including one where `read` only timed out, proves
+        // the thread is alive. The window's ACTIVE badge is derived from this.
+        heartbeat.beat();
         // Silence is normal: a keyboard only reports when a key changes. Until
         // the first Corsair `0x03` arrives, say so once and keep reading; the
         // session stays active indefinitely. Reminders are rate-limited.
@@ -1460,6 +1642,7 @@ fn scan_gkeys(
         release_held(&mut state, actions.as_ref(), sink);
     }
     log_scan(&format!("G-key {label}: input loop ended ({exit_reason})"));
+    heartbeat.record_exit(format!("G-key {label}: input loop ended ({exit_reason})"));
     log_scan(STOPPED_MESSAGE);
     match failure {
         Some(message) => {
@@ -1920,17 +2103,20 @@ mod tests {
         let thread_factory = Arc::clone(&factory);
         let sink = RecordingSink::default();
         let posted = Arc::clone(&sink.calls);
+        let heartbeat = Arc::new(RemapHeartbeat::new());
+        let thread_heartbeat = Arc::clone(&heartbeat);
         let join = std::thread::spawn(move || {
             let mut sink = sink;
-            scan_gkeys(
-                &thread_factory,
-                "control",
-                &candidates,
-                &tx,
-                &thread_stop,
-                Some(actions),
-                &mut sink,
-            );
+            scan_gkeys(ScanSession {
+                factory: &thread_factory,
+                control_path: "control",
+                candidates: &candidates,
+                tx: &tx,
+                stop: &thread_stop,
+                actions: Some(actions),
+                sink: &mut sink,
+                heartbeat: &thread_heartbeat,
+            });
         });
 
         let started = next_event(&events);
@@ -1969,6 +2155,95 @@ mod tests {
         assert_eq!(stopped.gkey, Some(GkeyState::RemapStopped));
         assert!(stopped.ok, "{}", stopped.message);
         join.join().unwrap();
+    }
+
+    /// The heartbeat must keep moving while the input loop only sees read
+    /// timeouts. Without this the window's derived ACTIVE state would go stale
+    /// on a healthy but idle keyboard.
+    #[test]
+    fn an_idle_scan_keeps_the_heartbeat_fresh() {
+        let factory = scripted_factory(
+            vec![
+                ("control", FakeTransport::new()),
+                ("keyboard", FakeTransport::new()),
+            ],
+            vec![],
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let candidates = scan_candidates();
+        let actions: [GAction; 6] = key_actions([85, 4, 4, 4, 4, 4]);
+        let (tx, events) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread_factory = Arc::clone(&factory);
+        let heartbeat = Arc::new(RemapHeartbeat::new());
+        let thread_heartbeat = Arc::clone(&heartbeat);
+        let join = std::thread::spawn(move || {
+            let mut sink = RecordingSink::default();
+            scan_gkeys(ScanSession {
+                factory: &thread_factory,
+                control_path: "control",
+                candidates: &candidates,
+                tx: &tx,
+                stop: &thread_stop,
+                actions: Some(actions),
+                sink: &mut sink,
+                heartbeat: &thread_heartbeat,
+            });
+        });
+
+        assert_eq!(next_event(&events).gkey, Some(GkeyState::RemapStarted));
+        let before = heartbeat.last_beat_ms();
+        std::thread::sleep(Duration::from_millis(350));
+        assert!(
+            heartbeat.last_beat_ms() > before,
+            "an idle, timeout-only loop must still beat"
+        );
+        assert!(
+            heartbeat.age().unwrap() < Duration::from_millis(500),
+            "the heartbeat must stay fresh while the thread is alive: {:?}",
+            heartbeat.age()
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(next_event(&events).gkey, Some(GkeyState::RemapStopped));
+        join.join().unwrap();
+        assert!(
+            heartbeat.exit_reason().is_some(),
+            "a thread that ends must record why"
+        );
+        assert!(heartbeat.stopped_age().is_some());
+    }
+
+    /// A panic anywhere in the scan thread must become a terminal
+    /// `RemapFailed` event with a reason, never silent death.
+    #[test]
+    fn a_panicking_scan_thread_still_reports_a_terminal_failure() {
+        let heartbeat = Arc::new(RemapHeartbeat::new());
+        let (tx, events) = std::sync::mpsc::channel();
+        let factory: TransportFactory = Arc::new(|_| panic!("injected control open panic"));
+        let actions: [GAction; 6] = std::array::from_fn(|_| GAction::Key { usage: 4 });
+        let join = spawn_scan(
+            factory,
+            "control".to_string(),
+            Vec::new(),
+            tx,
+            Arc::new(AtomicBool::new(false)),
+            Some(actions),
+            Arc::clone(&heartbeat),
+        );
+        join.join().expect("the panic is contained by catch_unwind");
+
+        let event = next_event(&events);
+        assert_eq!(event.gkey, Some(GkeyState::RemapFailed));
+        assert!(
+            event.message.contains("panicked"),
+            "the event must carry the panic reason: {}",
+            event.message
+        );
+        let reason = heartbeat.exit_reason().expect("a panic must be recorded");
+        assert!(reason.contains("panicked"), "{reason}");
+        assert!(heartbeat.stopped_age().is_some());
     }
 
     /// The probe must commit to the Keyboard-role collection that declares
@@ -2180,17 +2455,20 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread_factory = Arc::clone(&factory);
+        let heartbeat = Arc::new(RemapHeartbeat::new());
+        let thread_heartbeat = Arc::clone(&heartbeat);
         let join = std::thread::spawn(move || {
             let mut sink = RecordingSink::default();
-            scan_gkeys(
-                &thread_factory,
-                "control",
-                &candidates,
-                &tx,
-                &thread_stop,
-                Some(actions),
-                &mut sink,
-            );
+            scan_gkeys(ScanSession {
+                factory: &thread_factory,
+                control_path: "control",
+                candidates: &candidates,
+                tx: &tx,
+                stop: &thread_stop,
+                actions: Some(actions),
+                sink: &mut sink,
+                heartbeat: &thread_heartbeat,
+            });
         });
 
         let event = next_event(&events);
@@ -2569,17 +2847,20 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread_factory = Arc::clone(&factory);
+        let heartbeat = Arc::new(RemapHeartbeat::new());
+        let thread_heartbeat = Arc::clone(&heartbeat);
         let join = std::thread::spawn(move || {
             let mut sink = RecordingSink::default();
-            scan_gkeys(
-                &thread_factory,
-                "control",
-                &candidates,
-                &tx,
-                &thread_stop,
-                Some(actions),
-                &mut sink,
-            );
+            scan_gkeys(ScanSession {
+                factory: &thread_factory,
+                control_path: "control",
+                candidates: &candidates,
+                tx: &tx,
+                stop: &thread_stop,
+                actions: Some(actions),
+                sink: &mut sink,
+                heartbeat: &thread_heartbeat,
+            });
         });
 
         let event = next_event(&events);
