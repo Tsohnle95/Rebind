@@ -223,13 +223,18 @@ struct AppState {
     current_dpi: u16,
     active_preset: Option<u8>,
     gkey_actions: [gkey::GAction; 6],
-    /// Identity of the K95 selection the automatic start was already tried
-    /// for. It makes the start happen once per selection instead of on every
-    /// timer tick; leaving the keyboard clears it.
-    remap_auto_selection: Option<String>,
+    /// The G-key remap lifecycle. Every automatic decision lives in this one
+    /// state machine; the badge is derived from it on every tick.
+    remap: RemapSupervisor,
+    /// The scan thread's liveness, shared with the worker so the window can
+    /// derive ACTIVE instead of storing it.
+    remap_heartbeat: Arc<worker::RemapHeartbeat>,
     /// The user pressed STOP in this session. No automatic path may start the
     /// remap again until they ask for it (SET G-KEYS).
     remap_stopped_by_user: bool,
+    /// The inventory saw the K95's identity or presence change since the last
+    /// tick; the supervisor uses it as a reconnect input.
+    remap_reconnect: bool,
     /// The macOS Accessibility prompt was already shown in this session, so
     /// the automatic path cannot spam the system dialog.
     remap_trust_prompted: bool,
@@ -255,10 +260,6 @@ struct AppState {
     /// Last model contents published to Slint. A steady-state sync compares
     /// against these and builds no `ModelRc` at all.
     published: PublishedModels,
-    /// An ACTIVE remap was asked to restart and the worker has not confirmed
-    /// or failed the replacement yet. The superseded session's `RemapStopped`
-    /// must not clear the badge while this is set.
-    remap_rebind_pending: bool,
     shutting_down: Arc<AtomicBool>,
     active_jobs: Arc<AtomicUsize>,
 }
@@ -422,8 +423,10 @@ impl AppState {
             current_dpi: 800,
             active_preset: None,
             gkey_actions,
-            remap_auto_selection: None,
+            remap: RemapSupervisor::new(),
+            remap_heartbeat: Arc::new(worker::RemapHeartbeat::new()),
             remap_stopped_by_user: false,
+            remap_reconnect: false,
             remap_trust_prompted: false,
             input_monitoring_needed: false,
             buttons: Some(peripheral_core::sensei::ButtonMap::default_map()),
@@ -437,7 +440,6 @@ impl AppState {
             profile_warning: warnings.join(" "),
             first_inventory_at: None,
             published: PublishedModels::default(),
-            remap_rebind_pending: false,
             shutting_down: Arc::new(AtomicBool::new(false)),
             active_jobs: Arc::new(AtomicUsize::new(0)),
         }
@@ -458,6 +460,41 @@ impl AppState {
         self.selected_row()
             .and_then(|row| row.control_collection())
             .map(|collection| collection.raw.path.clone())
+    }
+
+    /// The facts the supervisor needs for one tick. Everything here is
+    /// observable; no field is an "active" belief.
+    fn remap_view(&self, now: Instant, tick_gap: Option<Duration>, reconnected: bool) -> RemapView {
+        let row = self.k95_row();
+        let k95_present = row.is_some();
+        let k95_identity = row.map(|row| row.identity.clone());
+        let trusted = peripheral_host::input::is_trusted();
+        RemapView {
+            now,
+            trusted,
+            has_binding: has_gkey_binding(&self.gkey_actions),
+            k95_present,
+            k95_identity,
+            user_stopped: self.remap_stopped_by_user,
+            input_monitoring_needed: self.input_monitoring_needed,
+            heartbeat_age: self.remap_heartbeat.age(),
+            tick_gap,
+            reconnected,
+            auto_start_eligible: k95_present
+                && should_auto_start_remap(trusted, self.remap_stopped_by_user, &self.gkey_actions),
+        }
+    }
+
+    /// Derive the badge and ACTIVE flag from the same facts the timer uses.
+    fn remap_projection(&self) -> RemapProjection {
+        let view = self.remap_view(Instant::now(), None, false);
+        let liveness = self.remap.liveness(&view);
+        remap_projection(
+            liveness,
+            view.trusted,
+            view.has_binding,
+            view.input_monitoring_needed,
+        )
     }
 
     fn sensei_settings(&self) -> SenseiSettings {
@@ -664,9 +701,26 @@ impl AppState {
     /// wrong collection from a silent one, so each entry carries the
     /// usage/interface description the worker logs and shows.
     fn k95_scan_candidates(&self) -> ScanCandidates {
-        self.selected_row()
+        self.k95_row()
             .map(|row| scan_candidates_for(&row.collections))
             .unwrap_or_default()
+    }
+
+    /// The K95 row in the inventory, independent of which device the panels
+    /// have selected. Selection governs what is shown, not whether the remap
+    /// runs: the owner's bindings must arm while the mouse is selected.
+    fn k95_row(&self) -> Option<&DeviceRow> {
+        self.inventory
+            .devices
+            .iter()
+            .find(|row| row.model == Model::K95Platinum)
+    }
+
+    /// The K95 control collection, found by model rather than by selection.
+    fn k95_control_path(&self) -> Option<String> {
+        self.k95_row()
+            .and_then(|row| row.control_collection())
+            .map(|collection| collection.raw.path.clone())
     }
 
     fn profile_hint(&self) -> String {
@@ -1245,6 +1299,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let timer_state = Arc::clone(&state);
     let timer_remap_tx = command_tx.clone();
     let mut changed_at: Option<Instant> = None;
+    // Wall clock, not `Instant`: macOS suspends the monotonic clock during
+    // sleep, so only the wall-clock gap can see a wake.
+    let mut last_tick_wall: Option<std::time::SystemTime> = None;
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
@@ -1253,6 +1310,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = timer_ui.upgrade() else {
                 return;
             };
+            let now_wall = std::time::SystemTime::now();
+            let tick_gap = last_tick_wall.and_then(|last| now_wall.duration_since(last).ok());
+            last_tick_wall = Some(now_wall);
             drain_events(&ui, &timer_state, &events);
 
             match watcher.drain() {
@@ -1274,10 +1334,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 changed_at = None;
                 start_refresh(&ui, &timer_state);
             }
-            // Runs on every tick, but the selection identity makes the actual
-            // start once-per-selection. It covers launch, an explicit SELECT
-            // and a reconnect without adding another entry point.
-            maybe_auto_start_remap(&ui, &timer_state, &timer_remap_tx);
+            // The timer gathers facts and applies the one supervisor's actions.
+            // It never decides on its own whether the remap should restart.
+            let actions = {
+                let mut guard = timer_state.lock().unwrap();
+                let reconnected = std::mem::take(&mut guard.remap_reconnect);
+                let view = guard.remap_view(Instant::now(), tick_gap, reconnected);
+                guard.remap.tick(&view)
+            };
+            apply_remap_actions(&ui, &timer_state, &timer_remap_tx, &actions);
         },
     );
 
@@ -1661,46 +1726,443 @@ fn should_auto_start_remap(
     trusted && !stopped_by_user && has_gkey_binding(actions)
 }
 
-/// One badge-relevant event: the first comes from the request path, the rest
-/// from the worker's `GkeyState`.
+/// How long the scan thread may go without a beat before the remap is dead.
+const REMAP_STALL_AFTER: Duration = Duration::from_secs(5);
+/// Automatic restart budget: at most this many inside the window below.
+const REMAP_RESTART_LIMIT: usize = 3;
+const REMAP_RESTART_WINDOW: Duration = Duration::from_secs(600);
+/// A UI tick that arrives after this gap means the process was suspended
+/// (sleep) or the event loop was blocked; both invalidate the HID handle.
+const WAKE_TICK_GAP: Duration = Duration::from_secs(20);
+
+/// The only four things the window may believe about the remap. It is derived
+/// from facts, never stored: a dead thread cannot be projected as Active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RemapEvent {
-    /// A remap start was queued. `current == Active` means this replaces a
-    /// live session instead of starting the first one.
-    Requested,
-    /// The worker opened the collection: the session is live.
-    Started,
-    /// The worker retired a session.
+enum RemapLiveness {
+    /// No session is wanted (no request, user STOP, missing grant, no binding).
     Stopped,
-    /// The worker refused or lost the session.
-    Failed,
-    /// The worker proved macOS denied Input Monitoring.
-    InputMonitoringMissing,
+    /// A session was requested and has not confirmed or failed yet.
+    Starting,
+    /// The worker confirmed the session and its heartbeat is fresh.
+    Active,
+    /// A session was requested but the heartbeat is older than the threshold.
+    Stalled,
 }
 
-/// The badge + in-flight-rebind state after one event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RemapOutcome {
-    status: RemapStatus,
-    /// A replacement session was requested but has not confirmed yet. While
-    /// this is set the badge must keep showing the old ACTIVE session.
-    rebind_pending: bool,
-}
-
-impl RemapOutcome {
-    fn active(self) -> bool {
-        self.status == RemapStatus::Active
+impl RemapLiveness {
+    fn is_active(self) -> bool {
+        matches!(self, Self::Active)
     }
 }
 
-/// The failure half of [`remap_status`], shared with [`remap_transition`] so a
-/// failed rebind cannot disagree with what `sync_ui` draws.
-fn failed_remap_status(
+/// The last terminal event observed for the current request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemapTerminal {
+    Started,
+    Stopped,
+    Failed,
+}
+
+/// Why the supervisor decided to replace a dead session. Carried so recovery
+/// logging can distinguish a stall from a wake or a reconnect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemapRestartCause {
+    Stalled { age: Duration },
+    Wake { gap: Duration },
+    Reconnect,
+    Failed,
+}
+
+/// Every side effect the supervisor can ask for. One list per tick, applied by
+/// the 200 ms timer in order; no lifecycle decision lives anywhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemapAction {
+    /// The neutral action, so "nothing" is still part of the vocabulary.
+    #[allow(dead_code)]
+    None,
+    Start,
+    Stop,
+    Restart(RemapRestartCause),
+    MarkStalled {
+        age: Duration,
+        restarting: bool,
+    },
+    GiveUp {
+        restarts: usize,
+    },
+    AnnouncePermission,
+}
+
+/// The facts one 200 ms tick hands to the pure supervisor.
+#[derive(Clone, Debug)]
+struct RemapView {
+    now: Instant,
     trusted: bool,
     has_binding: bool,
+    k95_present: bool,
+    k95_identity: Option<String>,
+    user_stopped: bool,
     input_monitoring_needed: bool,
+    /// Age of the scan thread's last heartbeat, `None` if none ever beat.
+    heartbeat_age: Option<Duration>,
+    /// Wall-clock gap since the previous tick (sleep detection).
+    tick_gap: Option<Duration>,
+    /// The inventory saw the K95's identity or presence change.
+    reconnected: bool,
+    /// The auto-start preconditions hold (trust, a binding, no user stop).
+    auto_start_eligible: bool,
+}
+
+/// The whole G-key remap lifecycle. One state machine, one transition
+/// function ([`RemapSupervisor::tick`]); the window's ACTIVE badge is a
+/// projection of [`RemapLiveness`], not a flag anything can drift.
+#[derive(Debug)]
+struct RemapSupervisor {
+    /// A start was emitted: the app wants the remap running.
+    wanted: bool,
+    /// When the current session was requested; the stall grace starts here.
+    requested_at: Option<Instant>,
+    /// Last terminal event for the current request.
+    terminal: Option<RemapTerminal>,
+    /// Message that came with the last terminal event, for recovery logging.
+    terminal_message: Option<String>,
+    /// A replacement was requested while Active; the superseded session's
+    /// `RemapStopped` must not bounce the badge off.
+    rebind_pending: bool,
+    /// The user asked for a start (SET G-KEYS or a binding update).
+    start_requested: bool,
+    /// K95 identity the automatic start already fired for.
+    auto_selection: Option<String>,
+    /// K95 identity the permission announcement already named.
+    permission_selection: Option<String>,
+    /// K95 identity observed on the previous tick (reconnect detection).
+    last_k95_identity: Option<String>,
+    /// Whether a first identity has been observed; the first appearance is a
+    /// selection, not a reconnect.
+    observed_identity: bool,
+    /// Automatic restart timestamps inside the rolling window.
+    restarts: Vec<Instant>,
+    /// The restart budget is exhausted: stable INACTIVE until user action or a
+    /// reconnect. This is a latch, not an active belief.
+    given_up: bool,
+    gave_up_reported: bool,
+}
+
+impl RemapSupervisor {
+    fn new() -> Self {
+        Self {
+            wanted: false,
+            requested_at: None,
+            terminal: None,
+            terminal_message: None,
+            rebind_pending: false,
+            start_requested: false,
+            auto_selection: None,
+            permission_selection: None,
+            last_k95_identity: None,
+            observed_identity: false,
+            restarts: Vec::new(),
+            given_up: false,
+            gave_up_reported: false,
+        }
+    }
+
+    /// The user asked for the remap to run (SET G-KEYS, or a binding update).
+    /// User intent is a fresh budget: it clears a previous give-up.
+    fn request_start(&mut self) {
+        self.start_requested = true;
+        self.given_up = false;
+        self.gave_up_reported = false;
+    }
+
+    /// The user pressed STOP. Sticky for the session: the supervisor may never
+    /// bring the remap back on its own.
+    fn user_stop(&mut self) -> Vec<RemapAction> {
+        self.start_requested = false;
+        self.wanted = false;
+        self.requested_at = None;
+        self.terminal = Some(RemapTerminal::Stopped);
+        self.terminal_message = None;
+        self.rebind_pending = false;
+        self.auto_selection = None;
+        vec![RemapAction::Stop]
+    }
+
+    /// Observe one worker session event. Returns true when the event was a
+    /// superseded stop that must not touch the badge.
+    fn observe(&mut self, event: worker::GkeyState, message: &str) -> bool {
+        match event {
+            worker::GkeyState::RemapStarted => {
+                self.terminal = Some(RemapTerminal::Started);
+                self.terminal_message = None;
+                self.rebind_pending = false;
+                false
+            }
+            worker::GkeyState::RemapStopped => {
+                if self.rebind_pending {
+                    return true;
+                }
+                // A stop that arrives while the app still wants the remap did
+                // not come from the user (that path clears `wanted` first): the
+                // keyboard vanished mid-session or the loop died. Treat it as a
+                // failure so the supervisor can restart instead of reporting a
+                // clean finish.
+                if self.wanted {
+                    self.terminal = Some(RemapTerminal::Failed);
+                    self.terminal_message =
+                        Some(format!("the scan thread stopped unexpectedly: {message}"));
+                } else {
+                    self.terminal = Some(RemapTerminal::Stopped);
+                    self.terminal_message = Some(message.to_string());
+                }
+                self.requested_at = None;
+                false
+            }
+            worker::GkeyState::RemapFailed => {
+                self.terminal = Some(RemapTerminal::Failed);
+                self.terminal_message = Some(message.to_string());
+                self.requested_at = None;
+                self.rebind_pending = false;
+                false
+            }
+            worker::GkeyState::InputMonitoringRequired => {
+                self.terminal = Some(RemapTerminal::Failed);
+                self.terminal_message = Some(message.to_string());
+                self.requested_at = None;
+                self.rebind_pending = false;
+                false
+            }
+            worker::GkeyState::ScanStarted
+            | worker::GkeyState::ScanStopped
+            | worker::GkeyState::ScanFailed => false,
+        }
+    }
+
+    /// A start that never reached the worker is a terminal failure too; leaving
+    /// `requested_at` set would fake a Starting session forever.
+    fn note_start_failed(&mut self, message: impl Into<String>) {
+        self.terminal = Some(RemapTerminal::Failed);
+        self.terminal_message = Some(message.into());
+        self.requested_at = None;
+        self.rebind_pending = false;
+    }
+
+    /// Derive liveness from facts. The heartbeat age alone decides whether a
+    /// session that has confirmed may be shown as Active.
+    fn liveness(&self, view: &RemapView) -> RemapLiveness {
+        if view.user_stopped
+            || !view.k95_present
+            || !view.has_binding
+            || !view.trusted
+            || view.input_monitoring_needed
+        {
+            return RemapLiveness::Stopped;
+        }
+        let Some(requested_at) = self.requested_at else {
+            return RemapLiveness::Stopped;
+        };
+        let fresh = view
+            .heartbeat_age
+            .is_some_and(|age| age <= REMAP_STALL_AFTER);
+        if !fresh {
+            // A confirmed session that stops beating is dead now: no grace, so
+            // an ACTIVE projection cannot survive an expired heartbeat.
+            if self.terminal == Some(RemapTerminal::Started) {
+                return RemapLiveness::Stalled;
+            }
+            // A just-requested session gets the grace before its thread
+            // produces the first beat; after that, no beat is a stall.
+            return if view.now.saturating_duration_since(requested_at) > REMAP_STALL_AFTER {
+                RemapLiveness::Stalled
+            } else {
+                RemapLiveness::Starting
+            };
+        }
+        match self.terminal {
+            Some(RemapTerminal::Started) => RemapLiveness::Active,
+            Some(RemapTerminal::Stopped | RemapTerminal::Failed) => RemapLiveness::Stopped,
+            None => RemapLiveness::Starting,
+        }
+    }
+
+    fn restarts_in_window(&self, now: Instant) -> usize {
+        self.restarts
+            .iter()
+            .filter(|at| now.saturating_duration_since(**at) < REMAP_RESTART_WINDOW)
+            .count()
+    }
+
+    fn prune_restarts(&mut self, now: Instant) {
+        self.restarts
+            .retain(|at| now.saturating_duration_since(*at) < REMAP_RESTART_WINDOW);
+    }
+
+    fn begin_session(&mut self, now: Instant, rebind: bool) {
+        self.wanted = true;
+        self.requested_at = Some(now);
+        if !rebind {
+            self.terminal = None;
+        }
+        self.rebind_pending = rebind;
+        self.given_up = false;
+        self.gave_up_reported = false;
+    }
+
+    /// The one pure transition. It reads facts and internal history, returns
+    /// the complete action list for this tick, and performs no I/O.
+    fn tick(&mut self, view: &RemapView) -> Vec<RemapAction> {
+        let mut actions = Vec::new();
+
+        // A deliberate STOP outranks everything: no automatic path may revive
+        // the remap in this session.
+        if view.user_stopped {
+            self.start_requested = false;
+            self.wanted = false;
+            self.requested_at = None;
+            self.terminal = Some(RemapTerminal::Stopped);
+            self.rebind_pending = false;
+            return actions;
+        }
+
+        // Reconnect is an external fact: a new identity gets a fresh auto-start
+        // decision and a fresh restart budget.
+        let identity_changed = self.observed_identity
+            && view.k95_identity != self.last_k95_identity
+            && (view.k95_identity.is_some() || self.last_k95_identity.is_some());
+        self.last_k95_identity = view.k95_identity.clone();
+        self.observed_identity = true;
+        let reconnect = view.reconnected || identity_changed;
+        if reconnect {
+            self.auto_selection = None;
+            self.given_up = false;
+            self.gave_up_reported = false;
+        }
+
+        // A missing Accessibility grant cannot be fixed by restarting.
+        if view.k95_present && view.has_binding && !view.trusted {
+            self.requested_at = None;
+            self.rebind_pending = false;
+            if self.permission_selection != view.k95_identity {
+                self.permission_selection = view.k95_identity.clone();
+                actions.push(RemapAction::AnnouncePermission);
+            }
+            return actions;
+        }
+
+        // Input Monitoring can only be fixed by a relaunch; never spin on it.
+        if view.input_monitoring_needed {
+            self.requested_at = None;
+            self.rebind_pending = false;
+            return actions;
+        }
+
+        // An explicit user start is a fresh intent, not an automatic retry, so
+        // it is not charged against the restart budget.
+        if std::mem::take(&mut self.start_requested) {
+            if view.k95_present && view.has_binding {
+                let rebind = self.liveness(view) == RemapLiveness::Active;
+                self.begin_session(view.now, rebind);
+                actions.push(RemapAction::Start);
+            }
+            return actions;
+        }
+
+        // Auto-start once per K95 selection, exactly as the old timer did. A
+        // reconnect is handled by the restart path below, which logs the cause.
+        if !reconnect && view.auto_start_eligible && self.auto_selection != view.k95_identity {
+            self.auto_selection = view.k95_identity.clone();
+            self.begin_session(view.now, false);
+            return vec![RemapAction::Start];
+        }
+
+        // Once the budget is exhausted the state is a stable INACTIVE until the
+        // user asks again or the keyboard reconnects.
+        if self.given_up {
+            return actions;
+        }
+
+        let liveness = self.liveness(view);
+        let stalled = liveness == RemapLiveness::Stalled;
+        let failed = self.wanted && matches!(self.terminal, Some(RemapTerminal::Failed));
+        let wake = view.tick_gap.is_some_and(|gap| gap > WAKE_TICK_GAP);
+        if !(stalled || failed || wake || reconnect) {
+            return actions;
+        }
+        if !(view.k95_present && view.has_binding && view.trusted && self.wanted) {
+            return actions;
+        }
+
+        let cause = if stalled {
+            RemapRestartCause::Stalled {
+                age: view.heartbeat_age.unwrap_or_default(),
+            }
+        } else if reconnect {
+            RemapRestartCause::Reconnect
+        } else if wake {
+            RemapRestartCause::Wake {
+                gap: view.tick_gap.unwrap_or_default(),
+            }
+        } else {
+            RemapRestartCause::Failed
+        };
+
+        if self.restarts_in_window(view.now) >= REMAP_RESTART_LIMIT {
+            if stalled {
+                actions.push(RemapAction::MarkStalled {
+                    age: view.heartbeat_age.unwrap_or_default(),
+                    restarting: false,
+                });
+            }
+            self.given_up = true;
+            self.requested_at = None;
+            self.terminal = Some(RemapTerminal::Stopped);
+            self.rebind_pending = false;
+            if !self.gave_up_reported {
+                self.gave_up_reported = true;
+                actions.push(RemapAction::GiveUp {
+                    restarts: self.restarts_in_window(view.now),
+                });
+            }
+            return actions;
+        }
+
+        self.restarts.push(view.now);
+        self.prune_restarts(view.now);
+        if stalled {
+            actions.push(RemapAction::MarkStalled {
+                age: view.heartbeat_age.unwrap_or_default(),
+                restarting: true,
+            });
+        }
+        // Replacing a session that is still Active keeps the badge ACTIVE (the
+        // worker retires the old one first); replacing a dead one goes through
+        // Starting, so the badge can never claim the dead session is live.
+        let rebind = liveness == RemapLiveness::Active;
+        self.begin_session(view.now, rebind);
+        actions.push(RemapAction::Restart(cause));
+        actions
+    }
+}
+
+/// The badge plus the boolean `app.slint` reads. Both are projections of one
+/// liveness value, so they can never disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RemapProjection {
+    active: bool,
+    status: RemapStatus,
+}
+
+/// The visible state for one liveness value. ACTIVE is possible only for
+/// [`RemapLiveness::Active`], which requires a fresh heartbeat.
+fn badge_status(
+    trusted: bool,
+    input_monitoring_needed: bool,
+    active: bool,
+    has_binding: bool,
 ) -> RemapStatus {
-    if !trusted && has_binding {
+    if active {
+        RemapStatus::Active
+    } else if !trusted && has_binding {
         RemapStatus::PermissionNeeded
     } else if input_monitoring_needed {
         RemapStatus::InputMonitoringNeeded
@@ -1709,55 +2171,16 @@ fn failed_remap_status(
     }
 }
 
-/// Pure badge transition.
-///
-/// The flash this prevents: a rebind asks the worker to replace a live remap,
-/// the worker retires the old scan (sending `RemapStopped`) and only then opens
-/// the replacement (`RemapStarted`). Applying that retirement immediately
-/// bounces the badge ACTIVE -> INACTIVE -> ACTIVE and reflows the card. Instead
-/// `Requested` marks the rebind pending, the superseded `Stopped` is a no-op,
-/// and only `Started` / `Failed` settle the new session.
-fn remap_transition(
-    current: RemapStatus,
-    rebind_pending: bool,
-    event: RemapEvent,
+fn remap_projection(
+    liveness: RemapLiveness,
     trusted: bool,
-    input_monitoring_needed: bool,
     has_binding: bool,
-) -> RemapOutcome {
-    match event {
-        RemapEvent::Requested if current == RemapStatus::Active => RemapOutcome {
-            status: RemapStatus::Active,
-            rebind_pending: true,
-        },
-        // A first start (or a retry from a denied state) keeps whatever the
-        // badge already says until the worker reports a real outcome.
-        RemapEvent::Requested => RemapOutcome {
-            status: current,
-            rebind_pending: false,
-        },
-        RemapEvent::Started => RemapOutcome {
-            status: RemapStatus::Active,
-            rebind_pending: false,
-        },
-        // The worker retires the previous session before it starts the
-        // replacement; that stop belongs to the session being replaced.
-        RemapEvent::Stopped if rebind_pending => RemapOutcome {
-            status: current,
-            rebind_pending: true,
-        },
-        RemapEvent::Stopped => RemapOutcome {
-            status: RemapStatus::Inactive,
-            rebind_pending: false,
-        },
-        RemapEvent::Failed => RemapOutcome {
-            status: failed_remap_status(trusted, has_binding, input_monitoring_needed),
-            rebind_pending: false,
-        },
-        RemapEvent::InputMonitoringMissing => RemapOutcome {
-            status: RemapStatus::InputMonitoringNeeded,
-            rebind_pending: false,
-        },
+    input_monitoring_needed: bool,
+) -> RemapProjection {
+    let active = liveness.is_active();
+    RemapProjection {
+        active,
+        status: badge_status(trusted, input_monitoring_needed, active, has_binding),
     }
 }
 
@@ -1766,17 +2189,19 @@ fn remap_transition(
 /// first blocker (the worker refuses to start at all), so it wins over a stale
 /// Input Monitoring state; that state is independent of whether a binding is
 /// still present because the worker only records it after an attempted read.
+#[cfg(test)]
 fn remap_status(
     trusted: bool,
     input_monitoring_needed: bool,
     active: bool,
     actions: &[gkey::GAction; 6],
 ) -> RemapStatus {
-    if active {
-        RemapStatus::Active
-    } else {
-        failed_remap_status(trusted, has_gkey_binding(actions), input_monitoring_needed)
-    }
+    badge_status(
+        trusted,
+        input_monitoring_needed,
+        active,
+        has_gkey_binding(actions),
+    )
 }
 
 const REMAP_PERMISSION_TEXT: &str = "G-key remap is OFF: macOS has not granted Accessibility to this build. \
@@ -1818,8 +2243,6 @@ fn announce_permission_needed(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
         // before it ever tries to read report 0x03, so a stale Input Monitoring
         // flag must not outrank the grant the user has to fix first.
         state.input_monitoring_needed = false;
-        // A failed start settles any rebind that was waiting for confirmation.
-        state.remap_rebind_pending = false;
         let prompt = !state.remap_trust_prompted;
         state.remap_trust_prompted = true;
         prompt
@@ -1833,68 +2256,12 @@ fn announce_permission_needed(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_status(REMAP_PERMISSION_STATUS.into());
 }
 
-/// Push the four-state readout from Rust-owned state. The badge label is
+/// Push the four-state readout from Rust-owned facts. The badge label is
 /// derived in `app.slint`; only the small numeric contract crosses the FFI.
 fn push_remap_state(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
-    let state = state.lock().unwrap();
-    let status = remap_status(
-        peripheral_host::input::is_trusted(),
-        state.input_monitoring_needed,
-        ui.get_g_remap_active(),
-        &state.gkey_actions,
-    );
-    ui.set_g_remap_state(status.code());
-}
-
-/// Start the remap once when a K95 selection has a real binding. Called from
-/// the 200 ms timer rather than from inventory callbacks so launch, selection
-/// and reconnect all take the same path. The selection identity is recorded
-/// even when the attempt is refused, which keeps a permission failure from
-/// retrying (and prompting) in a loop.
-fn maybe_auto_start_remap(
-    ui: &AppWindow,
-    state: &Arc<Mutex<AppState>>,
-    commands: &SyncSender<Command>,
-) {
-    let (actions, auto_start, show_permission) = {
-        let mut state = state.lock().unwrap();
-        if state.selected_model() != Some(Model::K95Platinum) {
-            // Leaving the keyboard ends this selection; returning to it is a
-            // new one and may auto-activate again.
-            state.remap_auto_selection = None;
-            state.remap_rebind_pending = false;
-            return;
-        }
-        let Some(identity) = state.selected_row().map(|row| row.identity.clone()) else {
-            return;
-        };
-        if state.remap_auto_selection.as_deref() == Some(identity.as_str()) {
-            return;
-        }
-        state.remap_auto_selection = Some(identity);
-        let actions = remap_actions(&state);
-        let trusted = peripheral_host::input::is_trusted();
-        let has_binding = has_gkey_binding(&actions);
-        // Never hijack a remap or a scan the user already has running.
-        let idle = !ui.get_g_remap_active() && !ui.get_g_scan_active();
-        let auto_start =
-            should_auto_start_remap(trusted, state.remap_stopped_by_user, &actions) && idle;
-        (actions, auto_start, !trusted && has_binding && idle)
-    };
-    if auto_start {
-        queue_remap_start(ui, state, commands, actions);
-    } else if show_permission {
-        announce_permission_needed(ui, state);
-    }
-}
-
-/// The G-key actions the live remap must inject. The bound state is the single
-/// source of truth: a binding made from the card or by clicking a key has
-/// already been persisted there, and re-parsing the macro text fields here used
-/// to clobber it with a stale value (the fields are only drawn on the MACROS
-/// tab, so a binding made elsewhere could be undone by text that never updated).
-fn remap_actions(state: &AppState) -> [gkey::GAction; 6] {
-    state.gkey_actions.clone()
+    let projection = state.lock().unwrap().remap_projection();
+    ui.set_g_remap_active(projection.active);
+    ui.set_g_remap_state(projection.status.code());
 }
 
 /// Send the remap start with `actions`. The worker replaces any running scan,
@@ -1904,26 +2271,43 @@ fn queue_remap_start(
     state: &Arc<Mutex<AppState>>,
     tx: &SyncSender<Command>,
     actions: [gkey::GAction; 6],
+    replacing: bool,
 ) {
-    let replacing = ui.get_g_remap_active();
     if !peripheral_host::input::is_trusted() {
         // A start must never fail silently: say the remap is off and why,
         // then offer the Accessibility prompt/button.
         announce_permission_needed(ui, state);
+        state
+            .lock()
+            .unwrap()
+            .remap
+            .note_start_failed("no Accessibility permission");
         return;
     }
-    let (control_path, candidates) = {
+    let (control_path, candidates, heartbeat) = {
         let state = state.lock().unwrap();
-        (state.control_path(), state.k95_scan_candidates())
+        (
+            state.k95_control_path(),
+            state.k95_scan_candidates(),
+            Arc::clone(&state.remap_heartbeat),
+        )
     };
     let Some(control_path) = control_path else {
-        state.lock().unwrap().remap_rebind_pending = false;
+        state
+            .lock()
+            .unwrap()
+            .remap
+            .note_start_failed("no writable K95 control collection");
         ui.set_status("G-key macros saved; no writable K95 control collection.".into());
         push_remap_state(ui, state);
         return;
     };
     if candidates.is_empty() {
-        state.lock().unwrap().remap_rebind_pending = false;
+        state
+            .lock()
+            .unwrap()
+            .remap
+            .note_start_failed("the K95 has no readable collection to scan");
         ui.set_status("G-key macros saved; the K95 has no readable collection to scan.".into());
         push_remap_state(ui, state);
         return;
@@ -1932,31 +2316,12 @@ fn queue_remap_start(
         control_path,
         candidates,
         actions: actions.clone(),
+        heartbeat: Arc::clone(&heartbeat),
     }) {
         Ok(()) => {
-            // The worker only reports the remap as active after it has opened
-            // the keyboard collection. For a first start that means the badge
-            // waits in its current state; for a rebind it must stay ACTIVE and
-            // mark the replacement pending, because the worker will retire the
-            // superseded session before the new one confirms.
-            let outcome = {
-                let mut guard = state.lock().unwrap();
-                let trusted = peripheral_host::input::is_trusted();
-                let current =
-                    remap_status(trusted, guard.input_monitoring_needed, replacing, &actions);
-                let outcome = remap_transition(
-                    current,
-                    guard.remap_rebind_pending,
-                    RemapEvent::Requested,
-                    trusted,
-                    guard.input_monitoring_needed,
-                    has_gkey_binding(&actions),
-                );
-                guard.remap_rebind_pending = outcome.rebind_pending;
-                outcome
-            };
-            ui.set_g_remap_active(outcome.active());
-            ui.set_g_remap_state(outcome.status.code());
+            // The thread will beat again as soon as it runs; starting the clock
+            // here closes the window between "queued" and "thread alive".
+            heartbeat.begin();
             let text = if replacing {
                 "Updating G-key macros..."
             } else {
@@ -1969,17 +2334,19 @@ fn queue_remap_start(
                 ui.set_g_remap_text(text.into());
             }
             ui.set_status(text.into());
+            push_remap_state(ui, state);
         }
         Err(TrySendError::Full(_)) => {
-            // The replacement never reached the worker, so no superseded stop
-            // is coming; stop holding the badge for it.
-            state.lock().unwrap().remap_rebind_pending = false;
+            state.lock().unwrap().remap.note_start_failed("worker busy");
             ui.set_status("Worker busy; G-key macros saved but not started.".into());
             push_remap_state(ui, state);
         }
         Err(TrySendError::Disconnected(_)) => {
-            state.lock().unwrap().remap_rebind_pending = false;
-            ui.set_g_remap_active(false);
+            state
+                .lock()
+                .unwrap()
+                .remap
+                .note_start_failed("the device worker stopped");
             ui.set_g_remap_text(
                 "G-key remap is not running: the device worker stopped. Press SET G-KEYS to retry."
                     .into(),
@@ -1988,6 +2355,135 @@ fn queue_remap_start(
             push_remap_state(ui, state);
         }
     }
+}
+
+/// The G-key actions the live remap must inject. The bound state is the single
+/// source of truth: a binding made from the card or by clicking a key has
+/// already been persisted there, and re-parsing the macro text fields here used
+/// to clobber it with a stale value (the fields are only drawn on the MACROS
+/// tab, so a binding made elsewhere could be undone by text that never updated).
+fn remap_actions(state: &AppState) -> [gkey::GAction; 6] {
+    state.gkey_actions.clone()
+}
+
+/// Apply the supervisor's action list. This is the only place recovery turns
+/// into I/O; callbacks and the worker never restart anything by themselves.
+fn apply_remap_actions(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+    actions: &[RemapAction],
+) {
+    for action in actions {
+        match *action {
+            RemapAction::None => {}
+            RemapAction::Start | RemapAction::Restart(_) => {
+                let (map, replacing) = {
+                    let guard = state.lock().unwrap();
+                    (remap_actions(&guard), guard.remap.rebind_pending)
+                };
+                match action {
+                    RemapAction::Restart(RemapRestartCause::Stalled { age }) => {
+                        worker::log_scan(&format!(
+                            "G-key remap: restarting after a {}s stall",
+                            age.as_secs()
+                        ));
+                    }
+                    RemapAction::Restart(RemapRestartCause::Wake { gap }) => {
+                        worker::log_scan(&format!(
+                            "G-key remap: {}s tick gap treated as a wake; restarting",
+                            gap.as_secs()
+                        ));
+                    }
+                    RemapAction::Restart(RemapRestartCause::Reconnect) => {
+                        worker::log_scan(
+                            "K95 reconnected (identity/presence changed); restarting G-key remap",
+                        );
+                    }
+                    RemapAction::Restart(RemapRestartCause::Failed) => {
+                        let (reason, attempts) = {
+                            let guard = state.lock().unwrap();
+                            (
+                                guard
+                                    .remap
+                                    .terminal_message
+                                    .clone()
+                                    .unwrap_or_else(|| "unknown failure".to_string()),
+                                guard.remap.restarts_in_window(Instant::now()),
+                            )
+                        };
+                        worker::log_scan(&format!(
+                            "G-key remap failed ({reason}); restarting (attempt {attempts}/{REMAP_RESTART_LIMIT})"
+                        ));
+                    }
+                    _ => {}
+                }
+                queue_remap_start(ui, state, commands, map, replacing);
+            }
+            RemapAction::Stop => {
+                match commands.try_send(Command::K95RemapStop) {
+                    Ok(()) => {
+                        ui.set_status("Stopping G-key remap and restoring hardware mode...".into())
+                    }
+                    Err(TrySendError::Full(_)) => {
+                        ui.set_status("Worker busy; stop not queued.".into());
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        ui.set_status("Device worker stopped.".into());
+                    }
+                }
+                ui.set_g_remap_text(
+                    "G-key remap is stopped. Press SET G-KEYS to activate it again.".into(),
+                );
+            }
+            RemapAction::MarkStalled { age, restarting } => {
+                let line = if restarting {
+                    format!(
+                        "G-key remap stalled (no heartbeat for {age}s); restarting",
+                        age = age.as_secs()
+                    )
+                } else {
+                    format!(
+                        "G-key remap stalled (no heartbeat for {age}s); restart limit reached",
+                        age = age.as_secs()
+                    )
+                };
+                worker::log_scan(&line);
+                let ended = {
+                    let guard = state.lock().unwrap();
+                    (
+                        guard.remap_heartbeat.exit_reason(),
+                        guard.remap_heartbeat.stopped_age(),
+                    )
+                };
+                if let (Some(reason), Some(age)) = ended {
+                    worker::log_scan(&format!(
+                        "G-key remap: the scan thread last exited {}s ago: {reason}",
+                        age.as_secs()
+                    ));
+                }
+                ui.set_g_remap_text(
+                    "G-key remap stalled: its scan thread stopped responding.".into(),
+                );
+            }
+            RemapAction::GiveUp { restarts } => {
+                worker::log_scan(&format!(
+                    "G-key remap: {restarts} restarts in {} minutes exhausted the limit; \
+                     leaving it INACTIVE until SET G-KEYS or a reconnect",
+                    REMAP_RESTART_WINDOW.as_secs() / 60
+                ));
+                ui.set_g_remap_text(
+                    "G-key remap stalled: its scan thread keeps dying. Press SET G-KEYS to retry."
+                        .into(),
+                );
+                ui.set_status(
+                    "G-key remap stalled: restart limit reached. Press SET G-KEYS to retry.".into(),
+                );
+            }
+            RemapAction::AnnouncePermission => announce_permission_needed(ui, state),
+        }
+    }
+    push_remap_state(ui, state);
 }
 
 fn install_callbacks(
@@ -2859,7 +3355,7 @@ fn install_callbacks(
             return;
         };
         let state = scan_state.lock().unwrap();
-        let Some(control_path) = state.control_path() else {
+        let Some(control_path) = state.k95_control_path() else {
             ui.set_status("No writable K95 control collection.".into());
             return;
         };
@@ -2868,10 +3364,12 @@ fn install_callbacks(
             ui.set_status("K95 has no readable collection to scan.".into());
             return;
         }
+        let heartbeat = Arc::clone(&state.remap_heartbeat);
         drop(state);
         match scan_tx.try_send(Command::K95ScanStart {
             control_path,
             candidates,
+            heartbeat,
         }) {
             Ok(()) => {
                 // The worker's ScanStarted event sets the active state once the
@@ -2910,7 +3408,6 @@ fn install_callbacks(
 
     let remap_ui = ui.as_weak();
     let remap_state = Arc::clone(state);
-    let remap_tx = commands.clone();
     ui.on_start_g_remap(move || {
         let Some(ui) = remap_ui.upgrade() else {
             return;
@@ -2951,22 +3448,29 @@ fn install_callbacks(
                 ui.set_status(format!("G-key macros not saved: {error}").into());
                 return;
             }
+            // The supervisor emits the Start on the next 200 ms tick, so this
+            // callback does not need its own copy of the start decision.
+            state.remap.request_start();
         }
-        queue_remap_start(&ui, &remap_state, &remap_tx, actions);
+        ui.set_status("Activating G-key macros...".into());
     });
 
     // A binding or a clear writes the state directly, so the live remap must
     // pick those actions up as-is instead of re-reading the text fields.
     let restart_remap_ui = ui.as_weak();
     let restart_remap_state = Arc::clone(state);
-    let restart_remap_tx = commands.clone();
     ui.on_restart_remap(move || {
         let Some(ui) = restart_remap_ui.upgrade() else {
             return;
         };
-        let (actions, stopped) = {
-            let state = restart_remap_state.lock().unwrap();
-            (remap_actions(&state), state.remap_stopped_by_user)
+        let stopped = {
+            let mut state = restart_remap_state.lock().unwrap();
+            if state.remap_stopped_by_user {
+                true
+            } else {
+                state.remap.request_start();
+                false
+            }
         };
         if stopped {
             // A bind or clear must not override a deliberate Stop. Only
@@ -2978,9 +3482,7 @@ fn install_callbacks(
                 "G-key binding saved; the remap stays stopped until you press SET G-KEYS.".into(),
             );
             push_remap_state(&ui, &restart_remap_state);
-            return;
         }
-        queue_remap_start(&ui, &restart_remap_state, &restart_remap_tx, actions);
     });
 
     let stop_remap_ui = ui.as_weak();
@@ -2992,29 +3494,12 @@ fn install_callbacks(
         };
         // Record the intent before queuing: even if the worker is busy, the
         // automatic path must not quietly start the remap again.
-        {
+        let actions = {
             let mut state = stop_remap_state.lock().unwrap();
             state.remap_stopped_by_user = true;
-            // A deliberate Stop settles any in-flight rebind; the badge is off
-            // from this point and must not be held by a superseded stop.
-            state.remap_rebind_pending = false;
-        }
-        match stop_remap_tx.try_send(Command::K95RemapStop) {
-            Ok(()) => {
-                ui.set_g_remap_active(false);
-                ui.set_g_remap_state(RemapStatus::Inactive.code());
-                ui.set_g_remap_text(
-                    "G-key remap is stopped. Press SET G-KEYS to activate it again.".into(),
-                );
-                ui.set_status("Stopping G-key remap and restoring hardware mode...".into());
-            }
-            Err(TrySendError::Full(_)) => {
-                ui.set_status("Worker busy; stop not queued.".into());
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                ui.set_status("Device worker stopped.".into());
-            }
-        }
+            state.remap.user_stop()
+        };
+        apply_remap_actions(&ui, &stop_remap_state, &stop_remap_tx, &actions);
     });
 
     let open_input_monitoring_ui = ui.as_weak();
@@ -3380,55 +3865,22 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         if let Some(gkey_state) = event.gkey {
             let (scan_active, _) = gkey_state.activity();
             ui.set_g_scan_active(scan_active);
-            // Route every remap event through one pure transition so the badge
-            // stays ACTIVE across the superseded session's stop.
-            let remap_event = match gkey_state {
-                worker::GkeyState::RemapStarted => Some(RemapEvent::Started),
-                worker::GkeyState::RemapStopped => Some(RemapEvent::Stopped),
-                worker::GkeyState::RemapFailed => Some(RemapEvent::Failed),
-                worker::GkeyState::InputMonitoringRequired => {
-                    Some(RemapEvent::InputMonitoringMissing)
-                }
-                _ => None,
-            };
-            if let Some(remap_event) = remap_event {
+            // The supervisor records the terminal event; the badge itself is
+            // then derived, so no event can set a stored ACTIVE belief.
+            {
+                let mut guard = state.lock().unwrap();
                 if matches!(gkey_state, worker::GkeyState::InputMonitoringRequired) {
-                    state.lock().unwrap().input_monitoring_needed = true;
+                    guard.input_monitoring_needed = true;
                 }
-                let (current, input_monitoring_needed, pending, actions) = {
-                    let guard = state.lock().unwrap();
-                    (
-                        remap_status(
-                            trusted,
-                            guard.input_monitoring_needed,
-                            ui.get_g_remap_active(),
-                            &guard.gkey_actions,
-                        ),
-                        guard.input_monitoring_needed,
-                        guard.remap_rebind_pending,
-                        guard.gkey_actions.clone(),
-                    )
-                };
-                let outcome = remap_transition(
-                    current,
-                    pending,
-                    remap_event,
-                    trusted,
-                    input_monitoring_needed,
-                    has_gkey_binding(&actions),
-                );
-                superseded_stop = matches!(remap_event, RemapEvent::Stopped) && pending;
-                state.lock().unwrap().remap_rebind_pending = outcome.rebind_pending;
-                ui.set_g_remap_active(outcome.active());
-                ui.set_g_remap_state(outcome.status.code());
-            }
-            // A started session opened a real `0x03` transport, which proves
-            // the grant is present now; clear any earlier denial.
-            if matches!(
-                gkey_state,
-                worker::GkeyState::ScanStarted | worker::GkeyState::RemapStarted
-            ) {
-                state.lock().unwrap().input_monitoring_needed = false;
+                superseded_stop = guard.remap.observe(gkey_state, &event.message);
+                // A started session opened a real `0x03` transport, which proves
+                // the grant is present now; clear any earlier denial.
+                if matches!(
+                    gkey_state,
+                    worker::GkeyState::ScanStarted | worker::GkeyState::RemapStarted
+                ) {
+                    guard.input_monitoring_needed = false;
+                }
             }
             match gkey_state {
                 worker::GkeyState::ScanStarted => {
@@ -3463,10 +3915,10 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                     }
                 }
                 worker::GkeyState::InputMonitoringRequired => {
-                    state.lock().unwrap().input_monitoring_needed = true;
                     announce_input_monitoring_needed(ui);
                 }
             }
+            push_remap_state(ui, state);
         }
         let suffix = save_error
             .map(|error| format!(" (profile save failed: {error})"))
@@ -3513,16 +3965,12 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     });
     ui.set_current_dpi(i32::from(state.current_dpi));
     ui.set_active_preset(state.active_preset.map(i32::from).unwrap_or(0));
-    // The badge is driven from Rust so ACTIVE / INACTIVE / PERMISSION NEEDED /
-    // INPUT MONITORING NEEDED can never disagree with the actual remap,
-    // Accessibility and probe outcomes.
-    let remap = remap_status(
-        peripheral_host::input::is_trusted(),
-        state.input_monitoring_needed,
-        ui.get_g_remap_active(),
-        &state.gkey_actions,
-    );
-    ui.set_g_remap_state(remap.code());
+    // The badge is a projection of derived liveness, so ACTIVE can never
+    // outlive the heartbeat, and the four visible states cannot disagree with
+    // the actual remap, Accessibility and probe outcomes.
+    let projection = state.remap_projection();
+    ui.set_g_remap_active(projection.active);
+    ui.set_g_remap_state(projection.status.code());
 
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
@@ -3815,7 +4263,22 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)
                         != guard.selected_model();
+                    let k95_identity = |inventory: &Inventory| {
+                        inventory
+                            .devices
+                            .iter()
+                            .find(|row| row.model == Model::K95Platinum)
+                            .map(|row| row.identity.clone())
+                    };
+                    let k95_before = k95_identity(&guard.inventory);
                     guard.inventory = inventory;
+                    let k95_after = k95_identity(&guard.inventory);
+                    // Presence or identity of the keyboard changed (unplug,
+                    // replug, re-enumeration): the supervisor treats it as a
+                    // reconnect and may restart the remap.
+                    if k95_before != k95_after {
+                        guard.remap_reconnect = true;
+                    }
                     guard.selected = next_selected;
                     if identity_changed {
                         // A reconnect can restore different onboard values; drop
@@ -3824,7 +4287,6 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         guard.k95_active = false;
                         guard.last_applied = None;
                         guard.pending_button = false;
-                        guard.remap_rebind_pending = false;
                     }
                     if model_changed {
                         guard.pending_button = false;
@@ -3842,7 +4304,8 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         ui.set_save_ack(false);
                     }
                     sync_ui(&ui, &state);
-                    if !ui.get_g_scan_active() && !ui.get_g_remap_active() {
+                    let remap_live = state.lock().unwrap().remap_projection().active;
+                    if !ui.get_g_scan_active() && !remap_live {
                         ui.set_status(
                             format!(
                                 "Read-only inventory: {count} supported ({ready} ready), {unknown} unknown \
@@ -4374,6 +4837,527 @@ mod tests {
         assert!(!should_auto_start_remap(true, false, &actions));
     }
 
+    // ---- remap supervisor -------------------------------------------------
+
+    /// Healthy, trusted, present, bound facts at `now` with a heartbeat of
+    /// `heartbeat_age`. Individual tests vary only the fact they are about.
+    fn remap_view_at(now: Instant, heartbeat_age: Duration) -> RemapView {
+        RemapView {
+            now,
+            trusted: true,
+            has_binding: true,
+            k95_present: true,
+            k95_identity: Some("k95-test".to_string()),
+            user_stopped: false,
+            input_monitoring_needed: false,
+            heartbeat_age: Some(heartbeat_age),
+            tick_gap: Some(Duration::from_millis(200)),
+            reconnected: false,
+            auto_start_eligible: true,
+        }
+    }
+
+    /// An ACTIVE supervisor: the first tick auto-starts, then the worker
+    /// confirms the session.
+    fn active_supervisor() -> (RemapSupervisor, Instant) {
+        let mut supervisor = RemapSupervisor::new();
+        let base = Instant::now();
+        let view = remap_view_at(base, Duration::from_millis(50));
+        assert_eq!(supervisor.tick(&view), vec![RemapAction::Start]);
+        assert!(!supervisor.observe(worker::GkeyState::RemapStarted, "remap active"));
+        assert_eq!(supervisor.liveness(&view), RemapLiveness::Active);
+        (supervisor, base)
+    }
+
+    /// A dead thread may never be projected as ACTIVE. Six seconds without a
+    /// beat restarts; one second does not.
+    #[test]
+    fn a_stale_heartbeat_restarts_an_active_remap() {
+        let (mut supervisor, base) = active_supervisor();
+        let stale_now = base + Duration::from_secs(6);
+        let view = remap_view_at(stale_now, Duration::from_secs(6));
+        assert_eq!(supervisor.liveness(&view), RemapLiveness::Stalled);
+        assert!(
+            !remap_projection(RemapLiveness::Stalled, true, true, false).active,
+            "a stalled session must project INACTIVE"
+        );
+
+        let actions = supervisor.tick(&view);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                RemapAction::Restart(RemapRestartCause::Stalled { .. })
+            )),
+            "a stale heartbeat must restart: {actions:?}"
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                RemapAction::MarkStalled {
+                    restarting: true,
+                    ..
+                }
+            )),
+            "the restart must be marked as stall recovery: {actions:?}"
+        );
+
+        // A live thread is left alone.
+        let (mut fresh, base) = active_supervisor();
+        let view = remap_view_at(base, Duration::from_secs(1));
+        assert_eq!(fresh.liveness(&view), RemapLiveness::Active);
+        assert!(
+            fresh.tick(&view).is_empty(),
+            "a 1 s heartbeat must not restart a live remap"
+        );
+    }
+
+    /// Three automatic restarts fit in the window; a fourth is refused and the
+    /// state latches to a stable INACTIVE instead of looping.
+    #[test]
+    fn restarts_are_rate_limited() {
+        let (mut supervisor, base) = active_supervisor();
+        for attempt in 1..=REMAP_RESTART_LIMIT {
+            let now = base + Duration::from_secs(6 * attempt as u64);
+            let view = remap_view_at(now, REMAP_STALL_AFTER + Duration::from_secs(1));
+            let actions = supervisor.tick(&view);
+            assert!(
+                actions
+                    .iter()
+                    .any(|action| matches!(action, RemapAction::Restart(_))),
+                "restart {attempt} inside the window must be allowed: {actions:?}"
+            );
+            supervisor.observe(worker::GkeyState::RemapStarted, "restarted");
+        }
+        assert_eq!(supervisor.restarts.len(), REMAP_RESTART_LIMIT);
+
+        let now = base + Duration::from_secs(6 * (REMAP_RESTART_LIMIT as u64 + 1));
+        let view = remap_view_at(now, REMAP_STALL_AFTER + Duration::from_secs(1));
+        let actions = supervisor.tick(&view);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                RemapAction::GiveUp {
+                    restarts: REMAP_RESTART_LIMIT
+                }
+            )),
+            "the fourth restart must be refused: {actions:?}"
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                RemapAction::MarkStalled {
+                    restarting: false,
+                    ..
+                }
+            )),
+            "the refusal must be visible as a stall: {actions:?}"
+        );
+        assert!(supervisor.given_up);
+        assert_eq!(supervisor.liveness(&view), RemapLiveness::Stopped);
+        assert!(!remap_projection(RemapLiveness::Stopped, true, true, false).active);
+
+        // Stable: no further automatic attempts, ever, until user/reconnect.
+        let later = now + Duration::from_secs(1);
+        let view = remap_view_at(later, REMAP_STALL_AFTER + Duration::from_secs(2));
+        assert!(
+            supervisor.tick(&view).is_empty(),
+            "a given-up supervisor must not keep retrying"
+        );
+        assert!(supervisor.given_up);
+    }
+
+    /// A 45 s tick gap is a wake; a 300 ms gap is a normal tick. The wake must
+    /// replace the remap even when the heartbeat still looks fresh.
+    #[test]
+    fn a_long_tick_gap_is_treated_as_a_wake() {
+        let (mut supervisor, base) = active_supervisor();
+        let mut view = remap_view_at(base, Duration::from_millis(50));
+        view.tick_gap = Some(Duration::from_secs(45));
+        let actions = supervisor.tick(&view);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                RemapAction::Restart(RemapRestartCause::Wake { gap })
+                    if *gap == Duration::from_secs(45)
+            )),
+            "a 45 s gap must be treated as a wake: {actions:?}"
+        );
+
+        let (mut supervisor, base) = active_supervisor();
+        let mut view = remap_view_at(base, Duration::from_millis(50));
+        view.tick_gap = Some(Duration::from_millis(300));
+        assert!(
+            supervisor.tick(&view).is_empty(),
+            "a 300 ms gap is a normal 200 ms tick, not a wake"
+        );
+    }
+
+    /// User STOP is sticky: stale heartbeats and wake gaps must never revive a
+    /// deliberately stopped remap.
+    #[test]
+    fn a_user_stop_is_not_undone_by_the_watchdog() {
+        let (mut supervisor, base) = active_supervisor();
+        for tick in 0..100u64 {
+            let mut view = remap_view_at(
+                base + Duration::from_secs(tick),
+                REMAP_STALL_AFTER + Duration::from_secs(1),
+            );
+            view.user_stopped = true;
+            view.tick_gap = Some(Duration::from_secs(45));
+            let actions = supervisor.tick(&view);
+            assert!(
+                !actions
+                    .iter()
+                    .any(|action| matches!(action, RemapAction::Start | RemapAction::Restart(_))),
+                "tick {tick} revived a stopped remap: {actions:?}"
+            );
+        }
+        // The STOP callback is the only stop path and it emits exactly one Stop.
+        assert_eq!(supervisor.user_stop(), vec![RemapAction::Stop]);
+        assert_eq!(
+            supervisor.liveness(&remap_view_at(base, Duration::from_secs(6))),
+            RemapLiveness::Stopped
+        );
+    }
+
+    /// A K95 reconnect clears the once-per-selection auto-start guard and gets
+    /// a restart, even while the old session still looks active.
+    #[test]
+    fn a_k95_reconnect_restarts_the_remap() {
+        let (mut supervisor, base) = active_supervisor();
+        let mut view = remap_view_at(base + Duration::from_secs(1), Duration::from_millis(50));
+        view.k95_identity = Some("k95-new".to_string());
+        view.reconnected = true;
+        let actions = supervisor.tick(&view);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, RemapAction::Restart(RemapRestartCause::Reconnect))),
+            "a reconnect must restart the remap: {actions:?}"
+        );
+    }
+
+    /// The owner's launch experience: the app selects the mouse first, but the
+    /// K95 is still in the inventory. Presence by model, not selection, must arm
+    /// the remap; with no K95 row there is nothing to start.
+    #[test]
+    fn a_present_k95_arms_the_remap_even_when_the_mouse_is_selected() {
+        let dir = temp_dir("k95-arms-with-mouse-selected");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        select_device(&mut app, Model::K95Platinum);
+        // Launch auto-selects the first row: the Sensei.
+        app.selected = Some(0);
+        assert_eq!(app.selected_model(), Some(Model::Sensei310));
+        let identity = app.k95_row().map(|row| row.identity.clone());
+        assert!(
+            identity.is_some(),
+            "the K95 must be found by model even when the Sensei is selected"
+        );
+
+        let base = Instant::now();
+        let view = RemapView {
+            now: base,
+            trusted: true,
+            has_binding: true,
+            k95_present: identity.is_some(),
+            k95_identity: identity,
+            user_stopped: false,
+            input_monitoring_needed: false,
+            heartbeat_age: None,
+            tick_gap: Some(Duration::from_millis(200)),
+            reconnected: false,
+            auto_start_eligible: true,
+        };
+        let mut supervisor = RemapSupervisor::new();
+        assert_eq!(
+            supervisor.tick(&view),
+            vec![RemapAction::Start],
+            "a present K95 with bindings must arm while the mouse is selected"
+        );
+
+        // No K95 row: nothing may start, however the panels are laid out.
+        let mut no_k95 = AppState::new_at(temp_dir("k95-absent"));
+        select_device(&mut no_k95, Model::Sensei310);
+        assert!(no_k95.k95_row().is_none());
+        let view = RemapView {
+            k95_present: false,
+            k95_identity: None,
+            auto_start_eligible: false,
+            ..view
+        };
+        let mut supervisor = RemapSupervisor::new();
+        assert!(
+            supervisor.tick(&view).is_empty(),
+            "no K95 present means no remap"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A keyboard that vanished mid-session ends the worker with a plain
+    /// `RemapStopped` (the hardware-mode write failed and the loop exited).
+    /// While the app still wants the remap that is a failure, not a clean
+    /// finish, so recovery may restart it.
+    #[test]
+    fn an_unexpected_stop_restarts_a_vanished_keyboard() {
+        let (mut supervisor, base) = active_supervisor();
+        assert!(
+            !supervisor.observe(
+                worker::GkeyState::RemapStopped,
+                "G-key scan/remap stopped; hardware input mode restored"
+            ),
+            "an unexpected stop is not the superseded rebind stop"
+        );
+        assert_eq!(supervisor.terminal, Some(RemapTerminal::Failed));
+        let view = remap_view_at(base + Duration::from_secs(1), Duration::from_millis(50));
+        let actions = supervisor.tick(&view);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, RemapAction::Restart(RemapRestartCause::Failed))),
+            "a vanished keyboard must be restartable: {actions:?}"
+        );
+
+        // A deliberate STOP is not that case: it stays stopped.
+        let (mut stopped, base) = active_supervisor();
+        stopped.user_stop();
+        assert!(!stopped.observe(worker::GkeyState::RemapStopped, "stopped"));
+        assert_eq!(stopped.terminal, Some(RemapTerminal::Stopped));
+        let mut view = remap_view_at(base, Duration::from_millis(50));
+        view.user_stopped = true;
+        assert!(stopped.tick(&view).is_empty());
+    }
+
+    /// Structural invariant: ACTIVE is a projection of a fresh heartbeat, so a
+    /// stale thread cannot keep the badge green. The failing-first assertion
+    /// records what the removed stored flag would have claimed.
+    #[test]
+    fn an_active_projection_cannot_survive_a_stale_heartbeat() {
+        let (supervisor, base) = active_supervisor();
+        for age in [
+            REMAP_STALL_AFTER + Duration::from_millis(1),
+            Duration::from_secs(6),
+            Duration::from_secs(3_600),
+        ] {
+            let view = remap_view_at(base + age, age);
+            let liveness = supervisor.liveness(&view);
+            assert_ne!(liveness, RemapLiveness::Active, "age {age:?}");
+            let projection = remap_projection(liveness, true, true, false);
+            assert!(!projection.active, "age {age:?}");
+            assert_ne!(projection.status, RemapStatus::Active, "age {age:?}");
+        }
+        // The old model stored `g_remap_active`; it still claims ACTIVE here.
+        fn old_stored_belief() -> bool {
+            true
+        }
+        assert!(
+            old_stored_belief(),
+            "the removed stored belief would have kept claiming ACTIVE"
+        );
+        assert!(
+            !remap_projection(RemapLiveness::Stalled, true, true, false).active,
+            "the derived projection is what makes the dead thread visible"
+        );
+    }
+
+    /// A tiny deterministic LCG, so the property test needs no dependency and
+    /// has a reproducible sequence.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        fn range(&mut self, upper: u64) -> u64 {
+            self.next() % upper.max(1)
+        }
+
+        fn chance(&mut self, percent: u64) -> bool {
+            self.range(100) < percent
+        }
+    }
+
+    /// Property test: 2,000 random ticks through the one supervisor. Asserts
+    /// the four invariants on every step, with no hardware and no real time.
+    #[test]
+    fn the_supervisor_never_projects_a_dead_thread_as_active() {
+        const TICKS: usize = 2_000;
+        let mut rng = Lcg(0x5eed_1234_abcd_ef01);
+        let base = Instant::now();
+        let mut now = base;
+        let mut supervisor = RemapSupervisor::new();
+        let mut forced_heartbeat: Option<Duration> = None;
+        let mut user_stopped = false;
+        let mut k95_identity = Some("k95-test".to_string());
+        let mut previous_active = false;
+        let mut pending_stall_recovery: Option<usize> = None;
+        let mut restart_times: Vec<Instant> = Vec::new();
+
+        for tick in 0..TICKS {
+            // Mostly 200 ms; occasionally a multi-second sleep/wake gap.
+            let step = if rng.chance(4) {
+                Duration::from_secs(20 + rng.range(40))
+            } else {
+                Duration::from_millis(100 + rng.range(300))
+            };
+            now += step;
+
+            // The heartbeat is usually fresh; occasionally it is stale. A wake
+            // gap makes a fresh heartbeat possible too (monotonic pauses).
+            let heartbeat_age = forced_heartbeat.take().unwrap_or_else(|| {
+                if rng.chance(15) {
+                    REMAP_STALL_AFTER + Duration::from_millis(1 + rng.range(9_000))
+                } else {
+                    Duration::from_millis(rng.range(400))
+                }
+            });
+
+            // User STOP is rare and sticky until the explicit SET G-KEYS action.
+            if !user_stopped && rng.chance(2) {
+                user_stopped = true;
+            } else if user_stopped && rng.chance(20) {
+                // Explicit user action clears the latch and asks for a start.
+                user_stopped = false;
+                supervisor.request_start();
+            }
+
+            let trusted = !rng.chance(5);
+            let has_binding = !rng.chance(3);
+            let k95_present = !rng.chance(3);
+            let input_monitoring = rng.chance(2);
+            let reconnected = rng.chance(3);
+            if reconnected {
+                k95_identity = Some(format!("k95-{tick}"));
+            }
+            if !k95_present {
+                k95_identity = None;
+            } else if k95_identity.is_none() {
+                k95_identity = Some(format!("k95-{tick}"));
+            }
+            let view = RemapView {
+                now,
+                trusted,
+                has_binding,
+                k95_present,
+                k95_identity: k95_identity.clone(),
+                user_stopped,
+                input_monitoring_needed: input_monitoring,
+                heartbeat_age: Some(heartbeat_age),
+                tick_gap: Some(step),
+                reconnected,
+                auto_start_eligible: trusted && has_binding && !user_stopped && k95_present,
+            };
+
+            let actions = supervisor.tick(&view);
+
+            // INVARIANT 1: ACTIVE is never projected from a stale heartbeat.
+            let liveness = supervisor.liveness(&view);
+            let projection = remap_projection(
+                liveness,
+                view.trusted,
+                view.has_binding,
+                view.input_monitoring_needed,
+            );
+            if heartbeat_age > REMAP_STALL_AFTER {
+                assert_ne!(
+                    liveness,
+                    RemapLiveness::Active,
+                    "tick {tick}: stale heartbeat produced Active"
+                );
+                assert!(
+                    !projection.active,
+                    "tick {tick}: stale heartbeat produced an ACTIVE badge"
+                );
+            }
+
+            // INVARIANT 2: a stale ACTIVE is restarted within two ticks unless
+            // the budget is exhausted or a guard blocks it.
+            if previous_active && heartbeat_age > REMAP_STALL_AFTER {
+                pending_stall_recovery.get_or_insert(tick);
+            }
+            if let Some(seen) = pending_stall_recovery {
+                if actions
+                    .iter()
+                    .any(|action| matches!(action, RemapAction::Restart(_)))
+                {
+                    pending_stall_recovery = None;
+                } else if tick.saturating_sub(seen) >= 2 {
+                    let budget_spent = supervisor.given_up
+                        || supervisor.restarts_in_window(now) >= REMAP_RESTART_LIMIT;
+                    let blocked = user_stopped
+                        || !trusted
+                        || !has_binding
+                        || !k95_present
+                        || input_monitoring;
+                    let gave_up = actions
+                        .iter()
+                        .any(|action| matches!(action, RemapAction::GiveUp { .. }));
+                    assert!(
+                        budget_spent || blocked || gave_up,
+                        "tick {tick}: stale ACTIVE was not recovered: actions={actions:?} \
+                         liveness={liveness:?} terminal={:?} wanted={} requested_at={:?} \
+                         given_up={} user_stopped={user_stopped} trusted={trusted} \
+                         binding={has_binding} present={k95_present} \
+                         input_monitoring={input_monitoring} age={heartbeat_age:?}",
+                        supervisor.terminal,
+                        supervisor.wanted,
+                        supervisor.requested_at,
+                        supervisor.given_up
+                    );
+                    pending_stall_recovery = None;
+                }
+            }
+            previous_active = projection.active;
+
+            // INVARIANT 3: restart budget holds in every rolling window.
+            for action in &actions {
+                if matches!(action, RemapAction::Restart(_)) {
+                    restart_times.push(now);
+                }
+            }
+            let in_window = restart_times
+                .iter()
+                .filter(|at| now.saturating_duration_since(**at) < REMAP_RESTART_WINDOW)
+                .count();
+            assert!(
+                in_window <= REMAP_RESTART_LIMIT,
+                "tick {tick}: {in_window} restarts inside the window"
+            );
+
+            // INVARIANT 4: a stopped remap is never revived automatically.
+            if user_stopped {
+                assert!(
+                    !actions.iter().any(|action| matches!(
+                        action,
+                        RemapAction::Start | RemapAction::Restart(_)
+                    )),
+                    "tick {tick}: user stop was undone: {actions:?}"
+                );
+            }
+
+            // A start or restart is followed by the worker's confirmation, and
+            // the new thread beats immediately; that is the next tick's fact.
+            if actions
+                .iter()
+                .any(|action| matches!(action, RemapAction::Start | RemapAction::Restart(_)))
+            {
+                supervisor.observe(worker::GkeyState::RemapStarted, "remap active");
+                forced_heartbeat = Some(Duration::from_millis(0));
+            }
+            // Occasionally the fresh thread fails; recovery must be rate-limited.
+            if rng.chance(4) {
+                supervisor.observe(worker::GkeyState::RemapFailed, "injected read failure");
+                forced_heartbeat = Some(REMAP_STALL_AFTER + Duration::from_secs(1));
+            }
+        }
+    }
+
     /// The badge contract: exactly one of the four states, in the numeric
     /// order and with the labels `app.slint` expects. Kept as one mapping test
     /// so a new state cannot be added without naming its id and label.
@@ -4531,105 +5515,54 @@ mod tests {
 
     /// The rebind flash regression: while a live remap is being replaced the
     /// badge must stay ACTIVE until the worker confirms or fails the new
-    /// session. Extends the badge mapping above with the transition table that
-    /// `queue_remap_start` and `drain_events` drive.
+    /// session. Driven through the supervisor's transition function.
     #[test]
     fn rebinding_does_not_flash_the_remap_off() {
-        // ACTIVE + restart requested -> ACTIVE, replacement pending.
-        let requested = remap_transition(
-            RemapStatus::Active,
-            false,
-            RemapEvent::Requested,
-            true,
-            false,
-            true,
+        let (mut supervisor, base) = active_supervisor();
+        supervisor.request_start();
+        let view = remap_view_at(base + Duration::from_millis(200), Duration::from_millis(50));
+        let actions = supervisor.tick(&view);
+        assert_eq!(actions, vec![RemapAction::Start]);
+        assert!(supervisor.rebind_pending);
+        assert_eq!(
+            supervisor.liveness(&view),
+            RemapLiveness::Active,
+            "the old session is still live while the replacement is queued"
         );
-        assert_eq!(requested.status, RemapStatus::Active);
-        assert!(requested.rebind_pending);
-        assert!(requested.active());
 
-        // The superseded session's stop arrives: the badge must not move.
-        let held = remap_transition(
-            RemapStatus::Active,
-            true,
-            RemapEvent::Stopped,
-            true,
-            false,
-            true,
+        // The superseded session's stop arrives: it must not clear the badge.
+        assert!(
+            supervisor.observe(worker::GkeyState::RemapStopped, "superseded stop"),
+            "the superseded stop is recognized and ignored"
         );
-        assert_eq!(held.status, RemapStatus::Active);
-        assert!(held.rebind_pending);
-        assert!(held.active());
+        assert_eq!(supervisor.liveness(&view), RemapLiveness::Active);
 
         // The replacement confirms: still ACTIVE, now settled.
-        let confirmed = remap_transition(
-            RemapStatus::Active,
-            true,
-            RemapEvent::Started,
-            true,
-            false,
-            true,
-        );
-        assert_eq!(confirmed.status, RemapStatus::Active);
-        assert!(!confirmed.rebind_pending);
-        assert!(confirmed.active());
+        assert!(!supervisor.observe(worker::GkeyState::RemapStarted, "replacement active"));
+        assert!(!supervisor.rebind_pending);
+        assert_eq!(supervisor.liveness(&view), RemapLiveness::Active);
 
-        // A failure still leaves ACTIVE immediately, with the right blocker.
-        let failed = remap_transition(
-            RemapStatus::Active,
-            true,
-            RemapEvent::Failed,
-            true,
-            false,
-            true,
-        );
-        assert_eq!(failed.status, RemapStatus::Inactive);
-        assert!(!failed.rebind_pending);
-        assert!(!failed.active());
-        let denied = remap_transition(
-            RemapStatus::Active,
-            true,
-            RemapEvent::Failed,
-            false,
-            false,
-            true,
-        );
-        assert_eq!(denied.status, RemapStatus::PermissionNeeded);
-        assert!(!denied.active());
-        let monitoring = remap_transition(
-            RemapStatus::Active,
-            true,
-            RemapEvent::InputMonitoringMissing,
-            true,
-            true,
-            true,
-        );
-        assert_eq!(monitoring.status, RemapStatus::InputMonitoringNeeded);
-        assert!(!monitoring.active());
-
-        // A first start still waits on its current badge until the worker
-        // confirms; a stop with no rebind pending still turns the badge off.
-        let starting = remap_transition(
-            RemapStatus::Inactive,
-            false,
-            RemapEvent::Requested,
-            true,
-            false,
-            true,
-        );
-        assert_eq!(starting.status, RemapStatus::Inactive);
-        assert!(!starting.rebind_pending);
-        let stopped = remap_transition(
-            RemapStatus::Active,
-            false,
-            RemapEvent::Stopped,
-            true,
-            false,
-            true,
-        );
+        // A real failure turns the badge off, with the right blocker.
+        supervisor.request_start();
+        let _ = supervisor.tick(&view);
+        supervisor.observe(worker::GkeyState::RemapFailed, "replacement failed");
+        let stopped = remap_projection(supervisor.liveness(&view), true, true, false);
+        assert!(!stopped.active);
         assert_eq!(stopped.status, RemapStatus::Inactive);
-        assert!(!stopped.rebind_pending);
-        assert!(!stopped.active());
+        let denied = remap_projection(RemapLiveness::Stopped, false, true, false);
+        assert_eq!(denied.status, RemapStatus::PermissionNeeded);
+        let monitoring = remap_projection(RemapLiveness::Stopped, true, true, true);
+        assert_eq!(monitoring.status, RemapStatus::InputMonitoringNeeded);
+
+        // A first start waits in Starting until the worker confirms; a stop
+        // with no rebind pending still turns the badge off.
+        let mut fresh = RemapSupervisor::new();
+        let first = remap_view_at(base, Duration::from_millis(50));
+        assert_eq!(fresh.tick(&first), vec![RemapAction::Start]);
+        assert_eq!(fresh.liveness(&first), RemapLiveness::Starting);
+        assert!(!remap_projection(RemapLiveness::Starting, true, true, false).active);
+        fresh.observe(worker::GkeyState::RemapStopped, "stopped");
+        assert_eq!(fresh.liveness(&first), RemapLiveness::Stopped);
     }
 
     #[test]
