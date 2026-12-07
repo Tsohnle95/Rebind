@@ -1440,9 +1440,15 @@ fn sensei_apply_command(path: String, settings: &SenseiSettings) -> Result<Comma
 }
 
 /// The K95 apply is one static-colour transaction; entering software lighting
-/// is part of that command, not a separate mode switch.
-fn k95_apply_command(path: String, color: Rgb) -> Command {
-    Command::K95Color { path, color }
+/// is part of that command, not a separate mode switch. The scan candidates
+/// let the worker open a read-only listener for the brightness key in the same
+/// software session.
+fn k95_apply_command(path: String, color: Rgb, candidates: ScanCandidates) -> Command {
+    Command::K95Color {
+        path,
+        color,
+        candidates,
+    }
 }
 
 /// Build the apply command for a saved profile. The launch step deliberately
@@ -1452,6 +1458,7 @@ fn profile_apply_command(
     model: Model,
     path: String,
     settings: &Settings,
+    candidates: ScanCandidates,
 ) -> Result<Command, String> {
     match (model, settings) {
         (Model::Sensei310, Settings::Sensei310(profile)) => sensei_apply_command(
@@ -1465,7 +1472,7 @@ fn profile_apply_command(
             },
         ),
         (Model::K95Platinum, Settings::K95Platinum(profile)) => {
-            Ok(k95_apply_command(path, profile.static_color))
+            Ok(k95_apply_command(path, profile.static_color, candidates))
         }
         _ => Err("the saved profile does not match the selected device".to_string()),
     }
@@ -3227,7 +3234,7 @@ fn install_callbacks(
             Model::K95Platinum => {
                 let color = state.keyboard;
                 (
-                    k95_apply_command(path, color),
+                    k95_apply_command(path, color, state.k95_scan_candidates()),
                     Settings::K95Platinum(K95Settings {
                         static_color: color,
                     }),
@@ -4446,7 +4453,12 @@ fn request_launch_apply(
         );
         return;
     };
-    let command = match profile_apply_command(request.model, path, &request.settings) {
+    let command = match profile_apply_command(
+        request.model,
+        path,
+        &request.settings,
+        guard.k95_scan_candidates(),
+    ) {
         Ok(command) => command,
         Err(error) => {
             drop(guard);
@@ -5256,9 +5268,13 @@ mod tests {
     fn run_launch_apply(app: &mut AppState, tx: &SyncSender<Command>) -> LaunchApplyDecision {
         let decision = app.evaluate_launch_apply();
         if let LaunchApplyDecision::Apply(request) = &decision {
-            let command =
-                profile_apply_command(request.model, "test-path".to_string(), &request.settings)
-                    .expect("the saved profile must build a real apply command");
+            let command = profile_apply_command(
+                request.model,
+                "test-path".to_string(),
+                &request.settings,
+                app.k95_scan_candidates(),
+            )
+            .expect("the saved profile must build a real apply command");
             app.note_apply_queued(
                 request.model,
                 request.settings.clone(),
@@ -7021,7 +7037,7 @@ mod tests {
             other => panic!("expected one launch apply, got {other:?}"),
         }
         match rx.try_recv() {
-            Ok(Command::K95Color { path, color }) => {
+            Ok(Command::K95Color { path, color, .. }) => {
                 assert_eq!(path, "test-path");
                 assert_eq!(color, colour, "the apply must send the saved colour");
             }

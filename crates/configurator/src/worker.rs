@@ -6,6 +6,7 @@
 //! its handle while software lighting is active (the mode is host-owned RAM
 //! state) and always sends the exit sequence on stop or shutdown.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -187,6 +188,9 @@ pub enum Command {
     K95Color {
         path: String,
         color: Rgb,
+        /// Collections the read-only brightness-key listener may open. Empty
+        /// means the key cannot be observed during this colour session.
+        candidates: ScanCandidates,
     },
     K95Stop,
     Shutdown,
@@ -234,6 +238,585 @@ impl GkeyState {
             | Self::RemapStopped
             | Self::RemapFailed
             | Self::InputMonitoringRequired => (false, false),
+        }
+    }
+}
+
+// ── K95 brightness key ──────────────────────────────────────────────────────
+
+/// Where the brightness key can show up. One place, so identifying it is a
+/// one-line change: add an entry to [`BRIGHTNESS_KEYS`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BrightnessIdentity {
+    /// A HID keyboard usage in the six-key array of input report `0x01`.
+    Usage(u16),
+    /// A firmware bit in input report `0x03`. Bit numbers exclude the leading
+    /// report-ID byte, exactly like the G-key bits 120-125.
+    VendorBit(usize),
+}
+
+/// Identity of the K95's own brightness/lighting key.
+///
+/// Candidate HID usages are the ones keyboards commonly use for brightness.
+/// The K95's key may instead be a firmware bit in the `0x03` report. The
+/// identification harness (`/tmp/periferal-k95-keys.log`) names every changed
+/// non-G bit, so once the owner reports that line, add one entry here — for
+/// example `(BrightnessIdentity::VendorBit(200), "Lighting key"),` — and the
+/// key starts cycling the software lighting. Nothing outside this table is
+/// acted on.
+pub const BRIGHTNESS_KEYS: &[(BrightnessIdentity, &str)] = &[
+    (BrightnessIdentity::Usage(0x6f), "BrightnessUp"),
+    (BrightnessIdentity::Usage(0x70), "BrightnessDown"),
+    (BrightnessIdentity::Usage(0x74), "DisplayBrightnessUp"),
+    (BrightnessIdentity::Usage(0x75), "DisplayBrightnessDown"),
+    (BrightnessIdentity::Usage(0x79), "DisplayBrightnessToggle"),
+    (
+        BrightnessIdentity::Usage(0x7a),
+        "KeyboardIlluminationToggle",
+    ),
+    // Add a vendor bit here once the harness names it; for example:
+    // (BrightnessIdentity::VendorBit(200), "Lighting key"),
+];
+
+/// Human label for a listed candidate identity, or `None` when it is unknown.
+fn brightness_candidate(identity: BrightnessIdentity) -> Option<&'static str> {
+    BRIGHTNESS_KEYS
+        .iter()
+        .find(|(candidate, _)| *candidate == identity)
+        .map(|(_, label)| *label)
+}
+
+/// The four steps, in the order the keyboard's own key cycles them.
+///
+/// Corsair ships three brightness levels; this app adds "off". The exact
+/// factors are 1.0, 0.66, 0.33 and 0.0. Off is sent as black (`#000000`) while
+/// the keyboard stays in software lighting, so the next press restores the
+/// colour without a mode switch.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BrightnessLevel {
+    Full,
+    TwoThirds,
+    OneThird,
+    Off,
+}
+
+impl BrightnessLevel {
+    /// Exact multiplier applied to every RGB channel.
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::TwoThirds => 0.66,
+            Self::OneThird => 0.33,
+            Self::Off => 0.0,
+        }
+    }
+
+    /// The next step. `Off` wraps to `Full`, so one press brings the colour back.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Full => Self::TwoThirds,
+            Self::TwoThirds => Self::OneThird,
+            Self::OneThird => Self::Off,
+            Self::Off => Self::Full,
+        }
+    }
+
+    /// What the status line says for this level.
+    pub const fn status(self) -> &'static str {
+        match self {
+            Self::Full => "Keyboard lighting 100%",
+            Self::TwoThirds => "Keyboard lighting 66%",
+            Self::OneThird => "Keyboard lighting 33%",
+            Self::Off => "Keyboard lighting off",
+        }
+    }
+
+    /// `color` scaled by this level: rounded per channel, clamped to 0-255.
+    pub fn scale(self, color: Rgb) -> Rgb {
+        let scale = |value: u8| {
+            let scaled = f32::from(value) * self.factor();
+            scaled.round().clamp(0.0, 255.0) as u8
+        };
+        Rgb::new(scale(color.r), scale(color.g), scale(color.b))
+    }
+}
+
+/// The colour the app last sent plus the owner's current brightness step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BrightnessController {
+    base: Rgb,
+    level: BrightnessLevel,
+}
+
+impl BrightnessController {
+    /// A fresh software-lighting session starts at 100%.
+    fn new(base: Rgb) -> Self {
+        Self {
+            base,
+            level: BrightnessLevel::Full,
+        }
+    }
+
+    fn level(&self) -> BrightnessLevel {
+        self.level
+    }
+
+    /// A colour applied from the app replaces the remembered colour but keeps
+    /// the owner's current level: the button belongs to the owner, not Apply.
+    fn set_base(&mut self, base: Rgb) {
+        self.base = base;
+    }
+
+    /// The colour the device should show at the current level.
+    fn sent_color(&self) -> Rgb {
+        self.level.scale(self.base)
+    }
+
+    /// Advance one step and return the colour to send.
+    fn advance(&mut self) -> Rgb {
+        self.level = self.level.next();
+        self.sent_color()
+    }
+
+    /// Advance `presses` steps; only the final colour is sent.
+    fn advance_by(&mut self, presses: u64) -> Rgb {
+        for _ in 0..presses {
+            self.advance();
+        }
+        self.sent_color()
+    }
+}
+
+/// A changed key, named well enough to identify the brightness key from the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum KeyEvent {
+    /// A firmware bit in input report `0x03`, outside the G-key bits 120-125.
+    VendorBit { bit: usize, pressed: bool },
+    /// A HID keyboard usage in the six-key array of input report `0x01`.
+    Usage { usage: u16, name: &'static str },
+}
+
+impl KeyEvent {
+    fn describe(&self) -> String {
+        match self {
+            Self::VendorBit { bit, pressed } => {
+                let state = if *pressed { "pressed" } else { "released" };
+                match brightness_candidate(BrightnessIdentity::VendorBit(*bit)) {
+                    Some(label) => {
+                        format!("0x03 bit {bit} {state} (brightness candidate: {label})")
+                    }
+                    None => format!("0x03 bit {bit} {state}"),
+                }
+            }
+            Self::Usage { usage, name } => {
+                match brightness_candidate(BrightnessIdentity::Usage(*usage)) {
+                    Some(label) => format!(
+                        "0x01 usage {usage:#04x} (gkey name: {name}; brightness candidate: {label})"
+                    ),
+                    None => format!("0x01 usage {usage:#04x} (gkey name: {name})"),
+                }
+            }
+        }
+    }
+
+    /// The identity to act on, only when this event is a press of a *listed*
+    /// candidate. Unknown keys return `None` and are never acted on.
+    fn brightness_press(&self) -> Option<BrightnessIdentity> {
+        let identity = match self {
+            Self::VendorBit { bit, pressed: true } => BrightnessIdentity::VendorBit(*bit),
+            Self::Usage { usage, .. } => BrightnessIdentity::Usage(*usage),
+            Self::VendorBit { pressed: false, .. } => return None,
+        };
+        brightness_candidate(identity).map(|_| identity)
+    }
+
+    /// Rate-limit key: one line per distinct change, not per report.
+    fn log_key(&self) -> String {
+        match self {
+            Self::VendorBit { bit, pressed } => format!("0x03:{bit}:{pressed}"),
+            Self::Usage { usage, .. } => format!("0x01:{usage}"),
+        }
+    }
+}
+
+/// Decode every set bit of a `0x03` report that is not a G-key bit.
+///
+/// Returns `None` for a report that is not the Corsair `0x03` report. Bit
+/// numbers use the same origin as the G-key bits: bit 0 is the first bit after
+/// the leading report-ID byte.
+fn decode_non_gkey_bits(report: &[u8]) -> Option<Vec<usize>> {
+    if report.first().copied() != Some(crate::gkey::GKEY_REPORT_ID) {
+        return None;
+    }
+    const G_FIRST: usize = crate::gkey::FIRST_GKEY_BIT;
+    const G_END: usize = G_FIRST + crate::gkey::GKEY_COUNT;
+    let mut bits = Vec::new();
+    for (byte_index, byte) in report.iter().enumerate().skip(1) {
+        for bit_in_byte in 0..8usize {
+            if byte & (1 << bit_in_byte) == 0 {
+                continue;
+            }
+            let bit = (byte_index - 1) * 8 + bit_in_byte;
+            if (G_FIRST..G_END).contains(&bit) {
+                continue;
+            }
+            bits.push(bit);
+        }
+    }
+    Some(bits)
+}
+
+/// Decode the six-key array of a HID keyboard input report.
+///
+/// HIDAPI prepends the report ID, so byte 0 is `0x01`, byte 1 is the modifier
+/// bitmap and bytes `2..=7` are the six key usages. Returns `None` for any other
+/// report.
+fn decode_usages(report: &[u8]) -> Option<Vec<u16>> {
+    if report.first().copied() != Some(0x01) {
+        return None;
+    }
+    Some(
+        report
+            .iter()
+            .skip(2)
+            .take(6)
+            .filter(|usage| **usage != 0)
+            .map(|usage| u16::from(*usage))
+            .collect(),
+    )
+}
+
+/// At most one harness line per identity this often. A held key only reports on
+/// change, so this is a bounce guard rather than the primary limit.
+const KEY_EVENT_MIN_GAP: Duration = Duration::from_millis(20);
+/// The identification log; truncated when it grows past this size.
+#[cfg(not(test))]
+const K95_KEYS_LOG_PATH: &str = "/tmp/periferal-k95-keys.log";
+#[cfg(not(test))]
+const K95_KEYS_LOG_LIMIT: u64 = 256 * 1024;
+
+#[derive(Default)]
+struct KeyHarness {
+    previous_bits: BTreeSet<usize>,
+    previous_usages: BTreeSet<u16>,
+    last_logged: HashMap<String, Instant>,
+}
+
+impl KeyHarness {
+    /// Turn one input report into the key changes it represents. Only changes
+    /// are returned, so a held key cannot flood the log.
+    fn observe(&mut self, report: &[u8]) -> Vec<KeyEvent> {
+        let mut changed = Vec::new();
+        if let Some(bits) = decode_non_gkey_bits(report) {
+            let current: BTreeSet<usize> = bits.into_iter().collect();
+            for bit in current.difference(&self.previous_bits) {
+                changed.push(KeyEvent::VendorBit {
+                    bit: *bit,
+                    pressed: true,
+                });
+            }
+            for bit in self.previous_bits.difference(&current) {
+                changed.push(KeyEvent::VendorBit {
+                    bit: *bit,
+                    pressed: false,
+                });
+            }
+            self.previous_bits = current;
+        } else if let Some(usages) = decode_usages(report) {
+            let current: BTreeSet<u16> = usages.into_iter().collect();
+            for usage in current.difference(&self.previous_usages) {
+                changed.push(KeyEvent::Usage {
+                    usage: *usage,
+                    name: crate::gkey::name_for_usage(*usage),
+                });
+            }
+            self.previous_usages = current;
+        }
+        changed.retain(|event| self.allow(event));
+        changed
+    }
+
+    fn allow(&mut self, event: &KeyEvent) -> bool {
+        let key = event.log_key();
+        let now = Instant::now();
+        if let Some(previous) = self.last_logged.get(&key)
+            && now.duration_since(*previous) < KEY_EVENT_MIN_GAP
+        {
+            return false;
+        }
+        self.last_logged.insert(key, now);
+        true
+    }
+}
+
+/// One line per key event, timestamped in UTC.
+fn log_key_event(event: &KeyEvent) {
+    log_key_line(&event.describe());
+}
+
+fn log_key_line(line: &str) {
+    #[cfg(test)]
+    {
+        let _ = line;
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let path = std::path::Path::new(K95_KEYS_LOG_PATH);
+        let oversized = std::fs::metadata(path).is_ok_and(|meta| meta.len() >= K95_KEYS_LOG_LIMIT);
+        let file = if oversized {
+            std::fs::File::create(path)
+        } else {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        };
+        if let Ok(mut file) = file {
+            let _ = writeln!(file, "{} {line}", utc_timestamp());
+        }
+        eprintln!("K95 keys: {line}");
+    }
+}
+
+#[cfg(not(test))]
+fn utc_timestamp() -> String {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let total_seconds = since_epoch.as_secs();
+    let day_seconds = total_seconds % 86_400;
+    let days = i64::try_from(total_seconds / 86_400).unwrap_or(0);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        day_seconds / 3_600,
+        (day_seconds % 3_600) / 60,
+        day_seconds % 60,
+        since_epoch.subsec_millis()
+    )
+}
+
+/// Inverse of Howard Hinnant's `days_from_civil`; days are counted from
+/// 1970-01-01. Kept dependency-free so the harness needs no date crate.
+#[cfg(not(test))]
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    (
+        if month <= 2 { year + 1 } else { year },
+        month as u32,
+        day as u32,
+    )
+}
+
+/// Brightness presses seen by whichever thread is reading the keyboard. The
+/// worker owns every write, so readers only count presses.
+#[derive(Default)]
+struct BrightnessSignal {
+    presses: AtomicU64,
+}
+
+impl BrightnessSignal {
+    fn press(&self) {
+        self.presses.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn take(&self) -> u64 {
+        self.presses.swap(0, Ordering::SeqCst)
+    }
+
+    fn clear(&self) {
+        self.presses.store(0, Ordering::SeqCst);
+    }
+}
+
+/// One process-wide counter shared by the worker and the one active reader.
+fn brightness_signal() -> &'static Arc<BrightnessSignal> {
+    static SIGNAL: OnceLock<Arc<BrightnessSignal>> = OnceLock::new();
+    SIGNAL.get_or_init(|| Arc::new(BrightnessSignal::default()))
+}
+
+/// Software-lighting state the worker owns while a colour is active.
+struct BrightnessRuntime {
+    controller: BrightnessController,
+    candidates: ScanCandidates,
+}
+
+impl BrightnessRuntime {
+    fn new(color: Rgb, candidates: ScanCandidates) -> Self {
+        Self {
+            controller: BrightnessController::new(color),
+            candidates,
+        }
+    }
+}
+
+/// A read-only keyboard listener used when no G-key scan/remap thread is
+/// already reading: only one reader may consume input reports.
+struct KeyListener {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+fn stop_key_listener(listener: &mut Option<KeyListener>) {
+    if let Some(mut listener) = listener.take() {
+        listener.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = listener.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn spawn_key_listener(factory: TransportFactory, candidates: ScanCandidates) -> KeyListener {
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let join = std::thread::Builder::new()
+        .name("k95-key-listener".into())
+        .spawn(move || {
+            let mut transport = None;
+            for candidate in &candidates {
+                if thread_stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                match factory(&candidate.path) {
+                    Ok(opened) => {
+                        log_scan(&format!("K95 keys: listening on {}", candidate.label));
+                        transport = Some(opened);
+                        break;
+                    }
+                    Err(error) => log_scan(&format!(
+                        "K95 keys: could not open {}: {error}",
+                        candidate.label
+                    )),
+                }
+            }
+            let Some(mut transport) = transport else {
+                log_scan("K95 keys: no readable collection; the brightness key cannot be seen");
+                return;
+            };
+            let mut harness = KeyHarness::default();
+            let mut buffer = [0u8; k95::MESSAGE_SIZE];
+            while !thread_stop.load(Ordering::SeqCst) {
+                match transport.read(
+                    peripheral_core::transport::ReportKind::Input,
+                    &mut buffer,
+                    Duration::from_millis(100),
+                ) {
+                    Ok(count) => {
+                        let count = count.min(buffer.len());
+                        for event in harness.observe(&buffer[..count]) {
+                            log_key_event(&event);
+                            if event.brightness_press().is_some() {
+                                log_scan(&format!("K95 keys: {}", event.describe()));
+                                brightness_signal().press();
+                            }
+                        }
+                    }
+                    Err(TransportError::Timeout(_)) => {}
+                    Err(error) => {
+                        log_scan(&format!("K95 keys: listener read failed: {error}"));
+                        break;
+                    }
+                }
+            }
+        })
+        .expect("spawn the K95 key listener");
+    KeyListener {
+        stop,
+        join: Some(join),
+    }
+}
+
+/// Start the read-only listener when a colour session exists and no scan/remap
+/// thread is already consuming input reports.
+fn ensure_key_listener(
+    listener: &mut Option<KeyListener>,
+    brightness: &Option<BrightnessRuntime>,
+    scan_active: bool,
+    factory: &TransportFactory,
+) {
+    if listener.is_some() || scan_active {
+        return;
+    }
+    let Some(runtime) = brightness.as_ref() else {
+        return;
+    };
+    if runtime.candidates.is_empty() {
+        return;
+    }
+    *listener = Some(spawn_key_listener(
+        Arc::clone(factory),
+        runtime.candidates.clone(),
+    ));
+}
+
+/// While software lighting is active the worker polls this often, so a press
+/// observed by the reader becomes a re-send within one interval.
+const BRIGHTNESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Turn observed presses into one re-send of the remembered colour at the new
+/// level. Off is black while the software lighting session stays active.
+fn consume_brightness_presses(
+    brightness: &mut Option<BrightnessRuntime>,
+    k95_transport: &mut Option<Box<dyn Transport>>,
+    tx: &Sender<Event>,
+) {
+    let Some(runtime) = brightness.as_mut() else {
+        return;
+    };
+    let presses = brightness_signal().take();
+    if presses == 0 {
+        return;
+    }
+    let sent = runtime.controller.advance_by(presses);
+    let level = runtime.controller.level();
+    let Some(transport) = k95_transport.as_mut() else {
+        *brightness = None;
+        return;
+    };
+    match write_packets(
+        transport.as_mut(),
+        &k95::encode_static_color(sent),
+        k95::COMMAND_GAP,
+    ) {
+        Ok(()) => {
+            let _ = tx.send(Event {
+                model: Model::K95Platinum,
+                ok: true,
+                message: format!("{} ({}).", level.status(), sent.to_hex()),
+                applied: None,
+                k95_active: None,
+                k95_color: None,
+                gkey: None,
+                readback: None,
+            });
+        }
+        Err(error) => {
+            *k95_transport = None;
+            *brightness = None;
+            let _ = tx.send(Event {
+                model: Model::K95Platinum,
+                ok: false,
+                message: format!("keyboard brightness write failed: {error}"),
+                applied: None,
+                k95_active: Some(false),
+                k95_color: None,
+                gkey: None,
+                readback: None,
+            });
         }
     }
 }
@@ -316,8 +899,41 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
     // Set whenever a scan is joined, so the next one enters software mode only
     // after the firmware has had time to finish the previous mode switch.
     let mut scan_settle_until: Option<Instant> = None;
+    // Live while the host owns the LEDs: the remembered colour, the owner's
+    // brightness step, and (when no scan thread is reading) the listener that
+    // observes the brightness key.
+    let mut brightness: Option<BrightnessRuntime> = None;
+    let mut key_listener: Option<KeyListener> = None;
 
-    while let Ok(command) = rx.recv() {
+    loop {
+        // While lighting is host-owned, poll so a brightness press observed by
+        // the reader thread becomes a re-send promptly.
+        let command = if brightness.is_some() {
+            match rx.recv_timeout(BRIGHTNESS_POLL_INTERVAL) {
+                Ok(command) => Some(command),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(command) => Some(command),
+                Err(_) => break,
+            }
+        };
+        let Some(command) = command else {
+            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx);
+            if brightness.is_none() {
+                stop_key_listener(&mut key_listener);
+            } else {
+                ensure_key_listener(
+                    &mut key_listener,
+                    &brightness,
+                    scan_thread_running(&scan_join),
+                    &factory,
+                );
+            }
+            continue;
+        };
         match command {
             Command::SenseiApply { path, settings } => {
                 let event = sensei_apply(&path, settings, &factory);
@@ -364,6 +980,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 candidates,
                 heartbeat,
             } => {
+                // Only one thread may consume input reports: the scan takes
+                // over from the colour-session listener.
+                stop_key_listener(&mut key_listener);
                 if scan_thread_running(&scan_join) {
                     let _ = tx.send(Event {
                         model: Model::K95Platinum,
@@ -411,6 +1030,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 actions,
                 heartbeat,
             } => {
+                // A new map replaces whatever is running. The scan thread takes
+                // over reading from the colour-session listener.
+                stop_key_listener(&mut key_listener);
                 // A new map replaces whatever is running. Tear the old scan
                 // down completely (it leaves software mode and drops its HID
                 // handles inside the joined thread) before anything new can
@@ -481,11 +1103,18 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
                 }
             }
-            Command::K95Color { path, color } => {
+            Command::K95Color {
+                path,
+                color,
+                candidates,
+            } => {
                 if k95_transport.is_none() {
                     match factory(&path) {
                         Ok(transport) => k95_transport = Some(transport),
                         Err(error) => {
+                            brightness = None;
+                            stop_key_listener(&mut key_listener);
+                            brightness_signal().clear();
                             let _ = tx.send(Event {
                                 model: Model::K95Platinum,
                                 ok: false,
@@ -500,15 +1129,38 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                         }
                     }
                 }
+                let fresh = brightness.is_none();
+                let runtime = brightness
+                    .get_or_insert_with(|| BrightnessRuntime::new(color, candidates.clone()));
+                if !fresh {
+                    // Apply keeps the owner's brightness step; only the colour
+                    // it will be scaled from changes.
+                    runtime.controller.set_base(color);
+                }
+                runtime.candidates = candidates;
+                if fresh {
+                    // A fresh session starts at 100%, and no press from before
+                    // this session may advance it.
+                    brightness_signal().clear();
+                }
+                let sent = runtime.controller.sent_color();
+                let level = runtime.controller.level();
+                if runtime.candidates.is_empty() {
+                    log_scan(
+                        "K95 keys: no readable collection for the brightness key; \
+                         add one with Input Monitoring and re-apply the colour",
+                    );
+                }
                 let transport = k95_transport.as_mut().expect("transport just ensured");
-                let event = match apply_k95(transport.as_mut(), color) {
+                let event = match apply_k95(transport.as_mut(), sent) {
                     Ok(()) => Event {
                         model: Model::K95Platinum,
                         ok: true,
                         message: format!(
                             "Static colour {} is active. It stays only while this app runs; \
-                             onboard save is not offered.",
-                            color.to_hex()
+                             onboard save is not offered. {}.",
+                            color.to_hex(),
+                            level.status()
                         ),
                         applied: None,
                         k95_active: Some(true),
@@ -518,6 +1170,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     },
                     Err(error) => {
                         k95_transport = None;
+                        brightness = None;
+                        stop_key_listener(&mut key_listener);
+                        brightness_signal().clear();
                         Event {
                             model: Model::K95Platinum,
                             ok: false,
@@ -533,6 +1188,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 let _ = tx.send(event);
             }
             Command::K95Stop => {
+                brightness = None;
+                stop_key_listener(&mut key_listener);
+                brightness_signal().clear();
                 let mut message = "No software lighting session was active.".to_string();
                 let mut ok = true;
                 if let Some(mut transport) = k95_transport.take() {
@@ -559,6 +1217,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 });
             }
             Command::Shutdown => {
+                stop_key_listener(&mut key_listener);
                 stop_scan(&mut scan_stop, &mut scan_join);
                 if let Some(mut transport) = k95_transport.take() {
                     let _ = leave_k95(transport.as_mut());
@@ -566,10 +1225,27 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 break;
             }
         }
+        // A colour or a scan may just have started/stopped: settle which thread
+        // reads the keyboard, then honour any brightness press it observed.
+        if brightness.is_some() {
+            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx);
+            if brightness.is_none() {
+                stop_key_listener(&mut key_listener);
+            }
+            ensure_key_listener(
+                &mut key_listener,
+                &brightness,
+                scan_thread_running(&scan_join),
+                &factory,
+            );
+        } else {
+            stop_key_listener(&mut key_listener);
+        }
     }
 
     // The command channel closed without an explicit Shutdown: never leave the
     // scan thread (and the keyboard in software mode) behind.
+    stop_key_listener(&mut key_listener);
     stop_scan(&mut scan_stop, &mut scan_join);
     if let Some(mut transport) = k95_transport.take() {
         let _ = leave_k95(transport.as_mut());
@@ -1581,6 +2257,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
     }
 
     let mut state = ScanState::new();
+    let mut key_harness = KeyHarness::default();
     let mut handle_log = |line: &str| log_scan(line);
     let mut first_input_report = true;
     let mut first_other_report = true;
@@ -1613,6 +2290,16 @@ fn scan_gkeys(session: ScanSession<'_>) {
                     log_scan(&format!(
                         "G-key {label}: first input report: command={command:#04x} length={count}"
                     ));
+                }
+                // The identification harness runs on every report, including
+                // ordinary `0x01` keyboard traffic, so the owner can find the
+                // brightness key without hardware guesswork.
+                for event in key_harness.observe(&buffer[..count]) {
+                    log_key_event(&event);
+                    if event.brightness_press().is_some() {
+                        log_scan(&format!("G-key {label}: {}", event.describe()));
+                        brightness_signal().press();
+                    }
                 }
                 if command != crate::gkey::GKEY_REPORT_ID {
                     if first_other_report {
@@ -2919,6 +3606,7 @@ mod tests {
             .send(Command::K95Color {
                 path: "test".into(),
                 color: Rgb::BLUE,
+                candidates: Vec::new(),
             })
             .unwrap();
         let event = next_event(&events);
@@ -2951,6 +3639,7 @@ mod tests {
             .send(Command::K95Color {
                 path: "test".into(),
                 color: Rgb::RED,
+                candidates: Vec::new(),
             })
             .unwrap();
         assert!(next_event(&events).ok);
@@ -3224,5 +3913,260 @@ mod tests {
         assert!(!event.ok);
         assert!(event.message.contains("no device"));
         worker.shutdown();
+    }
+
+    // ── brightness key ──────────────────────────────────────────────────────
+
+    /// A transport shared by every factory call: writes land in one history and
+    /// reads pop from one scripted queue. Used to prove the listener -> worker
+    /// -> scaled re-send path without hardware.
+    #[derive(Clone, Default)]
+    struct SharedDevice {
+        writes: Arc<Mutex<Vec<Report>>>,
+        inputs: Arc<Mutex<std::collections::VecDeque<Vec<u8>>>>,
+    }
+
+    impl Transport for SharedDevice {
+        fn write(&mut self, report: &Report) -> Result<(), TransportError> {
+            self.writes.lock().unwrap().push(report.clone());
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            let next = self.inputs.lock().unwrap().pop_front();
+            match next {
+                Some(bytes) => {
+                    let count = bytes.len().min(buf.len());
+                    buf[..count].copy_from_slice(&bytes[..count]);
+                    Ok(count)
+                }
+                None => Err(TransportError::Timeout(timeout)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_listener_press_resends_the_colour_at_the_new_level() {
+        let colour = Rgb::new(200, 120, 255);
+        let device = SharedDevice::default();
+        // The keyboard is in software input mode, so a brightness usage arrives
+        // as an ordinary 0x01 report even while the host owns the LEDs.
+        device
+            .inputs
+            .lock()
+            .unwrap()
+            .push_back(vec![0x01, 0x00, 0x6f, 0, 0, 0, 0, 0]);
+
+        let shared = device.clone();
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        commands
+            .send(Command::K95Color {
+                path: "control".into(),
+                color: colour,
+                candidates: vec![ScanCandidate {
+                    path: "keyboard".into(),
+                    label: "keyboard usage 0001:0006".into(),
+                    declares_report: true,
+                }],
+            })
+            .unwrap();
+        assert!(next_event(&events).ok);
+
+        let brightness = next_event(&events);
+        assert!(brightness.ok, "{}", brightness.message);
+        assert!(
+            brightness.message.contains("Keyboard lighting 66%"),
+            "the status line must name the new level: {}",
+            brightness.message
+        );
+
+        {
+            let writes = device.writes.lock().unwrap();
+            assert_eq!(
+                writes.len(),
+                32,
+                "20 packets for the apply plus 12 for the scaled re-send"
+            );
+            // 66% of (200, 120, 255) is (132, 79, 168); the three bulk packets
+            // of each channel carry that channel's value.
+            assert!(writes[20].payload[4..].iter().all(|byte| *byte == 132));
+            assert!(writes[24].payload[4..].iter().all(|byte| *byte == 79));
+            assert!(writes[28].payload[4..].iter().all(|byte| *byte == 168));
+        }
+        worker.shutdown();
+    }
+
+    #[test]
+    fn the_brightness_key_cycles_through_four_states() {
+        let base = Rgb::new(200, 120, 255);
+        let mut controller = BrightnessController::new(base);
+        assert_eq!(controller.level(), BrightnessLevel::Full);
+        assert_eq!(BrightnessLevel::Full.factor(), 1.0_f32);
+
+        let steps = [
+            (BrightnessLevel::TwoThirds, 0.66_f32),
+            (BrightnessLevel::OneThird, 0.33_f32),
+            (BrightnessLevel::Off, 0.0_f32),
+            (BrightnessLevel::Full, 1.0_f32),
+        ];
+        for (expected, factor) in steps {
+            let sent = controller.advance();
+            assert_eq!(controller.level(), expected);
+            assert_eq!(expected.factor(), factor, "{}", expected.status());
+            assert_eq!(sent, expected.scale(base), "{}", expected.status());
+        }
+        // Four presses from Full come back to Full, not to the next step.
+        assert_eq!(controller.level(), BrightnessLevel::Full);
+    }
+
+    #[test]
+    fn a_scaled_colour_is_the_sent_colour_at_the_new_level() {
+        let colour = Rgb::new(200, 120, 255);
+        assert_eq!(BrightnessLevel::Full.scale(colour), colour);
+        assert_eq!(
+            BrightnessLevel::TwoThirds.scale(colour),
+            Rgb::new(132, 79, 168)
+        );
+        assert_eq!(
+            BrightnessLevel::OneThird.scale(colour),
+            Rgb::new(66, 40, 84)
+        );
+        assert_eq!(BrightnessLevel::Off.scale(colour), Rgb::BLACK);
+
+        // 255 is the ceiling: rounding must not wrap or overflow.
+        assert_eq!(
+            BrightnessLevel::TwoThirds.scale(Rgb::WHITE),
+            Rgb::new(168, 168, 168)
+        );
+        assert_eq!(
+            BrightnessLevel::OneThird.scale(Rgb::WHITE),
+            Rgb::new(84, 84, 84)
+        );
+        assert_eq!(BrightnessLevel::Full.scale(Rgb::WHITE), Rgb::WHITE);
+    }
+
+    #[test]
+    fn applying_a_new_colour_keeps_the_current_brightness_level() {
+        let mut controller = BrightnessController::new(Rgb::RED);
+        controller.advance();
+        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
+
+        // Apply sends a new base colour; the owner's step must survive it.
+        controller.set_base(Rgb::BLUE);
+        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
+        assert_eq!(controller.sent_color(), Rgb::new(0, 0, 168));
+
+        // Off also survives Apply: the owner turned the lighting off.
+        controller.advance();
+        controller.advance();
+        assert_eq!(controller.level(), BrightnessLevel::Off);
+        controller.set_base(Rgb::WHITE);
+        assert_eq!(controller.level(), BrightnessLevel::Off);
+        assert_eq!(controller.sent_color(), Rgb::BLACK);
+    }
+
+    #[test]
+    fn an_unrelated_key_does_not_change_brightness() {
+        let controller = BrightnessController::new(Rgb::GREEN);
+        let mut harness = KeyHarness::default();
+
+        // A normal letter: usage 0x04 (A) in the first key slot of a 0x01 report.
+        let letter = [0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let events = harness.observe(&letter);
+        assert_eq!(events.len(), 1, "the letter must still be reported");
+        assert!(
+            events
+                .iter()
+                .all(|event| event.brightness_press().is_none())
+        );
+
+        // A G-key press: bit 120 is G1, which the remap owns, not brightness.
+        let mut gkey = vec![0u8; k95::MESSAGE_SIZE];
+        gkey[0] = crate::gkey::GKEY_REPORT_ID;
+        gkey[1 + crate::gkey::FIRST_GKEY_BIT / 8] = 0b0000_0001;
+        let events = harness.observe(&gkey);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.brightness_press().is_none())
+        );
+        assert_eq!(
+            crate::gkey::decode_report(&gkey),
+            Some([true, false, false, false, false, false]),
+            "G bits still decode as before"
+        );
+
+        assert_eq!(controller.level(), BrightnessLevel::Full);
+        assert_eq!(controller.sent_color(), Rgb::GREEN);
+    }
+
+    #[test]
+    fn the_0x03_decoder_reports_non_gkey_bits() {
+        let unknown_bit = 200usize;
+        let mut report = [0u8; k95::MESSAGE_SIZE];
+        report[0] = crate::gkey::GKEY_REPORT_ID;
+        report[1 + unknown_bit / 8] = 1 << (unknown_bit % 8);
+
+        assert_eq!(decode_non_gkey_bits(&report), Some(vec![unknown_bit]));
+        assert_eq!(
+            crate::gkey::decode_report(&report),
+            Some([false; crate::gkey::GKEY_COUNT])
+        );
+
+        // G bits are excluded from the non-G decoder, but still decode as G keys.
+        let mut g_and_unknown = report;
+        g_and_unknown[1 + crate::gkey::FIRST_GKEY_BIT / 8] |=
+            1 << (crate::gkey::FIRST_GKEY_BIT % 8);
+        assert_eq!(
+            decode_non_gkey_bits(&g_and_unknown),
+            Some(vec![unknown_bit])
+        );
+        assert_eq!(
+            crate::gkey::decode_report(&g_and_unknown),
+            Some([true, false, false, false, false, false])
+        );
+
+        // The harness names the bit, and does not act on it while it is unlisted.
+        let observed = KeyHarness::default().observe(&report);
+        assert_eq!(observed.len(), 1, "one changed non-G bit is one event");
+        assert!(
+            observed[0]
+                .describe()
+                .contains(&format!("bit {unknown_bit}")),
+            "{}",
+            observed[0].describe()
+        );
+        assert_eq!(
+            observed[0].brightness_press(),
+            None,
+            "unknown keys must never be acted on"
+        );
+    }
+
+    #[test]
+    fn the_0x01_decoder_reports_usages() {
+        let report = [0x01, 0x00, 0x6f, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(decode_usages(&report), Some(vec![0x6f]));
+        assert_eq!(decode_usages(&[0x03, 0, 0, 0, 0, 0, 0, 0]), None);
+
+        let observed = KeyHarness::default().observe(&report);
+        assert_eq!(observed.len(), 1);
+        assert!(
+            observed[0].describe().contains("0x6f"),
+            "{}",
+            observed[0].describe()
+        );
+        assert_eq!(
+            observed[0].brightness_press(),
+            Some(BrightnessIdentity::Usage(0x6f))
+        );
     }
 }
