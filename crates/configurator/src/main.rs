@@ -1166,11 +1166,18 @@ impl AppState {
     /// The facts the launch auto-apply decides from.
     fn launch_apply_view(&self) -> LaunchApplyView {
         let model = self.selected_model();
-        // Only a profile the window is actually showing counts. `load_profile`
-        // and `load_profile_named` both set `profile_name` to the stored name,
-        // so a typed-but-unsaved name deliberately matches nothing.
-        let profile =
-            model.and_then(|model| self.profiles.find_named(model, &self.profile_name).cloned());
+        // The profile the window names wins when it names one for this device:
+        // the owner may have loaded a specific saved profile. When it does not,
+        // fall back to the profile the selection itself adopts. The name is a
+        // single field shared by every device, so a window that has not adopted
+        // this device's profile yet still names the previous device's profile;
+        // treating that as "no saved profile" used to skip the apply entirely.
+        let profile = model.and_then(|model| {
+            self.profiles
+                .find_named(model, &self.profile_name)
+                .cloned()
+                .or_else(|| self.profile_for_selection(model))
+        });
         let applied_matches_profile = match (&self.last_applied, model, &profile) {
             (Some(applied), Some(model), Some(profile)) => {
                 applied.matches_profile(model, &profile.settings)
@@ -1188,27 +1195,34 @@ impl AppState {
         }
     }
 
-    /// Decide and spend this selection's one auto-apply attempt.
+    /// Decide this selection's one auto-apply attempt.
     ///
-    /// A terminal skip (dirty, no saved profile, already applied) marks the
-    /// selection as handled so the 200 ms tick and every background refresh do
-    /// not retry it. A transient busy state is not marked, so the first tick
-    /// after the worker is free can still apply.
+    /// A terminal skip (dirty, already applied) marks the selection as handled
+    /// so the 200 ms tick and every background refresh do not retry it. A
+    /// transient busy state and "no saved profile yet" are not marked: the
+    /// worker frees up on a later tick, and a profile can be saved or loaded
+    /// after the selection, so neither may spend the attempt.
     fn evaluate_launch_apply(&mut self) -> LaunchApplyDecision {
         let view = self.launch_apply_view();
         let decision = launch_apply_decision(&view);
         if matches!(
             decision,
-            LaunchApplyDecision::Skip(
-                LaunchApplySkip::Dirty
-                    | LaunchApplySkip::NoSavedProfile
-                    | LaunchApplySkip::AlreadyApplied
-            )
+            LaunchApplyDecision::Skip(LaunchApplySkip::Dirty | LaunchApplySkip::AlreadyApplied)
         ) && let Some(identity) = view.identity
         {
             self.launch_apply_for = Some(identity);
         }
         decision
+    }
+
+    /// Adopt the profile the auto-apply is about to send, the same local step
+    /// LOAD performs. Called once the command is definitely queued, so the
+    /// window and the keyboard can never disagree about what is live.
+    fn adopt_launch_profile(&mut self, model: Model, name: &str) {
+        let Some(profile) = self.profiles.find_named(model, name).cloned() else {
+            return;
+        };
+        self.adopt_profile(&profile);
     }
 
     /// Remember an Apply command that was just queued.
@@ -4474,6 +4488,11 @@ fn request_launch_apply(
                 request.profile_name,
                 request.model.display_name()
             );
+            // Adopt exactly what went on the wire, like LOAD does locally, so
+            // the window cannot keep showing a different profile. This happens
+            // before the snapshot is recorded so the adoption is not mistaken
+            // for an edit made while the write was in flight.
+            guard.adopt_launch_profile(request.model, &request.profile_name);
             guard.note_apply_queued(
                 request.model,
                 request.settings.clone(),
@@ -5235,12 +5254,58 @@ mod tests {
         path
     }
 
-    /// Append one selected-device row so the model helpers can see it. The
-    /// tests never open hardware; only the model, selection and profiles matter.
+    /// One raw collection for a test device, with the ids and a path that make
+    /// the row indistinguishable from a real enumeration to the state code.
+    fn test_raw_collection(model: Model, usage_page: u16, usage: u16, path: &str) -> RawCollection {
+        let usb_id = match model {
+            Model::Sensei310 => peripheral_core::ids::SENSEI_310,
+            Model::K95Platinum => peripheral_core::ids::K95_PLATINUM,
+        };
+        RawCollection {
+            vendor_id: usb_id.vendor,
+            product_id: usb_id.product,
+            product: Some(model.display_name().to_string()),
+            manufacturer: Some("Corsair".into()),
+            release_number: 0,
+            usage_page,
+            usage,
+            interface_number: 0,
+            bus: "Usb".into(),
+            serial_present: true,
+            serial_token: Some(format!("test-{}", model.slug())),
+            path: path.into(),
+        }
+    }
+
+    /// Append one selected-device row so the model helpers can see it. Each row
+    /// carries the single vendor control collection a real device has, so the
+    /// writable-path gate the launch/selection auto-apply uses is exercised
+    /// instead of being bypassed. The tests never open hardware.
     fn push_test_device(app: &mut AppState, model: Model) -> usize {
         let usb_id = match model {
             Model::Sensei310 => peripheral_core::ids::SENSEI_310,
             Model::K95Platinum => peripheral_core::ids::K95_PLATINUM,
+        };
+        let (usage_page, usage) = match model {
+            Model::Sensei310 => (0xffc0, 0x0001),
+            Model::K95Platinum => (0xffc2, 0x0004),
+        };
+        let raw = test_raw_collection(
+            model,
+            usage_page,
+            usage,
+            &format!("test-{}-control", model.slug()),
+        );
+        let control = CollectionView {
+            role: CollectionRole::Vendor,
+            usage_page,
+            usage,
+            interface_number: 0,
+            raw,
+            access: AccessState::Unprobed,
+            reports: None,
+            descriptor_raw: None,
+            report_error: None,
         };
         app.inventory.devices.push(DeviceRow {
             model,
@@ -5249,8 +5314,8 @@ mod tests {
             serial_present: false,
             identity: format!("test-{}", model.slug()),
             state: DeviceState::Ready,
-            collections: Vec::new(),
-            control: None,
+            collections: vec![control],
+            control: Some(0),
         });
         app.inventory.devices.len() - 1
     }
@@ -5262,19 +5327,27 @@ mod tests {
     }
 
     /// Decide and queue one launch auto-apply exactly as `request_launch_apply`
-    /// does, without a window or a device worker. `busy` is cleared as if the
-    /// worker had already answered, so the next call exercises the
-    /// once-per-selection rule rather than the busy gate.
+    /// does, including the writable-control-collection gate, without a window
+    /// or a device worker. `busy` is cleared as if the worker had already
+    /// answered, so the next call exercises the once-per-selection rule rather
+    /// than the busy gate.
     fn run_launch_apply(app: &mut AppState, tx: &SyncSender<Command>) -> LaunchApplyDecision {
         let decision = app.evaluate_launch_apply();
         if let LaunchApplyDecision::Apply(request) = &decision {
+            let path = app.control_path().unwrap_or_else(|| {
+                panic!(
+                    "the saved profile was chosen but {} has no writable control collection",
+                    request.model.display_name()
+                )
+            });
             let command = profile_apply_command(
                 request.model,
-                "test-path".to_string(),
+                path,
                 &request.settings,
                 app.k95_scan_candidates(),
             )
             .expect("the saved profile must build a real apply command");
+            app.adopt_launch_profile(request.model, &request.profile_name);
             app.note_apply_queued(
                 request.model,
                 request.settings.clone(),
@@ -7038,7 +7111,7 @@ mod tests {
         }
         match rx.try_recv() {
             Ok(Command::K95Color { path, color, .. }) => {
-                assert_eq!(path, "test-path");
+                assert_eq!(path, "test-k95-platinum-control");
                 assert_eq!(color, colour, "the apply must send the saved colour");
             }
             Ok(_) => panic!("unexpected command variant"),
@@ -7062,6 +7135,224 @@ mod tests {
         assert_eq!(
             app.profiles, before,
             "the launch step must never create or modify a profile"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The owner's actual flow: launch with both devices present (the mouse is
+    /// auto-selected, so the keyboard gets nothing), then click the Corsair row.
+    /// Selecting it must put the saved profile's colour on the keyboard by
+    /// itself; nothing here calls LOAD or APPLY.
+    #[test]
+    fn launch_apply_reaches_the_keyboard_for_a_saved_k95_profile() {
+        let dir = temp_dir("launch-select-k95");
+        let mut app = AppState::new_at(dir.clone());
+        let k95_colour = Rgb::new(34, 230, 255);
+        let sensei_logo = Rgb::new(200, 20, 10);
+
+        // Mouse first, keyboard second: the same order a real inventory has.
+        push_test_device(&mut app, Model::Sensei310);
+        push_test_device(&mut app, Model::K95Platinum);
+        // A saved mouse profile is the contrast: launch applies the *selected*
+        // mouse, and the keyboard must not be touched until it is selected.
+        app.profile_name = "Mouse".into();
+        app.logo = sensei_logo;
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.profile_name = "Daily".into();
+        app.keyboard = k95_colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+
+        // Launch: the refresh auto-selects row 0, the mouse.
+        app.integrate_refresh(Some(0), true, true, false);
+        assert_eq!(app.selected_model(), Some(Model::Sensei310));
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        assert!(
+            matches!(
+                run_launch_apply(&mut app, &tx),
+                LaunchApplyDecision::Apply(request) if request.model == Model::Sensei310
+            ),
+            "the launched mouse profile must still apply"
+        );
+        // The mouse write is done; forget its queued snapshot so only the
+        // keyboard's command can appear below.
+        while rx.try_recv().is_ok() {}
+        app.pending_apply = None;
+
+        // The owner clicks the Corsair row: the exact state call the UI
+        // selection callback makes.
+        assert!(!app.select_device_index(Some(1)));
+        assert_eq!(app.selected_model(), Some(Model::K95Platinum));
+        assert_eq!(app.profile_name, "Daily");
+        assert!(!app.dirty);
+
+        let decision = run_launch_apply(&mut app, &tx);
+        match &decision {
+            LaunchApplyDecision::Apply(request) => {
+                assert_eq!(request.model, Model::K95Platinum);
+                assert_eq!(request.profile_name, "Daily");
+                assert_eq!(
+                    request.settings,
+                    Settings::K95Platinum(K95Settings {
+                        static_color: k95_colour
+                    })
+                );
+            }
+            other => panic!("selecting the keyboard did not auto-apply: {other:?}"),
+        }
+        match rx.try_recv() {
+            Ok(Command::K95Color { color, .. }) => {
+                assert_eq!(
+                    color, k95_colour,
+                    "the saved keyboard colour must reach the device"
+                );
+            }
+            Ok(_) => panic!("the launch apply queued the wrong command"),
+            Err(error) => panic!("no keyboard command was queued, only a decision: {error}"),
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "exactly one keyboard write may be queued"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The auto-apply must not depend on a profile having been loaded into the
+    /// window first. The window keeps one profile name for every device, so a
+    /// keyboard selected before anything adopted its profile names either the
+    /// built-in "Default" or the other device's profile. Both used to make the
+    /// decision report "no saved profile" and spend the one attempt, which is
+    /// why the owner had to press LOAD.
+    #[test]
+    fn launch_apply_is_not_skipped_because_a_profile_was_never_loaded() {
+        let dir = temp_dir("launch-never-loaded");
+        let mut app = AppState::new_at(dir.clone());
+        let colour = Rgb::new(12, 240, 90);
+        let mouse_colour = Rgb::new(200, 20, 10);
+        push_test_device(&mut app, Model::Sensei310);
+        push_test_device(&mut app, Model::K95Platinum);
+        app.profile_name = "Mouse".into();
+        app.logo = mouse_colour;
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.profile_name = "Daily".into();
+        app.keyboard = colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+
+        // Cold launch: the window names the built-in profile and has adopted
+        // nothing. The keyboard is selected without any profile load at all.
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        let k95 = push_test_device(&mut app, Model::K95Platinum);
+        app.selected = Some(k95);
+        assert_eq!(app.profile_name, "Default");
+        assert!(app.last_applied.is_none());
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let decision = run_launch_apply(&mut app, &tx);
+        assert!(
+            matches!(
+                &decision,
+                LaunchApplyDecision::Apply(request)
+                    if request.profile_name == "Daily"
+                        && request.settings
+                            == Settings::K95Platinum(K95Settings {
+                                static_color: colour
+                            })
+            ),
+            "a profile never loaded into the window must still be sent: {decision:?}"
+        );
+        match rx.try_recv() {
+            Ok(Command::K95Color { color, .. }) => assert_eq!(color, colour),
+            Ok(_) => panic!("unexpected command variant"),
+            Err(error) => panic!("the selection must queue the apply: {error}"),
+        }
+        // The auto-apply performs LOAD's local adoption too, so the window now
+        // shows exactly the profile it sent.
+        assert_eq!(app.profile_name, "Daily");
+        assert_eq!(app.keyboard, colour);
+        assert!(!app.dirty);
+
+        // The other stale-name case: the field still names the *mouse's*
+        // profile while the keyboard is selected. That must not hide the
+        // keyboard's own saved profile either.
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        let k95 = push_test_device(&mut app, Model::K95Platinum);
+        app.selected = Some(k95);
+        app.profile_name = "Mouse".into();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let decision = run_launch_apply(&mut app, &tx);
+        assert!(
+            matches!(
+                &decision,
+                LaunchApplyDecision::Apply(request) if request.profile_name == "Daily"
+            ),
+            "another device's profile name must not hide the keyboard's: {decision:?}"
+        );
+        match rx.try_recv() {
+            Ok(Command::K95Color { color, .. }) => assert_eq!(color, colour),
+            Ok(_) => panic!("unexpected command variant"),
+            Err(error) => panic!("the selection must queue the apply: {error}"),
+        }
+        assert_eq!(app.profile_name, "Daily");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A selection made while a write is still in flight must not lose its
+    /// auto-apply: the transient busy skip is retried, and it still happens
+    /// exactly once.
+    #[test]
+    fn a_busy_selection_is_retried_on_a_later_refresh() {
+        let dir = temp_dir("launch-busy-retry");
+        let mut app = AppState::new_at(dir.clone());
+        let k95_colour = Rgb::new(34, 230, 255);
+        push_test_device(&mut app, Model::Sensei310);
+        push_test_device(&mut app, Model::K95Platinum);
+        app.profile_name = "Mouse".into();
+        app.logo = Rgb::new(200, 20, 10);
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.profile_name = "Daily".into();
+        app.keyboard = k95_colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+
+        // Launch: the mouse is selected and its apply owns the worker.
+        app.integrate_refresh(Some(0), true, true, false);
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Apply(_)
+        ));
+        while rx.try_recv().is_ok() {}
+        app.busy = true;
+
+        // The owner clicks the keyboard while the mouse write is in flight.
+        assert!(!app.select_device_index(Some(1)));
+        assert_eq!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Skip(LaunchApplySkip::Busy)
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "a busy worker must not spend the keyboard's one attempt"
+        );
+
+        // The mouse event lands and the next inventory refresh retries.
+        app.busy = false;
+        app.pending_apply = None;
+        app.integrate_refresh(Some(1), false, false, false);
+        let retried = run_launch_apply(&mut app, &tx);
+        assert!(
+            matches!(retried, LaunchApplyDecision::Apply(_)),
+            "the refresh retry must apply, got {retried:?}"
+        );
+        match rx.try_recv() {
+            Ok(Command::K95Color { color, .. }) => assert_eq!(color, k95_colour),
+            Ok(_) => panic!("unexpected command variant"),
+            Err(error) => panic!("the retry must queue one apply: {error}"),
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "the retry must not queue a second write"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
