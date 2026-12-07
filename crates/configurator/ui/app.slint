@@ -1882,6 +1882,9 @@ export component AppWindow inherits Window {
     in-out property <[string]> saved-profiles;
     in-out property <string> profile-hint: "";
     in-out property <string> last-applied: "Nothing applied yet.";
+    // 0 none selected, 1 saved profile not sent, 2 nothing sent, 3 sent and
+    // matching the staged colours, 4 staged edits newer than the last send.
+    in-out property <int> colour-claim: 0;
     in-out property <bool> dirty: false;
     in-out property <bool> g-scan-active: false;
     in-out property <string> g-scan-text: "No G-key scan yet.";
@@ -2300,6 +2303,19 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.profile-hint;
                                 color: Theme.dim;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
+                            // The swatches alone cannot say whether the device
+                            // is showing them. This line states the window's
+                            // honest claim, including "saved, not sent yet".
+                            if root.last-applied != "" : Text {
+                                text: root.last-applied;
+                                color: root.colour-claim == 3
+                                    ? Theme.success
+                                    : (root.colour-claim == 1 || root.colour-claim == 2 || root.colour-claim == 4
+                                        ? Theme.warning
+                                        : Theme.dim);
                                 font-size: 10px;
                                 wrap: word-wrap;
                             }
