@@ -360,7 +360,8 @@ pub fn sensei_logo(
 }
 
 /// Owns the K95 transport while software lighting is active and always sends
-/// the documented exit sequence before closing.
+/// the documented exit sequence (hardware lighting restore first) before
+/// closing.
 struct K95ModeGuard {
     transport: Option<HidapiTransport>,
 }
@@ -458,7 +459,10 @@ pub fn k95_color(color: Rgb, hold: Duration, dry_run: bool, confirmed: bool) -> 
     sleep(hold);
 
     guard.leave()?;
-    println!("Sent the exit sequence (07 04 01 twice). Onboard lighting should be back.");
+    println!(
+        "Sent the exit sequence (hardware lighting restore, then 07 04 01 twice). Onboard \
+         lighting should be back."
+    );
     Ok(())
 }
 
@@ -485,7 +489,8 @@ pub fn k95_leave(dry_run: bool, confirmed: bool) -> Result<(), String> {
         sleep(k95::MODE_GAP);
     }
     println!(
-        "Sent the exit sequence twice. The keyboard should be back in hardware lighting mode."
+        "Sent the exit sequence (hardware lighting restore, then 07 04 01 twice). The keyboard \
+         should be back in hardware lighting mode."
     );
     Ok(())
 }
@@ -1177,7 +1182,7 @@ pub fn k95_gkey_scan(seconds: u64, software: bool) -> Result<(), String> {
         .map_err(|error| format!("opening the keyboard collection: {error}"))?;
     let mut control = if software {
         let mut control = open_control(row)?;
-        for report in peripheral_core::k95::encode_enter_software_mode() {
+        for report in peripheral_core::k95::encode_enter_software_input() {
             control
                 .write(&report)
                 .map_err(|error| format!("entering software mode: {error}"))?;

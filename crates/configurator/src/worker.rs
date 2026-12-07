@@ -1007,10 +1007,20 @@ fn spawn_scan(
         .expect("spawn G-key scan thread")
 }
 
+/// The packets a scan or remap session sends to enter software *input* mode.
+///
+/// Deliberately split out and deliberately lighting-free: the G-key session
+/// only needs key routing, and claiming `FIELD_LIGHTING` here is what stopped
+/// the keyboard's own brightness/lighting key from working. The colour path
+/// uses `k95::encode_enter_software_mode` instead.
+fn scan_entry_plan() -> Vec<Report> {
+    k95::encode_enter_software_input()
+}
+
 /// Enter software input mode one write at a time and log every step: a
 /// half-programmed keyboard must never look like total silence again.
 fn enter_software_mode(control: &mut dyn Transport, label: &str) -> bool {
-    let enter = k95::encode_enter_software_mode();
+    let enter = scan_entry_plan();
     for (index, report) in enter.iter().enumerate() {
         let command = report.payload.first().copied().unwrap_or(0);
         match control.write(report) {
@@ -1033,8 +1043,10 @@ fn enter_software_mode(control: &mut dyn Transport, label: &str) -> bool {
     true
 }
 
-/// Best-effort return to hardware input mode. Failures are logged rather than
-/// fatal: the session is already ending and the log must show what happened.
+/// Best-effort return to hardware input and lighting mode. The exit sequence
+/// restores hardware lighting first, then hands key routing back. Failures are
+/// logged rather than fatal: the session is already ending and the log must
+/// show what happened.
 fn leave_software_mode(control: &mut dyn Transport, label: &str) {
     for (index, report) in k95::encode_leave_software_mode().iter().enumerate() {
         if let Err(error) = control.write(report) {
@@ -2918,11 +2930,15 @@ mod tests {
         let writes = recorder.writes.lock().unwrap();
         assert_eq!(
             writes.len(),
-            22,
-            "shutdown must send exactly two exit packets"
+            23,
+            "shutdown must restore lighting, then send the two exit packets"
         );
-        assert_eq!(writes[20].payload[..3], [0x07, 0x04, 0x01]);
+        assert_eq!(
+            writes[20].payload[..6],
+            [0x07, 0x05, 0x01, 0x00, 0x03, 0x00]
+        );
         assert_eq!(writes[21].payload[..3], [0x07, 0x04, 0x01]);
+        assert_eq!(writes[22].payload[..3], [0x07, 0x04, 0x01]);
         assert!(writes.iter().all(|report| report.payload.len() == 64));
     }
 
@@ -2942,10 +2958,25 @@ mod tests {
         let event = next_event(&events);
         assert!(event.ok);
         assert_eq!(event.k95_active, Some(false));
-        assert_eq!(recorder.writes.lock().unwrap().len(), 22);
+        assert_eq!(recorder.writes.lock().unwrap().len(), 23);
 
         worker.shutdown();
-        assert_eq!(recorder.writes.lock().unwrap().len(), 22);
+        assert_eq!(recorder.writes.lock().unwrap().len(), 23);
+    }
+
+    #[test]
+    fn the_scan_and_remap_entry_never_claims_lighting() {
+        let plan = scan_entry_plan();
+        assert_eq!(plan.len(), 7);
+        assert_eq!(plan[0].payload[..3], [0x07, 0x04, 0x02]);
+        for report in &plan {
+            assert!(
+                !report.payload.starts_with(&[0x07, 0x05]),
+                "the G-key scan/remap entry must leave lighting with the keyboard: {}",
+                report.hex()
+            );
+        }
+        assert!(plan.iter().all(|report| report.payload.len() == 64));
     }
 
     #[test]
