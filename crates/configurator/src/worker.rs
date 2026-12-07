@@ -193,6 +193,17 @@ pub enum Command {
         candidates: ScanCandidates,
     },
     K95Stop,
+    /// Handshake: reply once the read-only brightness listener has finished
+    /// setup, saying whether it is actually reading. Makes "the listener is
+    /// running" observable instead of timing-dependent. No UI sends this yet;
+    /// it exists so tests and diagnostics never sleep-and-hope.
+    #[allow(dead_code)]
+    K95LightingStatus,
+    /// Handshake: stop and join the read-only brightness listener, then reply.
+    /// Callers that count writes get a settled device log; the listener stays
+    /// paused until the next colour or scan command. No UI sends this yet.
+    #[allow(dead_code)]
+    K95LightingSettle,
     Shutdown,
 }
 
@@ -643,12 +654,6 @@ impl BrightnessSignal {
     }
 }
 
-/// One process-wide counter shared by the worker and the one active reader.
-fn brightness_signal() -> &'static Arc<BrightnessSignal> {
-    static SIGNAL: OnceLock<Arc<BrightnessSignal>> = OnceLock::new();
-    SIGNAL.get_or_init(|| Arc::new(BrightnessSignal::default()))
-}
-
 /// Software-lighting state the worker owns while a colour is active.
 struct BrightnessRuntime {
     controller: BrightnessController,
@@ -668,9 +673,34 @@ impl BrightnessRuntime {
 /// already reading: only one reader may consume input reports.
 struct KeyListener {
     stop: Arc<AtomicBool>,
+    /// Sent by the thread once its transport is open, or once it knows none
+    /// can open. Turns "the listener is reading" into an observable fact the
+    /// worker can handshake on instead of sleeping.
+    ready: Receiver<bool>,
+    ready_result: Option<bool>,
     join: Option<JoinHandle<()>>,
 }
 
+impl KeyListener {
+    /// Wait for the listener thread to finish setup. Returns `Some(true)` when
+    /// it is reading, `Some(false)` when no collection opened, and `None` if it
+    /// never reported.
+    fn wait_ready(&mut self) -> Option<bool> {
+        if let Some(result) = self.ready_result {
+            return Some(result);
+        }
+        match self.ready.recv_timeout(LISTENER_READY_TIMEOUT) {
+            Ok(reading) => {
+                self.ready_result = Some(reading);
+                Some(reading)
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+/// Stop and join the listener. Returning from this function is the "listener
+/// joined" handshake: no listener thread can touch the shared signal after it.
 fn stop_key_listener(listener: &mut Option<KeyListener>) {
     if let Some(mut listener) = listener.take() {
         listener.stop.store(true, Ordering::SeqCst);
@@ -680,15 +710,21 @@ fn stop_key_listener(listener: &mut Option<KeyListener>) {
     }
 }
 
-fn spawn_key_listener(factory: TransportFactory, candidates: ScanCandidates) -> KeyListener {
+fn spawn_key_listener(
+    factory: TransportFactory,
+    candidates: ScanCandidates,
+    signal: Arc<BrightnessSignal>,
+) -> KeyListener {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
+    let (ready_tx, ready_rx) = sync_channel(1);
     let join = std::thread::Builder::new()
         .name("k95-key-listener".into())
         .spawn(move || {
             let mut transport = None;
             for candidate in &candidates {
                 if thread_stop.load(Ordering::SeqCst) {
+                    let _ = ready_tx.send(false);
                     return;
                 }
                 match factory(&candidate.path) {
@@ -703,6 +739,9 @@ fn spawn_key_listener(factory: TransportFactory, candidates: ScanCandidates) -> 
                     )),
                 }
             }
+            // Setup is complete: tell the worker whether this listener reads.
+            let reading = transport.is_some();
+            let _ = ready_tx.send(reading);
             let Some(mut transport) = transport else {
                 log_scan("K95 keys: no readable collection; the brightness key cannot be seen");
                 return;
@@ -721,7 +760,7 @@ fn spawn_key_listener(factory: TransportFactory, candidates: ScanCandidates) -> 
                             log_key_event(&event);
                             if event.brightness_press().is_some() {
                                 log_scan(&format!("K95 keys: {}", event.describe()));
-                                brightness_signal().press();
+                                signal.press();
                             }
                         }
                     }
@@ -736,19 +775,24 @@ fn spawn_key_listener(factory: TransportFactory, candidates: ScanCandidates) -> 
         .expect("spawn the K95 key listener");
     KeyListener {
         stop,
+        ready: ready_rx,
+        ready_result: None,
         join: Some(join),
     }
 }
 
-/// Start the read-only listener when a colour session exists and no scan/remap
-/// thread is already consuming input reports.
+/// Start the read-only listener when a colour session exists, no scan/remap
+/// thread is already consuming input reports, and the listener was not paused
+/// by an explicit settle. Empty candidates mean "do not spawn a listener".
 fn ensure_key_listener(
     listener: &mut Option<KeyListener>,
     brightness: &Option<BrightnessRuntime>,
     scan_active: bool,
+    paused: bool,
     factory: &TransportFactory,
+    signal: &Arc<BrightnessSignal>,
 ) {
-    if listener.is_some() || scan_active {
+    if listener.is_some() || scan_active || paused {
         return;
     }
     let Some(runtime) = brightness.as_ref() else {
@@ -760,12 +804,15 @@ fn ensure_key_listener(
     *listener = Some(spawn_key_listener(
         Arc::clone(factory),
         runtime.candidates.clone(),
+        Arc::clone(signal),
     ));
 }
 
 /// While software lighting is active the worker polls this often, so a press
 /// observed by the reader becomes a re-send within one interval.
 const BRIGHTNESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Upper bound on the listener setup handshake.
+const LISTENER_READY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Turn observed presses into one re-send of the remembered colour at the new
 /// level. Off is black while the software lighting session stays active.
@@ -773,11 +820,12 @@ fn consume_brightness_presses(
     brightness: &mut Option<BrightnessRuntime>,
     k95_transport: &mut Option<Box<dyn Transport>>,
     tx: &Sender<Event>,
+    signal: &BrightnessSignal,
 ) {
     let Some(runtime) = brightness.as_mut() else {
         return;
     };
-    let presses = brightness_signal().take();
+    let presses = signal.take();
     if presses == 0 {
         return;
     }
@@ -901,9 +949,13 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
     let mut scan_settle_until: Option<Instant> = None;
     // Live while the host owns the LEDs: the remembered colour, the owner's
     // brightness step, and (when no scan thread is reading) the listener that
-    // observes the brightness key.
+    // observes the brightness key. The signal is per worker: readers count
+    // presses for this worker only, so two worker instances (as in tests) never
+    // consume each other's key events.
     let mut brightness: Option<BrightnessRuntime> = None;
     let mut key_listener: Option<KeyListener> = None;
+    let mut listener_paused = false;
+    let signal = Arc::new(BrightnessSignal::default());
 
     loop {
         // While lighting is host-owned, poll so a brightness press observed by
@@ -921,7 +973,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             }
         };
         let Some(command) = command else {
-            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx);
+            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx, &signal);
             if brightness.is_none() {
                 stop_key_listener(&mut key_listener);
             } else {
@@ -929,7 +981,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     &mut key_listener,
                     &brightness,
                     scan_thread_running(&scan_join),
+                    listener_paused,
                     &factory,
+                    &signal,
                 );
             }
             continue;
@@ -983,6 +1037,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 // Only one thread may consume input reports: the scan takes
                 // over from the colour-session listener.
                 stop_key_listener(&mut key_listener);
+                listener_paused = false;
                 if scan_thread_running(&scan_join) {
                     let _ = tx.send(Event {
                         model: Model::K95Platinum,
@@ -1011,15 +1066,19 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 scan_stop = Some(Arc::clone(&stop));
                 scan_join = Some(spawn_scan(
                     Arc::clone(&factory),
-                    control_path,
-                    candidates,
+                    ScanLaunch {
+                        control_path,
+                        candidates,
+                        stop,
+                        signal: Arc::clone(&signal),
+                        actions: None,
+                        heartbeat,
+                    },
                     tx.clone(),
-                    stop,
-                    None,
-                    heartbeat,
                 ));
             }
             Command::K95ScanStop => {
+                listener_paused = false;
                 if stop_scan(&mut scan_stop, &mut scan_join) {
                     scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
                 }
@@ -1033,6 +1092,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 // A new map replaces whatever is running. The scan thread takes
                 // over reading from the colour-session listener.
                 stop_key_listener(&mut key_listener);
+                listener_paused = false;
                 // A new map replaces whatever is running. Tear the old scan
                 // down completely (it leaves software mode and drops its HID
                 // handles inside the joined thread) before anything new can
@@ -1090,15 +1150,19 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 scan_stop = Some(Arc::clone(&stop));
                 scan_join = Some(spawn_scan(
                     Arc::clone(&factory),
-                    control_path,
-                    candidates,
+                    ScanLaunch {
+                        control_path,
+                        candidates,
+                        stop,
+                        signal: Arc::clone(&signal),
+                        actions: Some(actions),
+                        heartbeat,
+                    },
                     tx.clone(),
-                    stop,
-                    Some(actions),
-                    heartbeat,
                 ));
             }
             Command::K95RemapStop => {
+                listener_paused = false;
                 if stop_scan(&mut scan_stop, &mut scan_join) {
                     scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
                 }
@@ -1108,13 +1172,16 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 color,
                 candidates,
             } => {
+                // A colour command is the explicit start of a lighting session,
+                // so it resumes a listener paused by K95LightingSettle.
+                listener_paused = false;
                 if k95_transport.is_none() {
                     match factory(&path) {
                         Ok(transport) => k95_transport = Some(transport),
                         Err(error) => {
                             brightness = None;
                             stop_key_listener(&mut key_listener);
-                            brightness_signal().clear();
+                            signal.clear();
                             let _ = tx.send(Event {
                                 model: Model::K95Platinum,
                                 ok: false,
@@ -1141,7 +1208,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 if fresh {
                     // A fresh session starts at 100%, and no press from before
                     // this session may advance it.
-                    brightness_signal().clear();
+                    signal.clear();
                 }
                 let sent = runtime.controller.sent_color();
                 let level = runtime.controller.level();
@@ -1172,7 +1239,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                         k95_transport = None;
                         brightness = None;
                         stop_key_listener(&mut key_listener);
-                        brightness_signal().clear();
+                        signal.clear();
                         Event {
                             model: Model::K95Platinum,
                             ok: false,
@@ -1190,7 +1257,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
             Command::K95Stop => {
                 brightness = None;
                 stop_key_listener(&mut key_listener);
-                brightness_signal().clear();
+                signal.clear();
                 let mut message = "No software lighting session was active.".to_string();
                 let mut ok = true;
                 if let Some(mut transport) = k95_transport.take() {
@@ -1216,6 +1283,47 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     readback: None,
                 });
             }
+            Command::K95LightingStatus => {
+                let (ok, message) = match key_listener.as_mut().and_then(KeyListener::wait_ready) {
+                    Some(true) => (true, "K95 brightness listener is reading".to_string()),
+                    Some(false) => (
+                        false,
+                        "K95 brightness listener could not open a readable collection".to_string(),
+                    ),
+                    None => (false, "K95 brightness listener is not running".to_string()),
+                };
+                let _ = tx.send(Event {
+                    model: Model::K95Platinum,
+                    ok,
+                    message,
+                    applied: None,
+                    k95_active: None,
+                    k95_color: None,
+                    gkey: None,
+                    readback: None,
+                });
+            }
+            Command::K95LightingSettle => {
+                let was_running = key_listener.is_some();
+                stop_key_listener(&mut key_listener);
+                // Do not let the post-command restart race the settle: the
+                // listener stays down until the next colour or scan command.
+                listener_paused = true;
+                let _ = tx.send(Event {
+                    model: Model::K95Platinum,
+                    ok: true,
+                    message: if was_running {
+                        "K95 brightness listener joined".to_string()
+                    } else {
+                        "K95 brightness listener was not running".to_string()
+                    },
+                    applied: None,
+                    k95_active: None,
+                    k95_color: None,
+                    gkey: None,
+                    readback: None,
+                });
+            }
             Command::Shutdown => {
                 stop_key_listener(&mut key_listener);
                 stop_scan(&mut scan_stop, &mut scan_join);
@@ -1228,7 +1336,7 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
         // A colour or a scan may just have started/stopped: settle which thread
         // reads the keyboard, then honour any brightness press it observed.
         if brightness.is_some() {
-            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx);
+            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx, &signal);
             if brightness.is_none() {
                 stop_key_listener(&mut key_listener);
             }
@@ -1236,7 +1344,9 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                 &mut key_listener,
                 &brightness,
                 scan_thread_running(&scan_join),
+                listener_paused,
                 &factory,
+                &signal,
             );
         } else {
             stop_key_listener(&mut key_listener);
@@ -1622,15 +1732,30 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic payload".to_string())
 }
 
-fn spawn_scan(
-    factory: TransportFactory,
+/// Everything one scan/remap thread needs. Grouped so the spawn call stays
+/// readable and the session fields are named at the call site.
+struct ScanLaunch {
     control_path: String,
     candidates: ScanCandidates,
-    tx: Sender<Event>,
     stop: Arc<AtomicBool>,
+    signal: Arc<BrightnessSignal>,
     actions: Option<[GAction; 6]>,
     heartbeat: Arc<RemapHeartbeat>,
+}
+
+fn spawn_scan(
+    factory: TransportFactory,
+    launch: ScanLaunch,
+    tx: Sender<Event>,
 ) -> std::thread::JoinHandle<()> {
+    let ScanLaunch {
+        control_path,
+        candidates,
+        stop,
+        signal,
+        actions,
+        heartbeat,
+    } = launch;
     std::thread::Builder::new()
         .name("k95-gkey-scan".into())
         .spawn(move || {
@@ -1645,6 +1770,7 @@ fn spawn_scan(
                     candidates: &candidates,
                     tx: &tx,
                     stop: &stop,
+                    signal: Some(&signal),
                     actions,
                     sink: &mut sink,
                     heartbeat: &heartbeat,
@@ -2063,6 +2189,8 @@ struct ScanSession<'a> {
     candidates: &'a [ScanCandidate],
     tx: &'a Sender<Event>,
     stop: &'a AtomicBool,
+    /// The worker this scan belongs to. A direct test session passes `None`.
+    signal: Option<&'a Arc<BrightnessSignal>>,
     actions: Option<[GAction; 6]>,
     sink: &'a mut dyn KeySink,
     heartbeat: &'a RemapHeartbeat,
@@ -2075,6 +2203,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
         candidates,
         tx,
         stop,
+        signal,
         actions,
         sink,
         heartbeat,
@@ -2298,7 +2427,9 @@ fn scan_gkeys(session: ScanSession<'_>) {
                     log_key_event(&event);
                     if event.brightness_press().is_some() {
                         log_scan(&format!("G-key {label}: {}", event.describe()));
-                        brightness_signal().press();
+                        if let Some(signal) = signal {
+                            signal.press();
+                        }
                     }
                 }
                 if command != crate::gkey::GKEY_REPORT_ID {
@@ -2812,6 +2943,7 @@ mod tests {
                 candidates: &candidates,
                 tx: &tx,
                 stop: &thread_stop,
+                signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -2885,6 +3017,7 @@ mod tests {
                 candidates: &candidates,
                 tx: &tx,
                 stop: &thread_stop,
+                signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -2924,12 +3057,15 @@ mod tests {
         let actions: [GAction; 6] = std::array::from_fn(|_| GAction::Key { usage: 4 });
         let join = spawn_scan(
             factory,
-            "control".to_string(),
-            Vec::new(),
+            ScanLaunch {
+                control_path: "control".to_string(),
+                candidates: Vec::new(),
+                stop: Arc::new(AtomicBool::new(false)),
+                signal: Arc::new(BrightnessSignal::default()),
+                actions: Some(actions),
+                heartbeat: Arc::clone(&heartbeat),
+            },
             tx,
-            Arc::new(AtomicBool::new(false)),
-            Some(actions),
-            Arc::clone(&heartbeat),
         );
         join.join().expect("the panic is contained by catch_unwind");
 
@@ -3164,6 +3300,7 @@ mod tests {
                 candidates: &candidates,
                 tx: &tx,
                 stop: &thread_stop,
+                signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -3556,6 +3693,7 @@ mod tests {
                 candidates: &candidates,
                 tx: &tx,
                 stop: &thread_stop,
+                signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -3612,6 +3750,17 @@ mod tests {
         let event = next_event(&events);
         assert!(event.ok, "{}", event.message);
         assert_eq!(event.k95_active, Some(true));
+
+        // Empty candidates mean no listener is spawned; settle explicitly so
+        // the write log cannot move after the assertion.
+        commands.send(Command::K95LightingSettle).unwrap();
+        let settled = next_event(&events);
+        assert!(settled.ok, "{}", settled.message);
+        assert!(
+            settled.message.contains("not running"),
+            "an empty candidate list must not spawn a listener: {}",
+            settled.message
+        );
         assert_eq!(recorder.writes.lock().unwrap().len(), 20);
 
         worker.shutdown();
@@ -3643,10 +3792,25 @@ mod tests {
             })
             .unwrap();
         assert!(next_event(&events).ok);
+
+        // This test must run without the listener. The status handshake proves
+        // no listener was spawned for an empty candidate list, so the stop
+        // event below is the first (and only) event left to receive.
+        commands.send(Command::K95LightingStatus).unwrap();
+        let status = next_event(&events);
+        assert!(!status.ok, "{}", status.message);
+        assert!(
+            status.message.contains("not running"),
+            "an empty candidate list must not spawn a listener: {}",
+            status.message
+        );
+
         commands.send(Command::K95Stop).unwrap();
         let event = next_event(&events);
         assert!(event.ok);
         assert_eq!(event.k95_active, Some(false));
+        // The stop event is sent after the listener is joined, so this log is
+        // settled: exactly the apply plus the three exit packets.
         assert_eq!(recorder.writes.lock().unwrap().len(), 23);
 
         worker.shutdown();
@@ -3954,14 +4118,6 @@ mod tests {
     fn a_listener_press_resends_the_colour_at_the_new_level() {
         let colour = Rgb::new(200, 120, 255);
         let device = SharedDevice::default();
-        // The keyboard is in software input mode, so a brightness usage arrives
-        // as an ordinary 0x01 report even while the host owns the LEDs.
-        device
-            .inputs
-            .lock()
-            .unwrap()
-            .push_back(vec![0x01, 0x00, 0x6f, 0, 0, 0, 0, 0]);
-
         let shared = device.clone();
         let factory: TransportFactory =
             Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
@@ -3980,12 +4136,42 @@ mod tests {
             .unwrap();
         assert!(next_event(&events).ok);
 
+        // Wait for the listener startup handshake before handing it a key, so
+        // the press cannot be delivered to a thread that is not reading yet.
+        commands.send(Command::K95LightingStatus).unwrap();
+        let status = next_event(&events);
+        assert!(status.ok, "{}", status.message);
+        assert!(
+            status.message.contains("is reading"),
+            "the listener must be reading: {}",
+            status.message
+        );
+
+        // The keyboard is in software input mode, so a brightness usage arrives
+        // as an ordinary 0x01 report even while the host owns the LEDs.
+        device
+            .inputs
+            .lock()
+            .unwrap()
+            .push_back(vec![0x01, 0x00, 0x6f, 0, 0, 0, 0, 0]);
+
         let brightness = next_event(&events);
         assert!(brightness.ok, "{}", brightness.message);
         assert!(
             brightness.message.contains("Keyboard lighting 66%"),
             "the status line must name the new level: {}",
             brightness.message
+        );
+
+        // Join the listener before counting writes; the re-send itself is
+        // already complete because its event was sent after the write loop.
+        commands.send(Command::K95LightingSettle).unwrap();
+        let settled = next_event(&events);
+        assert!(settled.ok, "{}", settled.message);
+        assert!(
+            settled.message.contains("joined"),
+            "the settle handshake must join a running listener: {}",
+            settled.message
         );
 
         {
