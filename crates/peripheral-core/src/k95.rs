@@ -129,13 +129,19 @@ impl FirmwareInfo {
     }
 }
 
-/// Enter software lighting mode: disable hardware top-row control, program the
-/// HID routing table for all 152 keys, then commit the selection.
+/// Enter software input mode: disable hardware top-row control and program the
+/// HID routing table for all 152 keys.
 ///
 /// The routing table is what keeps ordinary typing working while the host owns
-/// the LEDs. This model needs it; skipping it risks the keyboard ignoring keys.
-pub fn encode_enter_software_mode() -> Vec<Report> {
-    let mut packets = Vec::with_capacity(8);
+/// key routing. This model needs it; skipping it risks the keyboard ignoring
+/// keys.
+///
+/// Lighting is deliberately left with the keyboard. The G-key scan and remap
+/// only need software input, and claiming lighting here is what broke the
+/// keyboard's own brightness/lighting key. Use [`encode_enter_software_mode`]
+/// when the host really is about to write LEDs.
+pub fn encode_enter_software_input() -> Vec<Report> {
+    let mut packets = Vec::with_capacity(7);
     packets.push(packet(&[CMD_SET, FIELD_SPECIAL, MODE_SOFTWARE]));
 
     let mut key = 0usize;
@@ -154,6 +160,14 @@ pub fn encode_enter_software_mode() -> Vec<Report> {
         key += count;
     }
 
+    packets
+}
+
+/// Enter software lighting mode: software input entry followed by the packet
+/// that hands the LEDs to the host. Only the colour/lighting features use this;
+/// always pair it with [`encode_leave_software_mode`].
+pub fn encode_enter_software_mode() -> Vec<Report> {
+    let mut packets = encode_enter_software_input();
     packets.push(packet(&[
         CMD_SET,
         FIELD_LIGHTING,
@@ -165,10 +179,21 @@ pub fn encode_enter_software_mode() -> Vec<Report> {
     packets
 }
 
-/// Leave software mode so the keyboard returns to its onboard lighting. Two
-/// consecutive packets are what ckb-next sends on exit.
+/// Hand lighting back to the keyboard's own hardware control. This mirrors the
+/// software packet byte for byte apart from the mode.
+pub fn encode_restore_hardware_lighting() -> Report {
+    packet(&[CMD_SET, FIELD_LIGHTING, MODE_HARDWARE, 0x00, 0x03, 0x00])
+}
+
+/// Leave software mode so the keyboard returns to its onboard lighting.
+///
+/// Order matters: hardware lighting is restored first, then the two
+/// consecutive `07 04 01` packets ckb-next sends on exit return key routing to
+/// hardware. Leaving lighting latched in software mode is what made the
+/// keyboard's own lighting key do nothing.
 pub fn encode_leave_software_mode() -> Vec<Report> {
     vec![
+        encode_restore_hardware_lighting(),
         packet(&[CMD_SET, FIELD_SPECIAL, MODE_HARDWARE]),
         packet(&[CMD_SET, FIELD_SPECIAL, MODE_HARDWARE]),
     ]
@@ -275,10 +300,65 @@ mod tests {
     }
 
     #[test]
-    fn exit_sends_two_hardware_mode_packets() {
+    fn the_remap_entry_does_not_touch_lighting() {
+        let packets = encode_enter_software_input();
+        assert_eq!(packets.len(), 7);
+        assert_eq!(packets[0].payload[..3], [0x07, 0x04, 0x02]);
+        let counts: Vec<u8> = packets[1..].iter().map(|p| p.payload[2]).collect();
+        assert_eq!(counts, vec![30, 30, 30, 30, 30, 2]);
+        for packet in &packets {
+            assert!(
+                !packet.payload.starts_with(&[0x07, 0x05]),
+                "the remap entry must not claim lighting: {}",
+                packet.hex()
+            );
+        }
+        assert!(packets.iter().all(|p| p.payload.len() == MESSAGE_SIZE));
+    }
+
+    #[test]
+    fn the_lighting_entry_still_switches_lighting() {
+        let packets = encode_enter_software_mode();
+        assert_eq!(packets.len(), 8);
+        assert_eq!(
+            packets[7].payload[..6],
+            [0x07, 0x05, 0x02, 0x00, 0x03, 0x00],
+            "the colour path must still hand lighting to the host"
+        );
+        assert_eq!(packets[..7], encode_enter_software_input()[..]);
+        assert!(packets.iter().all(|p| p.payload.len() == MESSAGE_SIZE));
+    }
+
+    #[test]
+    fn leaving_software_mode_restores_lighting_first() {
+        let leave = encode_leave_software_mode();
+        assert_eq!(leave.len(), 3);
+        assert_eq!(leave[0].payload[..6], [0x07, 0x05, 0x01, 0x00, 0x03, 0x00]);
+        assert_eq!(leave[1].payload[..3], [0x07, 0x04, 0x01]);
+        assert_eq!(leave[2].payload[..3], [0x07, 0x04, 0x01]);
+        assert!(leave.iter().all(|p| p.payload.len() == MESSAGE_SIZE));
+    }
+
+    #[test]
+    fn restore_lighting_mirrors_the_software_packet() {
+        let restore = encode_restore_hardware_lighting();
+        let software = encode_enter_software_mode().pop().unwrap();
+        assert_eq!(restore.payload.len(), MESSAGE_SIZE);
+        assert_eq!(restore.payload[..3], [0x07, 0x05, 0x01]);
+        // Only the mode byte differs; the trailing arguments are identical.
+        assert_eq!(restore.payload[3..], software.payload[3..]);
+        assert_eq!(restore.payload, encode_leave_software_mode()[0].payload);
+    }
+
+    #[test]
+    fn exit_restores_lighting_then_sends_two_hardware_mode_packets() {
         let packets = encode_leave_software_mode();
-        assert_eq!(packets.len(), 2);
-        for packet in packets {
+        assert_eq!(packets.len(), 3);
+        assert_eq!(
+            packets[0].payload[..6],
+            [0x07, 0x05, 0x01, 0x00, 0x03, 0x00]
+        );
+        for packet in &packets[1..] {
             assert_eq!(packet.payload[..3], [0x07, 0x04, 0x01]);
             assert_eq!(packet.payload.len(), MESSAGE_SIZE);
         }
