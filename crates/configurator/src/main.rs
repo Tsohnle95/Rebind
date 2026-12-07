@@ -44,6 +44,205 @@ enum Applied {
     K95(Rgb),
 }
 
+impl Applied {
+    /// Whether this transaction already put the profile's *sent* values on the
+    /// device. The profile's third and fourth DPI presets are stored but never
+    /// sent, so they take no part in the comparison.
+    fn matches_profile(&self, model: Model, settings: &Settings) -> bool {
+        match (self, model, settings) {
+            (Self::Sensei(applied), Model::Sensei310, Settings::Sensei310(profile)) => {
+                applied.logo == profile.logo
+                    && applied.wheel == profile.wheel
+                    && applied.dpi_preset_1 == profile.dpi_preset_1
+                    && applied.dpi_preset_2 == profile.dpi_preset_2
+            }
+            (Self::K95(color), Model::K95Platinum, Settings::K95Platinum(profile)) => {
+                *color == profile.static_color
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the staged colours are exactly the ones this transaction sent.
+    fn staged_matches(&self, model: Model, logo: Rgb, wheel: Rgb, keyboard: Rgb) -> bool {
+        match (self, model) {
+            (Self::Sensei(applied), Model::Sensei310) => {
+                applied.logo == logo && applied.wheel == wheel
+            }
+            (Self::K95(color), Model::K95Platinum) => *color == keyboard,
+            _ => false,
+        }
+    }
+}
+
+/// What the window can honestly claim the device is showing.
+///
+/// The transports have no colour readback, so the only defensible claim is
+/// "this is what was sent in this session". Naming the states keeps the window
+/// from showing a saved profile's swatches as if the device already wore them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColourClaim {
+    NoSelection = 0,
+    /// A saved profile's colours are shown, but nothing was sent in this session.
+    SavedProfileNotSent = 1,
+    /// Nothing has been sent for this selection at all.
+    NothingSent = 2,
+    /// The staged colours are the last values sent to the device.
+    SentMatchesStaged = 3,
+    /// The sliders hold edits newer than the last send.
+    StagedNotSent = 4,
+}
+
+impl ColourClaim {
+    fn code(self) -> i32 {
+        self as i32
+    }
+}
+
+/// A successful Apply that has not been confirmed by the worker yet.
+struct PendingApply {
+    model: Model,
+    /// The profile-shaped values captured when the command was queued. The
+    /// auto-save persists this snapshot, never the live sliders.
+    settings: Settings,
+    /// `AppState::edit_revision` at queue time, so an edit made while the
+    /// write was in flight is never mistaken for the value that was sent.
+    revision: u64,
+    /// `Some(profile name)` when this was the launch/selection auto-apply;
+    /// that step must never create or modify a profile.
+    launch: Option<String>,
+}
+
+/// A saved profile the launch/selection auto-apply will send to the device.
+#[derive(Clone, Debug, PartialEq)]
+struct LaunchApplyRequest {
+    model: Model,
+    identity: String,
+    profile_name: String,
+    settings: Settings,
+}
+
+/// What the launch/selection auto-apply should do. The decision is a pure
+/// function of observable state so the policy is testable without hardware.
+#[derive(Clone, Debug, PartialEq)]
+enum LaunchApplyDecision {
+    Apply(LaunchApplyRequest),
+    Skip(LaunchApplySkip),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchApplySkip {
+    NoSelection,
+    Busy,
+    Dirty,
+    NoSavedProfile,
+    AlreadyApplied,
+    AlreadyAttempted,
+}
+
+/// The observable facts [`launch_apply_decision`] may use.
+#[derive(Clone, Debug)]
+struct LaunchApplyView {
+    model: Option<Model>,
+    identity: Option<String>,
+    dirty: bool,
+    busy: bool,
+    attempted_for: Option<String>,
+    profile: Option<Profile>,
+    applied_matches_profile: bool,
+}
+
+/// Decide whether opening/selecting a device should send its saved profile.
+///
+/// The rules, in order:
+/// * never while another device operation is in flight;
+/// * never without a selection;
+/// * never over unsaved edits (`dirty`);
+/// * only once per selection (the identity marker);
+/// * only when the selection actually has a saved profile;
+/// * not again when the last apply already matches that profile.
+fn launch_apply_decision(view: &LaunchApplyView) -> LaunchApplyDecision {
+    if view.busy {
+        return LaunchApplyDecision::Skip(LaunchApplySkip::Busy);
+    }
+    let (Some(model), Some(identity)) = (view.model, view.identity.as_deref()) else {
+        return LaunchApplyDecision::Skip(LaunchApplySkip::NoSelection);
+    };
+    if view.dirty {
+        return LaunchApplyDecision::Skip(LaunchApplySkip::Dirty);
+    }
+    if view.attempted_for.as_deref() == Some(identity) {
+        return LaunchApplyDecision::Skip(LaunchApplySkip::AlreadyAttempted);
+    }
+    let Some(profile) = &view.profile else {
+        return LaunchApplyDecision::Skip(LaunchApplySkip::NoSavedProfile);
+    };
+    if view.applied_matches_profile {
+        return LaunchApplyDecision::Skip(LaunchApplySkip::AlreadyApplied);
+    }
+    LaunchApplyDecision::Apply(LaunchApplyRequest {
+        model,
+        identity: identity.to_string(),
+        profile_name: profile.name.clone(),
+        settings: profile.settings.clone(),
+    })
+}
+
+/// The selection one inventory refresh should adopt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectionPlan {
+    next_selected: Option<usize>,
+    next_identity: Option<String>,
+    /// The remembered device is back and is the new selection.
+    restored: bool,
+    /// The identity to remember for the next refresh. `None` keeps the current
+    /// memory, so a temporary fallback cannot forget the device the user chose.
+    remember: Option<String>,
+}
+
+/// Pick the next selection from a fresh inventory.
+///
+/// The device the user last selected wins whenever it is present, even if the
+/// previous refresh had to fall back to another row while it was unplugged.
+/// That is what lets a reconnect restore the owner's device and re-apply its
+/// saved profile instead of leaving the fallback row selected forever.
+fn plan_selection(
+    previous_identity: Option<&str>,
+    remembered: Option<&str>,
+    inventory: &Inventory,
+) -> SelectionPlan {
+    let find = |identity: Option<&str>| {
+        identity.and_then(|identity| {
+            inventory
+                .devices
+                .iter()
+                .position(|row| row.identity == identity)
+        })
+    };
+    let remembered_index = find(remembered);
+    let preserved_index = find(previous_identity);
+    let next_selected = remembered_index
+        .or(preserved_index)
+        .or_else(|| (!inventory.devices.is_empty()).then_some(0));
+    let next_identity = next_selected
+        .and_then(|index| inventory.devices.get(index))
+        .map(|row| row.identity.clone());
+    let restored = remembered_index.is_some() && next_identity.as_deref() != previous_identity;
+    // Only a present selection replaces the memory. A fallback after a loss
+    // must not overwrite the identity waiting to be restored.
+    let remember = if restored || preserved_index.is_some() || previous_identity.is_none() {
+        next_identity.clone()
+    } else {
+        None
+    };
+    SelectionPlan {
+        next_selected,
+        next_identity,
+        restored,
+        remember,
+    }
+}
+
 /// Which editable colour a quick-palette action applies to.
 ///
 /// The numeric ids are the contract with `app.slint` (and match the mouse
@@ -210,6 +409,9 @@ impl PublishedModels {
 struct AppState {
     inventory: Inventory,
     selected: Option<usize>,
+    /// The identity the user last selected. Remembered while the device is
+    /// unplugged so a reconnect can restore the selection (and its profile).
+    remembered_selection: Option<String>,
     busy: bool,
     last_refresh: Option<Instant>,
     profiles: ProfileStore,
@@ -252,6 +454,15 @@ struct AppState {
     pending_button: bool,
     keyboard: Rgb,
     dirty: bool,
+    /// Monotonic counter for staged edits. An in-flight apply compares it with
+    /// the value captured at queue time to tell whether the sliders moved.
+    edit_revision: u64,
+    /// The Apply command currently on the wire, with exactly what it sent.
+    pending_apply: Option<PendingApply>,
+    /// Identity for which the launch/selection auto-apply already ran. Reset on
+    /// a selection change or reconnect, so it runs once per selection rather
+    /// than once per tick.
+    launch_apply_for: Option<String>,
     k95_active: bool,
     last_applied: Option<Applied>,
     profile_name: String,
@@ -410,6 +621,7 @@ impl AppState {
         Self {
             inventory: Inventory::default(),
             selected: None,
+            remembered_selection: None,
             busy: false,
             last_refresh: None,
             profiles,
@@ -434,6 +646,9 @@ impl AppState {
             pending_button: false,
             keyboard: Rgb::BLACK,
             dirty: false,
+            edit_revision: 0,
+            pending_apply: None,
+            launch_apply_for: None,
             k95_active: false,
             last_applied: None,
             profile_name: "Default".to_string(),
@@ -578,15 +793,22 @@ impl AppState {
         self.profile_name = profile.name.clone();
         self.dirty = false;
         self.last_applied = None;
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+    }
+
+    /// The profile the window adopts for `model`: its historical default, else
+    /// the first saved one. Shared by the loader and the launch auto-apply so
+    /// both always point at the same profile.
+    fn profile_for_selection(&self, model: Model) -> Option<Profile> {
+        let id = format!("default-{}", model.slug());
+        self.profiles
+            .get(&id)
+            .cloned()
+            .or_else(|| self.profiles.profiles_for(model).next().cloned())
     }
 
     fn load_profile(&mut self, model: Model) {
-        let id = format!("default-{}", model.slug());
-        let profile = self
-            .profiles
-            .get(&id)
-            .cloned()
-            .or_else(|| self.profiles.profiles_for(model).next().cloned());
+        let profile = self.profile_for_selection(model);
         if let Some(profile) = profile {
             self.adopt_profile(&profile);
         } else {
@@ -598,7 +820,19 @@ impl AppState {
             self.profile_name = "Default".to_string();
             self.dirty = false;
             self.last_applied = None;
+            self.edit_revision = self.edit_revision.wrapping_add(1);
         }
+    }
+
+    /// Adopt the saved profile only when the user has nothing unsaved. A
+    /// background refresh or a reconnect must never overwrite staged colours;
+    /// returns whether the profile was adopted.
+    fn adopt_profile_if_clean(&mut self, model: Model) -> bool {
+        if self.dirty {
+            return false;
+        }
+        self.load_profile(model);
+        true
     }
 
     fn save_gkey_actions(&mut self, actions: [gkey::GAction; 6]) -> Result<(), String> {
@@ -796,13 +1030,9 @@ impl AppState {
         self.save_profile_for(model)
     }
 
-    fn save_profile_for(&mut self, model: Model) -> Result<String, String> {
-        let name = if self.profile_name.trim().is_empty() {
-            "Default".to_string()
-        } else {
-            self.profile_name.trim().to_string()
-        };
-        let settings = match model {
+    /// The profile-shaped snapshot of the staged values for `model`.
+    fn staged_settings(&self, model: Model) -> Settings {
+        match model {
             Model::Sensei310 => Settings::Sensei310(SenseiProfileSettings {
                 logo: self.logo,
                 wheel: self.wheel,
@@ -814,6 +1044,28 @@ impl AppState {
             Model::K95Platinum => Settings::K95Platinum(K95Settings {
                 static_color: self.keyboard,
             }),
+        }
+    }
+
+    fn save_profile_for(&mut self, model: Model) -> Result<String, String> {
+        let settings = self.staged_settings(model);
+        self.save_profile_settings_for(model, settings)
+    }
+
+    /// Save an explicit settings snapshot under the current profile name.
+    ///
+    /// The auto-save after Apply passes the snapshot captured at queue time, so
+    /// a colour edited while the write was in flight is never recorded as the
+    /// value that reached the device.
+    fn save_profile_settings_for(
+        &mut self,
+        model: Model,
+        settings: Settings,
+    ) -> Result<String, String> {
+        let name = if self.profile_name.trim().is_empty() {
+            "Default".to_string()
+        } else {
+            self.profile_name.trim().to_string()
         };
         let id = profile_id_for(&self.profiles, model, &name);
         let profile = Profile::new(id, name.clone(), settings);
@@ -842,6 +1094,299 @@ impl AppState {
             }
         }
         self.dirty = false;
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+    }
+
+    fn selected_identity(&self) -> Option<String> {
+        self.selected_row().map(|row| row.identity.clone())
+    }
+
+    /// Selection bookkeeping shared by the device-list callback and the tests.
+    ///
+    /// Returns whether unsaved edits were kept because the same device was
+    /// re-selected. Re-selecting a device must not silently reload its profile
+    /// over edits the user has not sent yet; selecting a *different* device
+    /// still adopts that device's saved profile, because the staged values
+    /// belong to the old one.
+    fn select_device_index(&mut self, index: Option<usize>) -> bool {
+        let previous_identity = self.selected_identity();
+        self.selected = index;
+        // An applied state and an in-flight write belong to the old device and
+        // must not authorise anything for the new selection.
+        self.last_applied = None;
+        self.pending_button = false;
+        self.pending_apply = None;
+        // A selection is a fresh chance to make its saved profile live.
+        self.launch_apply_for = None;
+        let same_device =
+            previous_identity.is_some() && self.selected_identity() == previous_identity;
+        let kept_edits = same_device && self.dirty;
+        if !kept_edits && let Some(model) = self.selected_model() {
+            self.load_profile(model);
+        }
+        // The user just chose this device; it is what a reconnect restores.
+        self.remembered_selection = self.selected_identity();
+        kept_edits
+    }
+
+    /// Fold one background refresh into the selection.
+    ///
+    /// `identity_changed` / `model_changed` are the refresh's own comparisons;
+    /// `k95_reconnect` covers a keyboard that dropped off the bus and returned
+    /// with the same serial. The saved profile is adopted only when the user
+    /// has no unsaved edits, so a refresh can never discard a staged colour.
+    ///
+    /// Returns true when a model change left unsaved edits staged.
+    fn integrate_refresh(
+        &mut self,
+        next_selected: Option<usize>,
+        identity_changed: bool,
+        model_changed: bool,
+        k95_reconnect: bool,
+    ) -> bool {
+        if identity_changed || model_changed || k95_reconnect {
+            // A reconnect can restore different onboard values; drop the
+            // cached readback and let the query timer refresh it.
+            self.active_preset = None;
+            self.k95_active = false;
+            self.last_applied = None;
+            self.pending_button = false;
+            self.pending_apply = None;
+            // The device must get its saved profile again after reconnecting.
+            self.launch_apply_for = None;
+        }
+        self.selected = next_selected;
+        let mut kept_edits = false;
+        if model_changed && let Some(model) = self.selected_model() {
+            kept_edits = !self.adopt_profile_if_clean(model);
+        }
+        kept_edits
+    }
+
+    /// The facts the launch auto-apply decides from.
+    fn launch_apply_view(&self) -> LaunchApplyView {
+        let model = self.selected_model();
+        // Only a profile the window is actually showing counts. `load_profile`
+        // and `load_profile_named` both set `profile_name` to the stored name,
+        // so a typed-but-unsaved name deliberately matches nothing.
+        let profile =
+            model.and_then(|model| self.profiles.find_named(model, &self.profile_name).cloned());
+        let applied_matches_profile = match (&self.last_applied, model, &profile) {
+            (Some(applied), Some(model), Some(profile)) => {
+                applied.matches_profile(model, &profile.settings)
+            }
+            _ => false,
+        };
+        LaunchApplyView {
+            model,
+            identity: self.selected_identity(),
+            dirty: self.dirty,
+            busy: self.busy,
+            attempted_for: self.launch_apply_for.clone(),
+            profile,
+            applied_matches_profile,
+        }
+    }
+
+    /// Decide and spend this selection's one auto-apply attempt.
+    ///
+    /// A terminal skip (dirty, no saved profile, already applied) marks the
+    /// selection as handled so the 200 ms tick and every background refresh do
+    /// not retry it. A transient busy state is not marked, so the first tick
+    /// after the worker is free can still apply.
+    fn evaluate_launch_apply(&mut self) -> LaunchApplyDecision {
+        let view = self.launch_apply_view();
+        let decision = launch_apply_decision(&view);
+        if matches!(
+            decision,
+            LaunchApplyDecision::Skip(
+                LaunchApplySkip::Dirty
+                    | LaunchApplySkip::NoSavedProfile
+                    | LaunchApplySkip::AlreadyApplied
+            )
+        ) && let Some(identity) = view.identity
+        {
+            self.launch_apply_for = Some(identity);
+        }
+        decision
+    }
+
+    /// Remember an Apply command that was just queued.
+    fn note_apply_queued(&mut self, model: Model, settings: Settings, launch: Option<String>) {
+        self.pending_apply = Some(PendingApply {
+            model,
+            settings,
+            revision: self.edit_revision,
+            launch,
+        });
+        self.busy = true;
+    }
+
+    /// Commit a successful apply.
+    ///
+    /// `sent` is the snapshot captured when the command was queued. Values are
+    /// adopted into the staged state only when the user has not edited since,
+    /// so a write that lands late cannot overwrite a newer edit.
+    fn commit_applied(
+        &mut self,
+        model: Model,
+        sent: &Settings,
+        applied: Option<&SenseiSettings>,
+        k95_color: Option<Rgb>,
+        newer_edits: bool,
+    ) {
+        match model {
+            Model::Sensei310 => {
+                if let Some(applied) = applied {
+                    self.last_applied = Some(Applied::Sensei(applied.clone()));
+                    if !newer_edits {
+                        self.logo = applied.logo;
+                        self.wheel = applied.wheel;
+                        self.dpi1 = applied.dpi_preset_1;
+                        self.dpi2 = applied.dpi_preset_2;
+                        self.dirty = false;
+                    }
+                }
+            }
+            Model::K95Platinum => {
+                let color = k95_color.or(match sent {
+                    Settings::K95Platinum(settings) => Some(settings.static_color),
+                    _ => None,
+                });
+                if let Some(color) = color {
+                    self.last_applied = Some(Applied::K95(color));
+                    if !newer_edits {
+                        self.keyboard = color;
+                        self.dirty = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Commit one successful apply event and auto-save exactly what was sent.
+    ///
+    /// Returns `(launch_status, save_error)`. The launch step never writes a
+    /// profile; a manual Apply saves the queued snapshot, not the live sliders.
+    fn complete_apply(
+        &mut self,
+        model: Model,
+        applied: Option<&SenseiSettings>,
+        k95_active: Option<bool>,
+        k95_color: Option<Rgb>,
+    ) -> (Option<String>, Option<String>) {
+        let pending = self
+            .pending_apply
+            .take()
+            .filter(|pending| pending.model == model);
+        let newer_edits = pending
+            .as_ref()
+            .is_some_and(|pending| pending.revision != self.edit_revision);
+        let mut sent = None;
+        if let Some(applied) = applied {
+            let profile_settings = pending
+                .as_ref()
+                .map(|pending| pending.settings.clone())
+                .unwrap_or_else(|| {
+                    let mut stored = self.staged_settings(Model::Sensei310);
+                    if let Settings::Sensei310(stored) = &mut stored {
+                        stored.logo = applied.logo;
+                        stored.wheel = applied.wheel;
+                        stored.dpi_preset_1 = applied.dpi_preset_1;
+                        stored.dpi_preset_2 = applied.dpi_preset_2;
+                    }
+                    stored
+                });
+            self.commit_applied(model, &profile_settings, Some(applied), None, newer_edits);
+            sent = Some(profile_settings);
+        }
+        if k95_active == Some(true) {
+            let color = k95_color
+                .or_else(|| {
+                    pending
+                        .as_ref()
+                        .and_then(|pending| match &pending.settings {
+                            Settings::K95Platinum(settings) => Some(settings.static_color),
+                            _ => None,
+                        })
+                })
+                .unwrap_or(self.keyboard);
+            let profile_settings = pending
+                .as_ref()
+                .map(|pending| pending.settings.clone())
+                .unwrap_or(Settings::K95Platinum(K95Settings {
+                    static_color: color,
+                }));
+            self.commit_applied(model, &profile_settings, None, Some(color), newer_edits);
+            sent = Some(profile_settings);
+        }
+        let Some(sent) = sent else {
+            return (None, None);
+        };
+        // Without the snapshot captured at queue time there is no trustworthy
+        // answer to "what was sent" (for example, the selection changed while
+        // the write was in flight). Record the applied state above, but never
+        // invent a profile write from the live sliders.
+        let Some(pending) = pending else {
+            return (None, None);
+        };
+        if let Some(name) = pending.launch {
+            return (
+                Some(format!(
+                    "Applied saved profile \"{name}\" for {}.",
+                    model.display_name()
+                )),
+                None,
+            );
+        }
+        match self.save_profile_settings_for(model, sent) {
+            Ok(_) => (None, None),
+            Err(error) => (None, Some(error)),
+        }
+    }
+
+    /// The honest state of the window's colour claim.
+    fn colour_claim(&self) -> ColourClaim {
+        let Some(model) = self.selected_model() else {
+            return ColourClaim::NoSelection;
+        };
+        if self.dirty {
+            return ColourClaim::StagedNotSent;
+        }
+        match &self.last_applied {
+            Some(applied)
+                if applied.staged_matches(model, self.logo, self.wheel, self.keyboard) =>
+            {
+                ColourClaim::SentMatchesStaged
+            }
+            Some(_) => ColourClaim::StagedNotSent,
+            None if self
+                .profiles
+                .find_named(model, &self.profile_name)
+                .is_some() =>
+            {
+                ColourClaim::SavedProfileNotSent
+            }
+            None => ColourClaim::NothingSent,
+        }
+    }
+
+    fn colour_claim_text(&self) -> String {
+        match self.colour_claim() {
+            ColourClaim::NoSelection => String::new(),
+            ColourClaim::SavedProfileNotSent => format!(
+                "Showing saved profile \"{}\"; not sent to the device in this session.",
+                self.profile_name.trim()
+            ),
+            ColourClaim::NothingSent => "Nothing has been sent to the device yet.".to_string(),
+            ColourClaim::SentMatchesStaged => {
+                "The staged colours were sent in this session; the device has no colour readback."
+                    .to_string()
+            }
+            ColourClaim::StagedNotSent => {
+                "Staged colour changes are not on the device. Press APPLY to send them.".to_string()
+            }
+        }
     }
 }
 
@@ -881,6 +1426,48 @@ fn profile_id_for(profiles: &ProfileStore, model: Model, name: &str) -> String {
             return candidate;
         }
         suffix += 1;
+    }
+}
+
+/// Validate and build the one Sensei Apply command. The APPLY button and the
+/// launch auto-apply both go through here, so there is a single packet path.
+fn sensei_apply_command(path: String, settings: &SenseiSettings) -> Result<Command, String> {
+    settings.encode_apply().map_err(|error| error.to_string())?;
+    Ok(Command::SenseiApply {
+        path,
+        settings: settings.clone(),
+    })
+}
+
+/// The K95 apply is one static-colour transaction; entering software lighting
+/// is part of that command, not a separate mode switch.
+fn k95_apply_command(path: String, color: Rgb) -> Command {
+    Command::K95Color { path, color }
+}
+
+/// Build the apply command for a saved profile. The launch step deliberately
+/// passes `buttons: None`: it may light the device, but it must not write a
+/// button map the user never staged.
+fn profile_apply_command(
+    model: Model,
+    path: String,
+    settings: &Settings,
+) -> Result<Command, String> {
+    match (model, settings) {
+        (Model::Sensei310, Settings::Sensei310(profile)) => sensei_apply_command(
+            path,
+            &SenseiSettings {
+                logo: profile.logo,
+                wheel: profile.wheel,
+                dpi_preset_1: profile.dpi_preset_1,
+                dpi_preset_2: profile.dpi_preset_2,
+                buttons: None,
+            },
+        ),
+        (Model::K95Platinum, Settings::K95Platinum(profile)) => {
+            Ok(k95_apply_command(path, profile.static_color))
+        }
+        _ => Err("the saved profile does not match the selected device".to_string()),
     }
 }
 
@@ -1284,7 +1871,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_button_binding(button_action_text(map.buttons[0]).into());
     }
 
-    start_refresh(&ui, &state);
+    start_refresh(&ui, &state, &command_tx, &worker_commands);
 
     let initial_warning = {
         let state = state.lock().unwrap();
@@ -1298,6 +1885,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let timer_ui = ui.as_weak();
     let timer_state = Arc::clone(&state);
     let timer_remap_tx = command_tx.clone();
+    let timer_worker_commands = Arc::clone(&worker_commands);
     let mut changed_at: Option<Instant> = None;
     // Wall clock, not `Instant`: macOS suspends the monotonic clock during
     // sleep, so only the wall-clock gap can see a wake.
@@ -1332,7 +1920,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let due = changed_at.is_some_and(|at| at.elapsed() >= REFRESH_DEBOUNCE);
             if due && !timer_state.lock().unwrap().busy {
                 changed_at = None;
-                start_refresh(&ui, &timer_state);
+                start_refresh(&ui, &timer_state, &timer_remap_tx, &timer_worker_commands);
             }
             // The timer gathers facts and applies the one supervisor's actions.
             // It never decides on its own whether the remap should restart.
@@ -2506,34 +3094,42 @@ fn install_callbacks(
         // The acknowledgement belongs to one device and one deliberate save.
         ui.set_save_ack(false);
         let mut state = select_state.lock().unwrap();
-        state.selected = usize::try_from(index).ok();
-        // An applied state and an in-flight button write belong to the old
-        // device and must not authorise a save for the new selection.
-        state.last_applied = None;
-        state.pending_button = false;
-        if let Some(model) = state.selected_model() {
-            state.load_profile(model);
-        }
-        state.dirty = false;
-        let status = match state.selected_model() {
-            Some(model) => format!(
-                "Selected {} ({}). Configure-and-apply; nothing is sent until you press Apply.",
-                model.display_name(),
-                model.usb_id()
-            ),
-            None => "Select a device.".to_string(),
+        let kept_edits = state.select_device_index(usize::try_from(index).ok());
+        let status = if kept_edits {
+            format!(
+                "{} is already selected; your unsaved colour changes were kept. Press APPLY to \
+                 send them.",
+                state
+                    .selected_model()
+                    .map(|model| model.display_name().to_string())
+                    .unwrap_or_else(|| "This device".to_string())
+            )
+        } else {
+            match state.selected_model() {
+                Some(model) => format!(
+                    "Selected {} ({}). Configure-and-apply; nothing is sent until you press Apply.",
+                    model.display_name(),
+                    model.usb_id()
+                ),
+                None => "Select a device.".to_string(),
+            }
         };
         drop(state);
         sync_ui(&ui, &select_state);
         ui.set_status(status.into());
+        // Make the saved profile live first; a queued apply owns the worker, so
+        // the readback below is skipped when it did.
+        request_launch_apply(&ui, &select_state, &select_tx, &select_counter);
         request_readback(&ui, &select_state, &select_tx, &select_counter);
     });
 
     let refresh_ui = ui.as_weak();
     let refresh_state = Arc::clone(state);
+    let refresh_tx = commands.clone();
+    let refresh_counter = Arc::clone(worker_commands);
     ui.on_refresh(move || {
         if let Some(ui) = refresh_ui.upgrade() {
-            start_refresh(&ui, &refresh_state);
+            start_refresh(&ui, &refresh_state, &refresh_tx, &refresh_counter);
         }
     });
 
@@ -2608,24 +3204,42 @@ fn install_callbacks(
             );
             return;
         };
-        let command = match model {
+        let (command, sent_settings) = match model {
             Model::Sensei310 => {
                 let settings = state.sensei_settings();
-                if let Err(error) = settings.encode_apply() {
-                    ui.set_status(format!("Value rejected: {error}").into());
-                    return;
-                }
-                Command::SenseiApply { path, settings }
+                let command = match sensei_apply_command(path, &settings) {
+                    Ok(command) => command,
+                    Err(error) => {
+                        ui.set_status(format!("Value rejected: {error}").into());
+                        return;
+                    }
+                };
+                let sent = Settings::Sensei310(SenseiProfileSettings {
+                    logo: settings.logo,
+                    wheel: settings.wheel,
+                    dpi_preset_1: settings.dpi_preset_1,
+                    dpi_preset_2: settings.dpi_preset_2,
+                    dpi_preset_3: state.dpi3,
+                    dpi_preset_4: state.dpi4,
+                });
+                (command, sent)
             }
-            Model::K95Platinum => Command::K95Color {
-                path,
-                color: state.keyboard,
-            },
+            Model::K95Platinum => {
+                let color = state.keyboard;
+                (
+                    k95_apply_command(path, color),
+                    Settings::K95Platinum(K95Settings {
+                        static_color: color,
+                    }),
+                )
+            }
         };
         match apply_tx.try_send(command) {
             Ok(()) => {
                 apply_counter.fetch_add(1, Ordering::Relaxed);
-                state.busy = true;
+                // The snapshot, not the live sliders, is what the completion
+                // records and auto-saves.
+                state.note_apply_queued(model, sent_settings, None);
                 ui.set_status(
                     "Apply queued. The worker will report transport results; the devices do not \
                      acknowledge these writes."
@@ -3769,6 +4383,10 @@ fn sync_from_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     if !name.trim().is_empty() {
         state.profile_name = name;
     }
+    // The sliders are authoritative while editing. Bumping the revision here
+    // is what lets an in-flight Apply tell a later edit apart from its own
+    // snapshot.
+    state.edit_revision = state.edit_revision.wrapping_add(1);
 }
 
 /// Ask the Sensei for its settings when it is selected and no readback is known
@@ -3799,6 +4417,72 @@ fn request_readback(
     }
 }
 
+/// Make the selected device's saved profile live without the owner pressing
+/// APPLY on every launch.
+///
+/// This queues the ordinary Apply command through the one serialised device
+/// worker; it does not start, stop or wait on the G-key remap. The K95 command
+/// enters software lighting and writes the colour itself, so no settle time is
+/// invented here: the worker queue is the ordering. The separate remap fix
+/// removes the old mode takeover that used to erase this colour.
+///
+/// Safe to call from the selection callback and every refresh/tick: the
+/// decision makes it a one-time effect per selection and never runs over
+/// unsaved edits.
+fn request_launch_apply(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+    worker_commands: &Arc<AtomicU64>,
+) {
+    let mut guard = state.lock().unwrap();
+    let LaunchApplyDecision::Apply(request) = guard.evaluate_launch_apply() else {
+        return;
+    };
+    let Some(path) = guard.control_path() else {
+        drop(guard);
+        ui.set_status(
+            "Saved profile not applied: no writable control collection for this device.".into(),
+        );
+        return;
+    };
+    let command = match profile_apply_command(request.model, path, &request.settings) {
+        Ok(command) => command,
+        Err(error) => {
+            drop(guard);
+            ui.set_status(format!("Saved profile not applied: {error}").into());
+            return;
+        }
+    };
+    match commands.try_send(command) {
+        Ok(()) => {
+            worker_commands.fetch_add(1, Ordering::Relaxed);
+            let message = format!(
+                "Applying saved profile \"{}\" for {}...",
+                request.profile_name,
+                request.model.display_name()
+            );
+            guard.note_apply_queued(
+                request.model,
+                request.settings.clone(),
+                Some(request.profile_name.clone()),
+            );
+            guard.launch_apply_for = Some(request.identity.clone());
+            drop(guard);
+            ui.set_status(message.into());
+        }
+        Err(TrySendError::Full(_)) => {
+            // Do not spend the attempt: the next refresh retries once the
+            // worker is free.
+            drop(guard);
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            drop(guard);
+            ui.set_status("Saved profile not applied: the device worker stopped.".into());
+        }
+    }
+}
+
 fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) {
     let mut changed = false;
     while let Ok(event) = events.try_recv() {
@@ -3814,6 +4498,7 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             guard.active_preset = Some(readback.active_preset + 1);
         }
         let mut save_error = None;
+        let mut launch_message = None;
         // A button-map write is the one Sensei command that returns no
         // `applied` settings, so remember that it was in flight. Only one write
         // is queued at a time, and scans report the K95, so a Sensei event here
@@ -3822,33 +4507,37 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         if button_event {
             guard.pending_button = false;
         }
+        // A failed apply must not leave a stale snapshot behind, and the status
+        // line should still name the launch profile it belonged to.
+        let failed_launch = if !event.ok && event.gkey.is_none() && event.readback.is_none() {
+            guard
+                .pending_apply
+                .take_if(|pending| pending.model == event.model)
+                .and_then(|pending| pending.launch)
+        } else {
+            None
+        };
         if event.ok {
-            let mut committed = false;
-            if let Some(settings) = event.applied {
-                guard.logo = settings.logo;
-                guard.wheel = settings.wheel;
-                guard.dpi1 = settings.dpi_preset_1;
-                guard.dpi2 = settings.dpi_preset_2;
-                guard.last_applied = Some(Applied::Sensei(settings));
-                guard.dirty = false;
-                committed = true;
-            }
             if button_event {
                 // The map is staged even though the transport cannot confirm
                 // it; Save-after-button-change stays available.
                 guard.record_button_map_sent();
             }
+            if event.applied.is_some() || event.k95_active == Some(true) {
+                let (message, error) = guard.complete_apply(
+                    event.model,
+                    event.applied.as_ref(),
+                    event.k95_active,
+                    event.k95_color,
+                );
+                launch_message = message;
+                save_error = error;
+            }
             if event.k95_active == Some(true) {
-                guard.last_applied = Some(Applied::K95(event.k95_color.unwrap_or(guard.keyboard)));
                 guard.k95_active = true;
-                guard.dirty = false;
-                committed = true;
             }
             if event.k95_active == Some(false) {
                 guard.k95_active = false;
-            }
-            if committed && let Err(error) = guard.save_profile_for(event.model) {
-                save_error = Some(error);
             }
         }
         drop(guard);
@@ -3928,9 +4617,17 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         } else if input_monitoring_failure {
             ui.set_status(input_monitoring_status().into());
         } else if !superseded_stop {
-            ui.set_status(
-                format!("{}: {}{suffix}", event.model.display_name(), event.message).into(),
-            );
+            let line = if let Some(message) = launch_message {
+                message
+            } else if let Some(name) = failed_launch {
+                format!(
+                    "Applying saved profile \"{name}\" failed: {}",
+                    event.message
+                )
+            } else {
+                format!("{}: {}", event.model.display_name(), event.message)
+            };
+            ui.set_status(format!("{line}{suffix}").into());
         }
     }
     if changed {
@@ -3983,7 +4680,10 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_dirty(state.dirty);
     ui.set_profile_name(state.profile_name.clone().into());
     ui.set_profile_hint(state.profile_hint().into());
-    ui.set_last_applied(last_applied_text(&state).into());
+    // Never let the swatches imply more than was sent: the panel states the
+    // window's actual claim, including "saved profile, not sent yet".
+    ui.set_last_applied(state.colour_claim_text().into());
+    ui.set_colour_claim(state.colour_claim().code());
     ui.set_details(
         state
             .selected_row()
@@ -4165,26 +4865,6 @@ fn automated_display_origin() -> Option<(i32, i32, u32, u32, String)> {
     None
 }
 
-fn last_applied_text(state: &AppState) -> String {
-    match &state.last_applied {
-        None => "Nothing applied in this session.".to_string(),
-        Some(Applied::Sensei(settings)) => format!(
-            "Last applied: logo {}, wheel {}, DPI {} / {}. Submission only; no hardware readback.",
-            settings.logo.to_hex(),
-            settings.wheel.to_hex(),
-            settings.dpi_preset_1,
-            settings.dpi_preset_2
-        ),
-        Some(Applied::SenseiButtons) => {
-            "Last applied: side-button map only; colours and DPI were not re-sent.".to_string()
-        }
-        Some(Applied::K95(color)) => format!(
-            "Last applied: static keyboard colour {}. Removed when the app quits.",
-            color.to_hex()
-        ),
-    }
-}
-
 /// Keeps the process alive during an in-flight HIDAPI enumeration so the
 /// backend's IOKit manager is never torn down mid-scan.
 struct JobGuard(Arc<AtomicUsize>);
@@ -4202,7 +4882,12 @@ impl Drop for JobGuard {
     }
 }
 
-fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
+fn start_refresh(
+    ui: &AppWindow,
+    state: &Arc<Mutex<AppState>>,
+    commands: &SyncSender<Command>,
+    worker_commands: &Arc<AtomicU64>,
+) {
     if state.lock().unwrap().busy {
         return;
     }
@@ -4217,6 +4902,8 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
 
     let weak = ui.as_weak();
     let state = Arc::clone(state);
+    let commands = commands.clone();
+    let worker_commands = Arc::clone(worker_commands);
     let jobs = Arc::clone(&state.lock().unwrap().active_jobs);
     std::thread::spawn(move || {
         let job = JobGuard::begin(&jobs);
@@ -4238,7 +4925,8 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                         .iter()
                         .filter(|device| device.state == DeviceState::Ready)
                         .count();
-                    // Preserve the selection by stable identity when possible.
+                    // Preserve the user's selection by stable identity, and
+                    // restore it if it was temporarily unplugged.
                     let previous_identity = guard.selected.and_then(|index| {
                         guard
                             .inventory
@@ -4246,19 +4934,14 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                             .get(index)
                             .map(|row| row.identity.clone())
                     });
-                    let previous_identity_for_compare = previous_identity.clone();
-                    let next_selected = previous_identity
-                        .and_then(|identity| {
-                            inventory
-                                .devices
-                                .iter()
-                                .position(|row| row.identity == identity)
-                        })
-                        .or_else(|| (!inventory.devices.is_empty()).then_some(0));
-                    let identity_changed = previous_identity_for_compare.as_deref()
-                        != next_selected
-                            .and_then(|index| inventory.devices.get(index))
-                            .map(|row| row.identity.as_str());
+                    let plan = plan_selection(
+                        previous_identity.as_deref(),
+                        guard.remembered_selection.as_deref(),
+                        &inventory,
+                    );
+                    let next_selected = plan.next_selected;
+                    let identity_changed =
+                        previous_identity.as_deref() != plan.next_identity.as_deref();
                     let model_changed = next_selected
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)
@@ -4271,29 +4954,25 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                             .map(|row| row.identity.clone())
                     };
                     let k95_before = k95_identity(&guard.inventory);
+                    let selected_was_k95 = guard.selected_model() == Some(Model::K95Platinum);
                     guard.inventory = inventory;
+                    if let Some(remembered) = plan.remember {
+                        guard.remembered_selection = Some(remembered);
+                    }
                     let k95_after = k95_identity(&guard.inventory);
+                    let k95_reconnect = k95_before != k95_after;
                     // Presence or identity of the keyboard changed (unplug,
                     // replug, re-enumeration): the supervisor treats it as a
                     // reconnect and may restart the remap.
-                    if k95_before != k95_after {
+                    if k95_reconnect {
                         guard.remap_reconnect = true;
                     }
-                    guard.selected = next_selected;
-                    if identity_changed {
-                        // A reconnect can restore different onboard values; drop
-                        // the cached readback and let the query timer refresh it.
-                        guard.active_preset = None;
-                        guard.k95_active = false;
-                        guard.last_applied = None;
-                        guard.pending_button = false;
-                    }
-                    if model_changed {
-                        guard.pending_button = false;
-                        if let Some(model) = guard.selected_model() {
-                            guard.load_profile(model);
-                        }
-                    }
+                    let kept_edits = guard.integrate_refresh(
+                        next_selected,
+                        identity_changed,
+                        model_changed,
+                        k95_reconnect && (selected_was_k95 || plan.restored),
+                    );
                     if guard.first_inventory_at.is_none() {
                         guard.first_inventory_at = Some(Instant::now());
                     }
@@ -4314,6 +4993,16 @@ fn start_refresh(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
                             .into(),
                         );
                     }
+                    if kept_edits {
+                        ui.set_status(
+                            "Unsaved colour changes were kept; the saved profile was not reloaded."
+                                .into(),
+                        );
+                    }
+                    // Opening the app, selecting a device or reconnecting makes
+                    // its saved profile live. The decision skips this once the
+                    // device matches, so refreshes do not repeat the write.
+                    request_launch_apply(&ui, &state, &commands, &worker_commands);
                 }
                 Err(error) => {
                     ui.set_status(format!("Inventory failed: {error}").into());
@@ -4534,9 +5223,9 @@ mod tests {
         path
     }
 
-    /// Give `app` one selected device so the profile helpers can see a model.
-    /// The tests never open hardware; only the model and selection matter.
-    fn select_device(app: &mut AppState, model: Model) {
+    /// Append one selected-device row so the model helpers can see it. The
+    /// tests never open hardware; only the model, selection and profiles matter.
+    fn push_test_device(app: &mut AppState, model: Model) -> usize {
         let usb_id = match model {
             Model::Sensei310 => peripheral_core::ids::SENSEI_310,
             Model::K95Platinum => peripheral_core::ids::K95_PLATINUM,
@@ -4551,7 +5240,35 @@ mod tests {
             collections: Vec::new(),
             control: None,
         });
-        app.selected = Some(app.inventory.devices.len() - 1);
+        app.inventory.devices.len() - 1
+    }
+
+    /// Give `app` one selected device so the profile helpers can see a model.
+    fn select_device(app: &mut AppState, model: Model) {
+        let index = push_test_device(app, model);
+        app.selected = Some(index);
+    }
+
+    /// Decide and queue one launch auto-apply exactly as `request_launch_apply`
+    /// does, without a window or a device worker. `busy` is cleared as if the
+    /// worker had already answered, so the next call exercises the
+    /// once-per-selection rule rather than the busy gate.
+    fn run_launch_apply(app: &mut AppState, tx: &SyncSender<Command>) -> LaunchApplyDecision {
+        let decision = app.evaluate_launch_apply();
+        if let LaunchApplyDecision::Apply(request) = &decision {
+            let command =
+                profile_apply_command(request.model, "test-path".to_string(), &request.settings)
+                    .expect("the saved profile must build a real apply command");
+            app.note_apply_queued(
+                request.model,
+                request.settings.clone(),
+                Some(request.profile_name.clone()),
+            );
+            app.launch_apply_for = Some(request.identity.clone());
+            app.busy = false;
+            tx.try_send(command).expect("the test channel has room");
+        }
+        decision
     }
 
     /// One measured K95 collection, enough to exercise the candidate builder
@@ -6260,6 +6977,415 @@ mod tests {
         assert_eq!(app.dpi1, 1000);
         assert_eq!(app.dpi2, 2000);
         assert!(!app.dirty);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // ── colour persistence: every overwrite path ──────────────────────────
+
+    /// Save `colour` as the K95 profile `name`, then adopt it the way launch
+    /// does. The staged colour and the saved profile start out identical.
+    fn saved_k95_profile(app: &mut AppState, name: &str, colour: Rgb) {
+        select_device(app, Model::K95Platinum);
+        app.profile_name = name.to_string();
+        app.keyboard = colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.load_profile(Model::K95Platinum);
+        assert_eq!(app.profile_name, name);
+        assert_eq!(app.keyboard, colour);
+        assert!(!app.dirty);
+    }
+
+    /// The owner's launch requirement: opening the app must make the saved
+    /// profile live. The decision must produce exactly one K95 apply carrying
+    /// that profile's colour.
+    #[test]
+    fn lookup_launch_applies_the_saved_profile_to_the_device() {
+        let dir = temp_dir("launch-apply");
+        let mut app = AppState::new_at(dir.clone());
+        let colour = Rgb::new(34, 230, 255);
+        saved_k95_profile(&mut app, "Daily", colour);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let decision = run_launch_apply(&mut app, &tx);
+        match decision {
+            LaunchApplyDecision::Apply(request) => {
+                assert_eq!(request.model, Model::K95Platinum);
+                assert_eq!(request.profile_name, "Daily");
+                assert_eq!(
+                    request.settings,
+                    Settings::K95Platinum(K95Settings {
+                        static_color: colour
+                    })
+                );
+            }
+            other => panic!("expected one launch apply, got {other:?}"),
+        }
+        match rx.try_recv() {
+            Ok(Command::K95Color { path, color }) => {
+                assert_eq!(path, "test-path");
+                assert_eq!(color, colour, "the apply must send the saved colour");
+            }
+            Ok(_) => panic!("unexpected command variant"),
+            Err(error) => panic!("exactly one apply must be queued: {error}"),
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "the launch step must queue exactly one write"
+        );
+
+        // Completing the apply must not write a profile: the launch step only
+        // lights the device.
+        let before = app.profiles.clone();
+        let (message, error) =
+            app.complete_apply(Model::K95Platinum, None, Some(true), Some(colour));
+        assert!(error.is_none(), "the launch step must not save a profile");
+        assert_eq!(
+            message.as_deref(),
+            Some("Applied saved profile \"Daily\" for Corsair K95 RGB Platinum.")
+        );
+        assert_eq!(
+            app.profiles, before,
+            "the launch step must never create or modify a profile"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Repeated ticks and refreshes must not re-send an apply once the device
+    /// already matches the saved profile.
+    #[test]
+    fn the_launch_apply_happens_once_not_per_tick() {
+        let dir = temp_dir("launch-once");
+        let mut app = AppState::new_at(dir.clone());
+        let colour = Rgb::new(255, 45, 149);
+        saved_k95_profile(&mut app, "Daily", colour);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Apply(_)
+        ));
+        let (_, error) = app.complete_apply(Model::K95Platinum, None, Some(true), Some(colour));
+        assert!(error.is_none());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::K95Color { color, .. }) if color == colour
+        ));
+
+        for tick in 0..25 {
+            let decision = run_launch_apply(&mut app, &tx);
+            assert!(
+                matches!(
+                    decision,
+                    LaunchApplyDecision::Skip(
+                        LaunchApplySkip::AlreadyAttempted | LaunchApplySkip::AlreadyApplied
+                    )
+                ),
+                "tick {tick} re-applied the saved profile: {decision:?}"
+            );
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "refreshes queued a second apply after the first one"
+        );
+
+        // The profile is still exactly what was saved.
+        let reopened = AppState::new_at(dir.clone());
+        let profile = reopened
+            .profiles
+            .find_named(Model::K95Platinum, "Daily")
+            .expect("Daily must survive");
+        assert_eq!(
+            profile.settings,
+            Settings::K95Platinum(K95Settings {
+                static_color: colour
+            })
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Unsaved edits must survive both the launch decision and a refresh.
+    #[test]
+    fn dirty_edits_are_never_overwritten_by_the_launch_apply() {
+        let dir = temp_dir("launch-dirty");
+        let mut app = AppState::new_at(dir.clone());
+        let saved = Rgb::new(34, 230, 255);
+        let staged = Rgb::new(255, 176, 32);
+        saved_k95_profile(&mut app, "Daily", saved);
+
+        app.keyboard = staged;
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        assert_eq!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Skip(LaunchApplySkip::Dirty),
+            "a dirty device must not be auto-applied over"
+        );
+        assert_eq!(app.keyboard, staged, "the staged colour must survive");
+        assert!(app.dirty, "the unsaved marker must survive");
+        assert!(
+            rx.try_recv().is_err(),
+            "nothing may be queued while edits are dirty"
+        );
+
+        // A refresh/reconnect must not reload the saved profile either.
+        let index = app.selected.expect("the K95 is selected");
+        assert!(
+            !app.integrate_refresh(Some(index), true, false, true),
+            "the refresh must not claim it adopted a profile"
+        );
+        assert_eq!(app.keyboard, staged);
+        assert!(app.dirty);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A keyboard that drops off the bus and returns gets its saved profile
+    /// re-applied, because its RAM lighting did not survive the reconnect.
+    #[test]
+    fn a_reconnect_reapplies_the_saved_profile() {
+        let dir = temp_dir("launch-reconnect");
+        let mut app = AppState::new_at(dir.clone());
+        let colour = Rgb::new(56, 245, 165);
+        saved_k95_profile(&mut app, "Daily", colour);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Apply(_)
+        ));
+        let (_, error) = app.complete_apply(Model::K95Platinum, None, Some(true), Some(colour));
+        assert!(error.is_none());
+        let _ = rx.try_recv();
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Skip(_)
+        ));
+
+        // Unplug: the refresh loses the selected device.
+        app.inventory.devices.clear();
+        app.integrate_refresh(None, true, true, true);
+        assert_eq!(app.selected, None);
+        assert!(app.last_applied.is_none());
+        assert!(app.keyboard == colour, "the staged profile is retained");
+
+        // Replug: the same model/serial is enumerated again and selected.
+        let index = push_test_device(&mut app, Model::K95Platinum);
+        app.integrate_refresh(Some(index), true, true, true);
+        assert_eq!(app.selected_model(), Some(Model::K95Platinum));
+        assert_eq!(app.profile_name, "Daily");
+
+        let decision = run_launch_apply(&mut app, &tx);
+        assert!(
+            matches!(
+                &decision,
+                LaunchApplyDecision::Apply(request)
+                    if request.profile_name == "Daily"
+                        && request.settings
+                            == Settings::K95Platinum(K95Settings {
+                                static_color: colour
+                            })
+            ),
+            "a reconnect must re-apply the saved profile, got {decision:?}"
+        );
+        match rx.try_recv() {
+            Ok(Command::K95Color { color, .. }) => assert_eq!(color, colour),
+            Ok(_) => panic!("unexpected command variant"),
+            Err(error) => panic!("the reconnect must queue one apply: {error}"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With two devices attached, unplugging the selected keyboard must not
+    /// forget it: when it returns, the remembered selection wins over the
+    /// fallback row, which is what lets its saved profile be re-applied.
+    #[test]
+    fn the_remembered_device_is_restored_when_it_reconnects() {
+        let dir = temp_dir("restore-selection");
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        let k95 = push_test_device(&mut app, Model::K95Platinum);
+        let sensei_identity = app.inventory.devices[0].identity.clone();
+        let k95_identity = app.inventory.devices[k95].identity.clone();
+
+        // The keyboard is unplugged; the mouse becomes the fallback selection
+        // but the remembered keyboard must survive.
+        app.inventory
+            .devices
+            .retain(|row| row.model != Model::K95Platinum);
+        let plan = plan_selection(Some(&k95_identity), Some(&k95_identity), &app.inventory);
+        assert_eq!(plan.next_selected, Some(0));
+        assert_eq!(
+            plan.next_identity.as_deref(),
+            Some(sensei_identity.as_str())
+        );
+        assert!(!plan.restored);
+        assert_eq!(
+            plan.remember, None,
+            "a temporary fallback must not forget the keyboard"
+        );
+
+        // It is plugged back in: the remembered keyboard wins over the fallback.
+        push_test_device(&mut app, Model::K95Platinum);
+        let plan = plan_selection(Some(&sensei_identity), Some(&k95_identity), &app.inventory);
+        assert_eq!(plan.next_selected, Some(1));
+        assert_eq!(plan.next_identity.as_deref(), Some(k95_identity.as_str()));
+        assert!(plan.restored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Cause 1: a background refresh must not reload the saved profile over
+    /// unsaved colour edits.
+    #[test]
+    fn a_background_refresh_does_not_discard_unsaved_colours() {
+        let dir = temp_dir("refresh-dirty");
+        let mut app = AppState::new_at(dir.clone());
+        saved_k95_profile(&mut app, "Daily", Rgb::new(34, 230, 255));
+
+        let staged = Rgb::new(255, 45, 149);
+        app.keyboard = staged;
+        app.dirty = true;
+
+        // This is exactly what the background path asks for when the model
+        // changed; it must refuse while there are pending edits.
+        assert!(
+            !app.adopt_profile_if_clean(Model::K95Platinum),
+            "a refresh must not adopt a profile over pending edits"
+        );
+        assert_eq!(
+            app.keyboard, staged,
+            "the background refresh discarded the staged colour"
+        );
+        assert!(app.dirty, "the unsaved marker must not be cleared");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Cause 2: the auto-save after Apply must persist what was sent, not a
+    /// colour edited while the write was in flight.
+    #[test]
+    fn apply_saves_the_values_that_were_sent() {
+        let dir = temp_dir("apply-saves-sent");
+        let mut app = AppState::new_at(dir.clone());
+        let sent_colour = Rgb::new(34, 230, 255);
+        let later_edit = Rgb::new(255, 45, 149);
+        saved_k95_profile(&mut app, "Daily", sent_colour);
+
+        // The APPLY button captures this snapshot when it queues the command.
+        let sent = app.staged_settings(Model::K95Platinum);
+        app.note_apply_queued(Model::K95Platinum, sent.clone(), None);
+        app.busy = false;
+
+        // The user moves the sliders while the write is in flight.
+        app.keyboard = later_edit;
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+
+        let (_, error) =
+            app.complete_apply(Model::K95Platinum, None, Some(true), Some(sent_colour));
+        assert!(error.is_none(), "the auto-save failed: {error:?}");
+        assert_eq!(
+            app.keyboard, later_edit,
+            "a late completion must not overwrite the newer staged edit"
+        );
+        assert!(app.dirty);
+
+        let reopened = AppState::new_at(dir.clone());
+        let profile = reopened
+            .profiles
+            .find_named(Model::K95Platinum, "Daily")
+            .expect("Daily must survive");
+        assert_eq!(
+            profile.settings,
+            Settings::K95Platinum(K95Settings {
+                static_color: sent_colour
+            }),
+            "the profile must hold what was sent, not the later edit"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Cause 2b: a failed auto-save must be reported, not swallowed.
+    #[test]
+    fn a_failed_apply_save_is_reported() {
+        let dir = temp_dir("apply-save-fails");
+        let mut app = AppState::new_at(dir.clone());
+        let colour = Rgb::new(34, 230, 255);
+        saved_k95_profile(&mut app, "Daily", colour);
+
+        // Make the profiles.json parent a file, so the atomic write must fail.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        app.profile_path = blocker.join("profiles.json");
+
+        let sent = app.staged_settings(Model::K95Platinum);
+        app.note_apply_queued(Model::K95Platinum, sent, None);
+        app.busy = false;
+        let (_, error) = app.complete_apply(Model::K95Platinum, None, Some(true), Some(colour));
+        let error = error.expect("a failed profile write must be surfaced");
+        assert!(
+            error.contains("profiles.json"),
+            "the error must name the file, got {error:?}"
+        );
+        // The applied state is still recorded, so the window can be honest.
+        assert!(matches!(app.last_applied, Some(Applied::K95(c)) if c == colour));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Cause 3: a device whose saved profile was loaded but not sent must not
+    /// present the swatches as the device's state; after a send it may.
+    #[test]
+    fn selecting_a_device_with_a_saved_profile_reports_the_applied_state_honestly() {
+        let dir = temp_dir("honest-claim");
+        let mut app = AppState::new_at(dir.clone());
+        let saved = Rgb::new(34, 230, 255);
+        saved_k95_profile(&mut app, "Daily", saved);
+
+        assert_eq!(app.colour_claim(), ColourClaim::SavedProfileNotSent);
+        assert!(
+            app.colour_claim_text().contains("not sent"),
+            "the window must say the saved profile is not on the device yet, got {:?}",
+            app.colour_claim_text()
+        );
+
+        let (tx, _rx) = std::sync::mpsc::sync_channel(4);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Apply(_)
+        ));
+        let (_, error) = app.complete_apply(Model::K95Platinum, None, Some(true), Some(saved));
+        assert!(error.is_none());
+        assert_eq!(app.colour_claim(), ColourClaim::SentMatchesStaged);
+        assert!(app.colour_claim_text().contains("sent in this session"));
+
+        app.keyboard = Rgb::new(255, 45, 149);
+        app.dirty = true;
+        assert_eq!(app.colour_claim(), ColourClaim::StagedNotSent);
+        assert!(app.colour_claim_text().contains("not on the device"));
+
+        app.selected = None;
+        assert_eq!(app.colour_claim(), ColourClaim::NoSelection);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An explicit re-selection of the already-selected device is another
+    /// writer that used to reload the profile over the user's edits.
+    #[test]
+    fn re_selecting_the_same_device_does_not_discard_unsaved_colours() {
+        let dir = temp_dir("reselect-dirty");
+        let mut app = AppState::new_at(dir.clone());
+        saved_k95_profile(&mut app, "Daily", Rgb::new(34, 230, 255));
+
+        let staged = Rgb::new(56, 245, 165);
+        app.keyboard = staged;
+        app.dirty = true;
+        let index = app.selected.expect("the K95 is selected");
+
+        assert!(
+            app.select_device_index(Some(index)),
+            "the re-selection must report that it kept unsaved edits"
+        );
+        assert_eq!(app.keyboard, staged);
+        assert!(app.dirty);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
