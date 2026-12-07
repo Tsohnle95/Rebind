@@ -269,12 +269,10 @@ pub enum BrightnessIdentity {
 /// Identity of the K95's own brightness/lighting key.
 ///
 /// Candidate HID usages are the ones keyboards commonly use for brightness.
-/// The K95's key may instead be a firmware bit in the `0x03` report. The
-/// identification harness (`/tmp/periferal-k95-keys.log`) names every changed
-/// non-G bit, so once the owner reports that line, add one entry here — for
-/// example `(BrightnessIdentity::VendorBit(200), "Lighting key"),` — and the
-/// key starts cycling the software lighting. Nothing outside this table is
-/// acted on.
+/// The K95's key is a firmware bit instead: the identification harness
+/// (`/tmp/periferal-k95-keys.log`) captured `0x03` bit 71 changing in three
+/// press/release pairs, with no `0x01` usage alongside it, so it is not a
+/// normal key and is safe to claim. Nothing outside this table is acted on.
 pub const BRIGHTNESS_KEYS: &[(BrightnessIdentity, &str)] = &[
     (BrightnessIdentity::Usage(0x6f), "BrightnessUp"),
     (BrightnessIdentity::Usage(0x70), "BrightnessDown"),
@@ -285,8 +283,9 @@ pub const BRIGHTNESS_KEYS: &[(BrightnessIdentity, &str)] = &[
         BrightnessIdentity::Usage(0x7a),
         "KeyboardIlluminationToggle",
     ),
-    // Add a vendor bit here once the harness names it; for example:
-    // (BrightnessIdentity::VendorBit(200), "Lighting key"),
+    // The K95's own lighting key: a firmware bit, not a HID usage. The
+    // owner's key log named bit 71 in three press/release pairs.
+    (BrightnessIdentity::VendorBit(71), "Lighting key"),
 ];
 
 /// Human label for a listed candidate identity, or `None` when it is unknown.
@@ -4292,6 +4291,83 @@ mod tests {
 
         assert_eq!(controller.level(), BrightnessLevel::Full);
         assert_eq!(controller.sent_color(), Rgb::GREEN);
+    }
+
+    #[test]
+    fn the_lighting_key_is_vendor_bit_71_and_advances_once_on_press() {
+        const LIGHTING_BIT: usize = 71;
+
+        // One press/release pair as the owner's key log captured it: bit 71 of
+        // the 0x03 report, with no 0x01 usage alongside.
+        let mut pressed = [0u8; k95::MESSAGE_SIZE];
+        pressed[0] = crate::gkey::GKEY_REPORT_ID;
+        pressed[1 + LIGHTING_BIT / 8] = 1 << (LIGHTING_BIT % 8);
+        let mut released = pressed;
+        released[1 + LIGHTING_BIT / 8] = 0;
+
+        let base = Rgb::new(200, 120, 255);
+        let mut controller = BrightnessController::new(base);
+        let mut harness = KeyHarness::default();
+
+        // The press is one changed bit, identified as the listed lighting key.
+        let events = harness.observe(&pressed);
+        assert_eq!(events.len(), 1, "one changed bit is one event");
+        assert_eq!(
+            events[0].brightness_press(),
+            Some(BrightnessIdentity::VendorBit(LIGHTING_BIT))
+        );
+        assert!(
+            events[0].describe().contains("Lighting key"),
+            "{}",
+            events[0].describe()
+        );
+
+        // Acting on it advances exactly one step: 100% -> 66%, colour scaled.
+        let mut presses = 0;
+        for event in &events {
+            if event.brightness_press().is_some() {
+                controller.advance();
+                presses += 1;
+            }
+        }
+        assert_eq!(presses, 1, "a press advances exactly once");
+        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
+        assert_eq!(
+            controller.sent_color(),
+            BrightnessLevel::TwoThirds.scale(base)
+        );
+
+        // Holding the bit down reports no further change, so no further step.
+        assert!(harness.observe(&pressed).is_empty());
+
+        // The release is observed but is not a press: the level must not move.
+        let events = harness.observe(&released);
+        assert_eq!(events.len(), 1, "the release is still one event");
+        assert_eq!(events[0].brightness_press(), None);
+        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
+        assert_eq!(
+            controller.sent_color(),
+            BrightnessLevel::TwoThirds.scale(base)
+        );
+
+        // Bit 71 sits outside the G-key bits, so G1-G6 decode as before.
+        assert_eq!(decode_non_gkey_bits(&pressed), Some(vec![LIGHTING_BIT]));
+        assert_eq!(
+            crate::gkey::decode_report(&pressed),
+            Some([false; crate::gkey::GKEY_COUNT])
+        );
+        let mut g_and_lighting = pressed;
+        g_and_lighting[1 + crate::gkey::FIRST_GKEY_BIT / 8] = 0b0011_1111;
+        assert_eq!(
+            decode_non_gkey_bits(&g_and_lighting),
+            Some(vec![LIGHTING_BIT]),
+            "the G bits stay out of the non-G decoder"
+        );
+        assert_eq!(
+            crate::gkey::decode_report(&g_and_lighting),
+            Some([true; crate::gkey::GKEY_COUNT]),
+            "bit 71 does not collide with the G-key bits 120-125"
+        );
     }
 
     #[test]
