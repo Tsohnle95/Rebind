@@ -11,6 +11,7 @@ mod worker;
 
 slint::include_modules!();
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -459,12 +460,22 @@ struct AppState {
     edit_revision: u64,
     /// The Apply command currently on the wire, with exactly what it sent.
     pending_apply: Option<PendingApply>,
-    /// Identity for which the launch/selection auto-apply already ran. Reset on
-    /// a selection change or reconnect, so it runs once per selection rather
-    /// than once per tick.
-    launch_apply_for: Option<String>,
+    /// Identities whose launch/selection auto-apply was already attempted in
+    /// this session. Keyed by device identity, not selection: every attached
+    /// device gets its own one-time attempt, and selecting a device that is
+    /// already in this set must not send again. A returning device is removed
+    /// so its RAM state can be restored.
+    launch_applied: BTreeSet<String>,
+    /// Device identities present at the last inventory integration, so a
+    /// device that disappears and comes back can be distinguished from one
+    /// that has simply stayed attached.
+    launch_present: BTreeSet<String>,
+    /// The last confirmed apply per device, not per selection, so the window's
+    /// "sent in this session" claim stays truthful for whichever device it is
+    /// showing. A device that reconnects loses its entry (its RAM did not
+    /// survive); so does a manual profile load.
+    device_applied: BTreeMap<Model, Applied>,
     k95_active: bool,
-    last_applied: Option<Applied>,
     profile_name: String,
     profile_warning: String,
     first_inventory_at: Option<Instant>,
@@ -648,9 +659,10 @@ impl AppState {
             dirty: false,
             edit_revision: 0,
             pending_apply: None,
-            launch_apply_for: None,
+            launch_applied: BTreeSet::new(),
+            launch_present: BTreeSet::new(),
+            device_applied: BTreeMap::new(),
             k95_active: false,
-            last_applied: None,
             profile_name: "Default".to_string(),
             profile_warning: warnings.join(" "),
             first_inventory_at: None,
@@ -671,10 +683,25 @@ impl AppState {
             .and_then(|index| self.inventory.devices.get(index))
     }
 
-    fn control_path(&self) -> Option<String> {
-        self.selected_row()
+    /// The control collection for `model`, found from the inventory row rather
+    /// than from the selection. The per-device launch apply must be able to
+    /// resolve a path for a device the window is not showing.
+    fn control_path_for(&self, model: Model) -> Option<String> {
+        self.inventory
+            .device(model)
             .and_then(|row| row.control_collection())
             .map(|collection| collection.raw.path.clone())
+    }
+
+    fn control_path(&self) -> Option<String> {
+        self.selected_model()
+            .and_then(|model| self.control_path_for(model))
+    }
+
+    /// The last confirmed apply for the device the window is showing.
+    fn selected_applied(&self) -> Option<&Applied> {
+        self.selected_model()
+            .and_then(|model| self.device_applied.get(&model))
     }
 
     /// The facts the supervisor needs for one tick. Everything here is
@@ -736,7 +763,7 @@ impl AppState {
         if !acknowledged {
             Some("Tick the save acknowledgement before writing the mouse's flash.")
         } else if !matches!(
-            self.last_applied,
+            self.selected_applied(),
             Some(Applied::Sensei(_) | Applied::SenseiButtons)
         ) {
             Some("Apply the mouse settings before saving to flash.")
@@ -767,15 +794,20 @@ impl AppState {
     /// A previous full apply already describes the colour/DPI state and stays
     /// the target for Undo.
     fn record_button_map_sent(&mut self) {
-        if matches!(self.last_applied, Some(Applied::Sensei(_))) {
+        if matches!(self.selected_applied(), Some(Applied::Sensei(_))) {
             return;
         }
-        self.last_applied = Some(Applied::SenseiButtons);
+        if let Some(model) = self.selected_model() {
+            self.device_applied.insert(model, Applied::SenseiButtons);
+        }
     }
 
     /// Adopt every stored value from `profile`. Both the automatic load on
     /// selection and an explicit load by name go through here, so a value the
-    /// profile stores can never be silently skipped by one of the paths.
+    /// profile stores can never be silently skipped by one of the paths. The
+    /// per-device "last applied" claim is deliberately not touched here: a
+    /// selection that adopts a profile must keep the honest record of whether
+    /// that same device was already sent this session.
     fn adopt_profile(&mut self, profile: &Profile) {
         match &profile.settings {
             Settings::Sensei310(settings) => {
@@ -792,7 +824,6 @@ impl AppState {
         }
         self.profile_name = profile.name.clone();
         self.dirty = false;
-        self.last_applied = None;
         self.edit_revision = self.edit_revision.wrapping_add(1);
     }
 
@@ -807,7 +838,10 @@ impl AppState {
             .or_else(|| self.profiles.profiles_for(model).next().cloned())
     }
 
-    fn load_profile(&mut self, model: Model) {
+    /// Adopt the saved profile for `model` without dropping its session sent
+    /// state. Selection uses this: a device that the launch auto-apply already
+    /// lit must still show as "sent in this session" when it is clicked.
+    fn adopt_saved_profile(&mut self, model: Model) {
         let profile = self.profile_for_selection(model);
         if let Some(profile) = profile {
             self.adopt_profile(&profile);
@@ -819,9 +853,15 @@ impl AppState {
             self.keyboard = Rgb::BLACK;
             self.profile_name = "Default".to_string();
             self.dirty = false;
-            self.last_applied = None;
             self.edit_revision = self.edit_revision.wrapping_add(1);
         }
+    }
+
+    /// An explicit load (LOAD, delete, background adoption) replaces what the
+    /// window shows, so the older send no longer describes the staged values.
+    fn load_profile(&mut self, model: Model) {
+        self.adopt_saved_profile(model);
+        self.device_applied.remove(&model);
     }
 
     /// Adopt the saved profile only when the user has nothing unsaved. A
@@ -876,6 +916,9 @@ impl AppState {
                 }
             })?;
         self.adopt_profile(&profile);
+        // LOAD shows a different staged snapshot, so the previous send no
+        // longer describes what the window presents.
+        self.device_applied.remove(&model);
         Ok(())
     }
 
@@ -1080,7 +1123,7 @@ impl AppState {
     }
 
     fn undo(&mut self) {
-        if let Some(applied) = &self.last_applied {
+        if let Some(applied) = self.selected_applied().cloned() {
             match applied {
                 Applied::Sensei(settings) => {
                     self.logo = settings.logo;
@@ -1090,7 +1133,7 @@ impl AppState {
                 }
                 // A button-only write made no colour/DPI claim to revert to.
                 Applied::SenseiButtons => {}
-                Applied::K95(color) => self.keyboard = *color,
+                Applied::K95(color) => self.keyboard = color,
             }
         }
         self.dirty = false;
@@ -1111,18 +1154,19 @@ impl AppState {
     fn select_device_index(&mut self, index: Option<usize>) -> bool {
         let previous_identity = self.selected_identity();
         self.selected = index;
-        // An applied state and an in-flight write belong to the old device and
-        // must not authorise anything for the new selection.
-        self.last_applied = None;
+        // An in-flight write belongs to the old device and must not authorise
+        // anything for the new selection. The per-device applied record is
+        // deliberately kept: it says what was sent to each device, not what the
+        // previous selection happened to be.
         self.pending_button = false;
         self.pending_apply = None;
-        // A selection is a fresh chance to make its saved profile live.
-        self.launch_apply_for = None;
         let same_device =
             previous_identity.is_some() && self.selected_identity() == previous_identity;
         let kept_edits = same_device && self.dirty;
         if !kept_edits && let Some(model) = self.selected_model() {
-            self.load_profile(model);
+            // Keep the device's own sent state so the claim is honest, but
+            // still adopt the saved profile the window should show.
+            self.adopt_saved_profile(model);
         }
         // The user just chose this device; it is what a reconnect restores.
         self.remembered_selection = self.selected_identity();
@@ -1136,6 +1180,12 @@ impl AppState {
     /// with the same serial. The saved profile is adopted only when the user
     /// has no unsaved edits, so a refresh can never discard a staged colour.
     ///
+    /// Per-device launch state is reconciled here: a device that was absent on
+    /// the previous integration and is present now is a return, so exactly
+    /// that device's attempt marker and sent claim are forgotten. Devices that
+    /// stayed attached keep both, which is what stops a refresh from re-writing
+    /// the rest of the desk.
+    ///
     /// Returns true when a model change left unsaved edits staged.
     fn integrate_refresh(
         &mut self,
@@ -1144,16 +1194,51 @@ impl AppState {
         model_changed: bool,
         k95_reconnect: bool,
     ) -> bool {
+        let present: BTreeSet<String> = self
+            .inventory
+            .devices
+            .iter()
+            .map(|row| row.identity.clone())
+            .collect();
+        let mut returning: BTreeSet<String> =
+            present.difference(&self.launch_present).cloned().collect();
+        // The refresh may report a keyboard return even when the inventory
+        // snapshot it compared already contained the same identity (a device
+        // without a serial keeps the same identity across a replug).
+        if k95_reconnect {
+            returning.extend(
+                self.inventory
+                    .devices
+                    .iter()
+                    .filter(|row| row.model == Model::K95Platinum)
+                    .map(|row| row.identity.clone()),
+            );
+        }
+        let gone: BTreeSet<String> = self.launch_present.difference(&present).cloned().collect();
+        for identity in returning.iter().chain(gone.iter()) {
+            self.launch_applied.remove(identity);
+        }
+        // The sent claim is keyed by model. A returning device lost its RAM
+        // state; a device that went away cannot be shown any more. Everything
+        // else on the desk keeps its claim.
+        for row in &self.inventory.devices {
+            if returning.contains(&row.identity) {
+                self.device_applied.remove(&row.model);
+            }
+        }
+        let present_models: BTreeSet<Model> =
+            self.inventory.devices.iter().map(|row| row.model).collect();
+        self.device_applied
+            .retain(|model, _| present_models.contains(model));
+        self.launch_present = present;
+
         if identity_changed || model_changed || k95_reconnect {
             // A reconnect can restore different onboard values; drop the
             // cached readback and let the query timer refresh it.
             self.active_preset = None;
             self.k95_active = false;
-            self.last_applied = None;
             self.pending_button = false;
             self.pending_apply = None;
-            // The device must get its saved profile again after reconnecting.
-            self.launch_apply_for = None;
         }
         self.selected = next_selected;
         let mut kept_edits = false;
@@ -1163,56 +1248,91 @@ impl AppState {
         kept_edits
     }
 
-    /// The facts the launch auto-apply decides from.
-    fn launch_apply_view(&self) -> LaunchApplyView {
-        let model = self.selected_model();
+    /// The facts the launch auto-apply decides from for one attached device.
+    ///
+    /// Unlike the old selection-scoped view this asks about `model` directly,
+    /// so the keyboard can be auto-applied while the mouse is on screen. The
+    /// window stages edits for one device at a time, so `dirty` belongs only to
+    /// the selected device; the others have no unsaved edits of their own.
+    fn launch_apply_view_for(&self, model: Model) -> Option<LaunchApplyView> {
+        let identity = self.inventory.device(model)?.identity.clone();
         // The profile the window names wins when it names one for this device:
         // the owner may have loaded a specific saved profile. When it does not,
         // fall back to the profile the selection itself adopts. The name is a
         // single field shared by every device, so a window that has not adopted
         // this device's profile yet still names the previous device's profile;
         // treating that as "no saved profile" used to skip the apply entirely.
-        let profile = model.and_then(|model| {
-            self.profiles
-                .find_named(model, &self.profile_name)
-                .cloned()
-                .or_else(|| self.profile_for_selection(model))
-        });
-        let applied_matches_profile = match (&self.last_applied, model, &profile) {
-            (Some(applied), Some(model), Some(profile)) => {
-                applied.matches_profile(model, &profile.settings)
-            }
+        let profile = self
+            .profiles
+            .find_named(model, &self.profile_name)
+            .cloned()
+            .or_else(|| self.profile_for_selection(model));
+        let applied_matches_profile = match (&self.device_applied.get(&model), &profile) {
+            (Some(applied), Some(profile)) => applied.matches_profile(model, &profile.settings),
             _ => false,
         };
-        LaunchApplyView {
-            model,
-            identity: self.selected_identity(),
-            dirty: self.dirty,
+        let attempted = self.launch_applied.contains(&identity);
+        Some(LaunchApplyView {
+            model: Some(model),
+            identity: Some(identity.clone()),
+            dirty: self.selected_model() == Some(model) && self.dirty,
             busy: self.busy,
-            attempted_for: self.launch_apply_for.clone(),
+            attempted_for: attempted.then_some(identity),
             profile,
             applied_matches_profile,
-        }
+        })
     }
 
-    /// Decide this selection's one auto-apply attempt.
+    /// Decide one device's launch auto-apply attempt.
     ///
-    /// A terminal skip (dirty, already applied) marks the selection as handled
+    /// A terminal skip (dirty, already applied) marks that identity as handled
     /// so the 200 ms tick and every background refresh do not retry it. A
     /// transient busy state and "no saved profile yet" are not marked: the
     /// worker frees up on a later tick, and a profile can be saved or loaded
-    /// after the selection, so neither may spend the attempt.
-    fn evaluate_launch_apply(&mut self) -> LaunchApplyDecision {
-        let view = self.launch_apply_view();
+    /// after the device appears, so neither may spend the attempt.
+    fn evaluate_launch_apply_for_model(&mut self, model: Model) -> LaunchApplyDecision {
+        let Some(view) = self.launch_apply_view_for(model) else {
+            return LaunchApplyDecision::Skip(LaunchApplySkip::NoSelection);
+        };
         let decision = launch_apply_decision(&view);
         if matches!(
             decision,
             LaunchApplyDecision::Skip(LaunchApplySkip::Dirty | LaunchApplySkip::AlreadyApplied)
         ) && let Some(identity) = view.identity
         {
-            self.launch_apply_for = Some(identity);
+            self.launch_applied.insert(identity);
         }
         decision
+    }
+
+    /// Decide the next launch auto-apply across every attached device.
+    ///
+    /// The worker runs one apply at a time, so this returns at most one device
+    /// per call. The selected device is considered first, which keeps the
+    /// window's own selection responsive and preserves the selection-scoped
+    /// promise: clicking a device that has not been applied sends it now.
+    /// Terminal skips are recorded per device before moving on, so a dirty or
+    /// already-matching device cannot starve the others; the next tick picks up
+    /// the next one.
+    fn evaluate_launch_apply(&mut self) -> LaunchApplyDecision {
+        let mut models: Vec<Model> = Vec::new();
+        if let Some(selected) = self.selected_model() {
+            models.push(selected);
+        }
+        for row in &self.inventory.devices {
+            if !models.contains(&row.model) {
+                models.push(row.model);
+            }
+        }
+        let mut last = LaunchApplyDecision::Skip(LaunchApplySkip::NoSelection);
+        for model in models {
+            let decision = self.evaluate_launch_apply_for_model(model);
+            if matches!(decision, LaunchApplyDecision::Apply(_)) {
+                return decision;
+            }
+            last = decision;
+        }
+        last
     }
 
     /// Adopt the profile the auto-apply is about to send, the same local step
@@ -1238,9 +1358,12 @@ impl AppState {
 
     /// Commit a successful apply.
     ///
-    /// `sent` is the snapshot captured when the command was queued. Values are
-    /// adopted into the staged state only when the user has not edited since,
-    /// so a write that lands late cannot overwrite a newer edit.
+    /// `sent` is the snapshot captured when the command was queued. The
+    /// confirmed transaction is recorded for `model` even when that device is
+    /// not the one on screen, so its "sent in this session" claim stays
+    /// truthful. The staged values are adopted only for the selected device and
+    /// only when the user has not edited since, so a write that lands late
+    /// cannot overwrite a newer edit on the device being configured.
     fn commit_applied(
         &mut self,
         model: Model,
@@ -1249,11 +1372,13 @@ impl AppState {
         k95_color: Option<Rgb>,
         newer_edits: bool,
     ) {
+        let selected = self.selected_model() == Some(model);
         match model {
             Model::Sensei310 => {
                 if let Some(applied) = applied {
-                    self.last_applied = Some(Applied::Sensei(applied.clone()));
-                    if !newer_edits {
+                    self.device_applied
+                        .insert(model, Applied::Sensei(applied.clone()));
+                    if selected && !newer_edits {
                         self.logo = applied.logo;
                         self.wheel = applied.wheel;
                         self.dpi1 = applied.dpi_preset_1;
@@ -1268,8 +1393,8 @@ impl AppState {
                     _ => None,
                 });
                 if let Some(color) = color {
-                    self.last_applied = Some(Applied::K95(color));
-                    if !newer_edits {
+                    self.device_applied.insert(model, Applied::K95(color));
+                    if selected && !newer_edits {
                         self.keyboard = color;
                         self.dirty = false;
                     }
@@ -1315,6 +1440,7 @@ impl AppState {
             sent = Some(profile_settings);
         }
         if k95_active == Some(true) {
+            let selected = self.selected_model() == Some(model);
             let color = k95_color
                 .or_else(|| {
                     pending
@@ -1324,7 +1450,10 @@ impl AppState {
                             _ => None,
                         })
                 })
-                .unwrap_or(self.keyboard);
+                .or_else(|| selected.then_some(self.keyboard));
+            let Some(color) = color else {
+                return (None, None);
+            };
             let profile_settings = pending
                 .as_ref()
                 .map(|pending| pending.settings.clone())
@@ -1367,7 +1496,7 @@ impl AppState {
         if self.dirty {
             return ColourClaim::StagedNotSent;
         }
-        match &self.last_applied {
+        match self.device_applied.get(&model) {
             Some(applied)
                 if applied.staged_matches(model, self.logo, self.wheel, self.keyboard) =>
             {
@@ -1922,7 +2051,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let now_wall = std::time::SystemTime::now();
             let tick_gap = last_tick_wall.and_then(|last| now_wall.duration_since(last).ok());
             last_tick_wall = Some(now_wall);
-            drain_events(&ui, &timer_state, &events);
+            let handled_event = drain_events(&ui, &timer_state, &events);
+            // The worker holds one apply at a time. Once its event freed the
+            // worker above, queue the next attached device that still needs its
+            // saved profile. Without an event there is nothing new to queue, so
+            // a quiet desk is not re-evaluated every tick.
+            if handled_event {
+                request_launch_apply(&ui, &timer_state, &timer_remap_tx, &timer_worker_commands);
+            }
 
             match watcher.drain() {
                 Some(DeviceEvent::Changed) => changed_at = Some(Instant::now()),
@@ -4438,18 +4574,21 @@ fn request_readback(
     }
 }
 
-/// Make the selected device's saved profile live without the owner pressing
+/// Make every attached device's saved profile live without the owner pressing
 /// APPLY on every launch.
 ///
-/// This queues the ordinary Apply command through the one serialised device
-/// worker; it does not start, stop or wait on the G-key remap. The K95 command
-/// enters software lighting and writes the colour itself, so no settle time is
+/// The decision picks one device that still needs its profile (the worker holds
+/// one apply at a time, so the next tick picks up the rest); this queues the
+/// ordinary Apply command for it through the one serialised device worker. It
+/// does not start, stop or wait on the G-key remap. The K95 command enters
+/// software lighting and writes the colour itself, so no settle time is
 /// invented here: the worker queue is the ordering. The separate remap fix
 /// removes the old mode takeover that used to erase this colour.
 ///
 /// Safe to call from the selection callback and every refresh/tick: the
-/// decision makes it a one-time effect per selection and never runs over
-/// unsaved edits.
+/// decision makes it a one-time attempt per device identity and never runs over
+/// unsaved edits. A device that is not the selection is never adopted into the
+/// window, so its apply cannot overwrite the staged values on screen.
 fn request_launch_apply(
     ui: &AppWindow,
     state: &Arc<Mutex<AppState>>,
@@ -4460,7 +4599,9 @@ fn request_launch_apply(
     let LaunchApplyDecision::Apply(request) = guard.evaluate_launch_apply() else {
         return;
     };
-    let Some(path) = guard.control_path() else {
+    // Resolve the path from the inventory row for this model, not from the
+    // selection: the keyboard must be writable while the mouse is on screen.
+    let Some(path) = guard.control_path_for(request.model) else {
         drop(guard);
         ui.set_status(
             "Saved profile not applied: no writable control collection for this device.".into(),
@@ -4489,21 +4630,25 @@ fn request_launch_apply(
                 request.model.display_name()
             );
             // Adopt exactly what went on the wire, like LOAD does locally, so
-            // the window cannot keep showing a different profile. This happens
-            // before the snapshot is recorded so the adoption is not mistaken
-            // for an edit made while the write was in flight.
-            guard.adopt_launch_profile(request.model, &request.profile_name);
+            // the window cannot keep showing a different profile. Only the
+            // selected device is adopted; a background apply for the other
+            // device must not replace the values being configured. This
+            // happens before the snapshot is recorded so the adoption is not
+            // mistaken for an edit made while the write was in flight.
+            if guard.selected_model() == Some(request.model) {
+                guard.adopt_launch_profile(request.model, &request.profile_name);
+            }
             guard.note_apply_queued(
                 request.model,
                 request.settings.clone(),
                 Some(request.profile_name.clone()),
             );
-            guard.launch_apply_for = Some(request.identity.clone());
+            guard.launch_applied.insert(request.identity.clone());
             drop(guard);
             ui.set_status(message.into());
         }
         Err(TrySendError::Full(_)) => {
-            // Do not spend the attempt: the next refresh retries once the
+            // Do not spend the attempt: the on-tick retry queues it once the
             // worker is free.
             drop(guard);
         }
@@ -4514,7 +4659,10 @@ fn request_launch_apply(
     }
 }
 
-fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) {
+/// Drain every completed worker event into the window. Returns whether at
+/// least one event was handled, which tells the tick that the worker is free
+/// again and another launch apply may be queued.
+fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) -> bool {
     let mut changed = false;
     while let Ok(event) = events.try_recv() {
         let mut guard = state.lock().unwrap();
@@ -4664,6 +4812,7 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
     if changed {
         sync_ui(ui, state);
     }
+    changed
 }
 
 fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
@@ -4705,7 +4854,7 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_kb_blue(i32::from(state.keyboard.b));
     ui.set_k95_lighting_active(state.k95_active);
     ui.set_save_available(matches!(
-        state.last_applied,
+        state.selected_applied(),
         Some(Applied::Sensei(_) | Applied::SenseiButtons)
     ));
     ui.set_dirty(state.dirty);
@@ -5327,14 +5476,14 @@ mod tests {
     }
 
     /// Decide and queue one launch auto-apply exactly as `request_launch_apply`
-    /// does, including the writable-control-collection gate, without a window
-    /// or a device worker. `busy` is cleared as if the worker had already
-    /// answered, so the next call exercises the once-per-selection rule rather
-    /// than the busy gate.
+    /// does, including the per-device writable-control-collection gate, without
+    /// a window or a device worker. `busy` is cleared as if the worker had
+    /// already answered, so a loop can drive every attached device and then
+    /// exercise the once-per-device rule rather than the busy gate.
     fn run_launch_apply(app: &mut AppState, tx: &SyncSender<Command>) -> LaunchApplyDecision {
         let decision = app.evaluate_launch_apply();
         if let LaunchApplyDecision::Apply(request) = &decision {
-            let path = app.control_path().unwrap_or_else(|| {
+            let path = app.control_path_for(request.model).unwrap_or_else(|| {
                 panic!(
                     "the saved profile was chosen but {} has no writable control collection",
                     request.model.display_name()
@@ -5347,17 +5496,40 @@ mod tests {
                 app.k95_scan_candidates(),
             )
             .expect("the saved profile must build a real apply command");
-            app.adopt_launch_profile(request.model, &request.profile_name);
+            // Only the selected device is adopted into the window, exactly as
+            // `request_launch_apply` does.
+            if app.selected_model() == Some(request.model) {
+                app.adopt_launch_profile(request.model, &request.profile_name);
+            }
             app.note_apply_queued(
                 request.model,
                 request.settings.clone(),
                 Some(request.profile_name.clone()),
             );
-            app.launch_apply_for = Some(request.identity.clone());
+            app.launch_applied.insert(request.identity.clone());
             app.busy = false;
             tx.try_send(command).expect("the test channel has room");
         }
         decision
+    }
+
+    /// Drive the launch auto-apply until it has queued every eligible device.
+    /// The real window gets the same effect from its 200 ms tick: one apply per
+    /// tick because the worker holds one at a time.
+    fn run_all_launch_applies(
+        app: &mut AppState,
+        tx: &SyncSender<Command>,
+    ) -> Vec<LaunchApplyDecision> {
+        let mut decisions = Vec::new();
+        for _ in 0..8 {
+            let decision = run_launch_apply(app, tx);
+            let applied = matches!(decision, LaunchApplyDecision::Apply(_));
+            decisions.push(decision);
+            if !applied {
+                break;
+            }
+        }
+        decisions
     }
 
     /// One measured K95 collection, enough to exercise the candidate builder
@@ -6847,6 +7019,7 @@ mod tests {
     fn save_is_refused_until_a_sensei_change_is_applied() {
         let dir = temp_dir("save-gate");
         let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
         assert_eq!(
             app.save_block_reason(false),
             Some("Tick the save acknowledgement before writing the mouse's flash.")
@@ -6857,7 +7030,8 @@ mod tests {
         );
 
         let settings = app.sensei_settings();
-        app.last_applied = Some(Applied::Sensei(settings));
+        app.device_applied
+            .insert(Model::Sensei310, Applied::Sensei(settings));
         assert_eq!(app.save_block_reason(true), None);
 
         // Loading a profile drops the applied state again.
@@ -6897,6 +7071,7 @@ mod tests {
 
         let dir = temp_dir("button-save");
         let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
         app.set_button_action(4, ButtonAction::Keyboard { usage: 0x05 })
             .unwrap();
         assert_eq!(
@@ -6906,7 +7081,10 @@ mod tests {
 
         app.record_button_map_sent();
         assert_eq!(app.save_block_reason(true), None);
-        assert!(matches!(app.last_applied, Some(Applied::SenseiButtons)));
+        assert!(matches!(
+            app.selected_applied(),
+            Some(Applied::SenseiButtons)
+        ));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -7051,13 +7229,17 @@ mod tests {
     fn undo_reverts_to_the_last_applied_values() {
         let dir = temp_dir("undo");
         let mut app = AppState::new_at(dir.clone());
-        app.last_applied = Some(Applied::Sensei(SenseiSettings {
-            logo: Rgb::RED,
-            wheel: Rgb::BLUE,
-            dpi_preset_1: 1000,
-            dpi_preset_2: 2000,
-            buttons: None,
-        }));
+        select_device(&mut app, Model::Sensei310);
+        app.device_applied.insert(
+            Model::Sensei310,
+            Applied::Sensei(SenseiSettings {
+                logo: Rgb::RED,
+                wheel: Rgb::BLUE,
+                dpi_preset_1: 1000,
+                dpi_preset_2: 2000,
+                buttons: None,
+            }),
+        );
         app.logo = Rgb::GREEN;
         app.dpi1 = 400;
         app.undo();
@@ -7245,7 +7427,7 @@ mod tests {
         let k95 = push_test_device(&mut app, Model::K95Platinum);
         app.selected = Some(k95);
         assert_eq!(app.profile_name, "Default");
-        assert!(app.last_applied.is_none());
+        assert!(app.selected_applied().is_none());
 
         let (tx, rx) = std::sync::mpsc::sync_channel(4);
         let decision = run_launch_apply(&mut app, &tx);
@@ -7410,6 +7592,314 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Attach both supported devices and save one profile for each. The mouse
+    /// profile carries a recognisable logo, the keyboard profile its own colour,
+    /// so a test can prove each apply used that device's saved values.
+    fn saved_profiles_for_both(app: &mut AppState) -> (Rgb, Rgb) {
+        let mouse_logo = Rgb::new(200, 20, 10);
+        let mouse_wheel = Rgb::new(10, 200, 30);
+        let k95_colour = Rgb::new(34, 230, 255);
+        push_test_device(app, Model::Sensei310);
+        push_test_device(app, Model::K95Platinum);
+        app.profile_name = "Mouse".into();
+        app.logo = mouse_logo;
+        app.wheel = mouse_wheel;
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.profile_name = "Daily".into();
+        app.keyboard = k95_colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        (mouse_logo, k95_colour)
+    }
+
+    /// Drain the queued apply commands, failing on anything that is not an
+    /// apply. Both the per-device launch step and the selection step must use
+    /// the same two packet builders, so no other variant may appear.
+    fn queued_applies(rx: &Receiver<Command>) -> (Vec<SenseiSettings>, Vec<Rgb>) {
+        let mut sensei = Vec::new();
+        let mut k95 = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            match command {
+                Command::SenseiApply { settings, .. } => sensei.push(settings),
+                Command::K95Color { color, .. } => k95.push(color),
+                _ => panic!("the launch apply queued a non-apply command"),
+            }
+        }
+        (sensei, k95)
+    }
+
+    /// Queue every eligible device and simulate the worker answering each one
+    /// before the next, which is the ordering the real device worker enforces.
+    fn run_and_complete_launch_applies(app: &mut AppState, tx: &SyncSender<Command>) {
+        for _ in 0..8 {
+            let decision = run_launch_apply(app, tx);
+            let LaunchApplyDecision::Apply(request) = decision else {
+                break;
+            };
+            let (message, error) = match request.model {
+                Model::Sensei310 => {
+                    let Settings::Sensei310(profile) = &request.settings else {
+                        panic!("a Sensei apply must carry Sensei settings");
+                    };
+                    let applied = SenseiSettings {
+                        logo: profile.logo,
+                        wheel: profile.wheel,
+                        dpi_preset_1: profile.dpi_preset_1,
+                        dpi_preset_2: profile.dpi_preset_2,
+                        buttons: None,
+                    };
+                    app.complete_apply(Model::Sensei310, Some(&applied), None, None)
+                }
+                Model::K95Platinum => {
+                    let Settings::K95Platinum(profile) = &request.settings else {
+                        panic!("a K95 apply must carry K95 settings");
+                    };
+                    app.complete_apply(
+                        Model::K95Platinum,
+                        None,
+                        Some(true),
+                        Some(profile.static_color),
+                    )
+                }
+            };
+            assert!(
+                error.is_none(),
+                "the launch step must never save a profile: {error:?}"
+            );
+            assert!(message.is_some(), "the launch step must report its apply");
+        }
+    }
+
+    /// The owner's launch requirement: both attached devices come up wearing
+    /// their saved settings without pressing anything, even though the window
+    /// auto-selects the mouse.
+    #[test]
+    fn launch_applies_every_present_device_with_a_saved_profile() {
+        let dir = temp_dir("launch-all-devices");
+        let mut app = AppState::new_at(dir.clone());
+        let (mouse_logo, k95_colour) = saved_profiles_for_both(&mut app);
+        // Launch: the refresh auto-selects the first row, the mouse.
+        app.integrate_refresh(Some(0), true, true, false);
+        assert_eq!(app.selected_model(), Some(Model::Sensei310));
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let decisions = run_all_launch_applies(&mut app, &tx);
+        let applied: Vec<Model> = decisions
+            .iter()
+            .filter_map(|decision| match decision {
+                LaunchApplyDecision::Apply(request) => Some(request.model),
+                LaunchApplyDecision::Skip(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            applied,
+            vec![Model::Sensei310, Model::K95Platinum],
+            "both present devices must be queued before any user interaction"
+        );
+
+        let (sensei, k95) = queued_applies(&rx);
+        assert_eq!(sensei.len(), 1, "exactly one Sensei apply");
+        assert_eq!(k95.len(), 1, "exactly one K95 apply");
+        assert_eq!(
+            (sensei[0].logo, sensei[0].wheel),
+            (mouse_logo, Rgb::new(10, 200, 30)),
+            "the mouse must send its own saved colour"
+        );
+        assert_eq!(
+            k95[0], k95_colour,
+            "the keyboard must send its own saved colour"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A device with no saved profile gets no write; the other device is not
+    /// held back by it.
+    #[test]
+    fn a_device_without_a_saved_profile_is_not_written() {
+        let dir = temp_dir("launch-no-profile");
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        push_test_device(&mut app, Model::K95Platinum);
+        app.profile_name = "Mouse".into();
+        app.logo = Rgb::new(200, 20, 10);
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.integrate_refresh(Some(0), true, true, false);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_all_launch_applies(&mut app, &tx);
+        let (sensei, k95) = queued_applies(&rx);
+        assert_eq!(sensei.len(), 1, "the mouse has a saved profile");
+        assert!(
+            k95.is_empty(),
+            "a device with no saved profile must never be written"
+        );
+
+        // Repeated ticks and refreshes cannot invent a profile either.
+        for _ in 0..10 {
+            assert!(matches!(
+                run_launch_apply(&mut app, &tx),
+                LaunchApplyDecision::Skip(_)
+            ));
+            app.integrate_refresh(Some(0), false, false, false);
+        }
+        assert!(rx.try_recv().is_err(), "no late write without a profile");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The selected device's unsaved edits skip only that device. The other
+    /// attached device still gets its saved profile.
+    #[test]
+    fn dirty_edits_on_the_selected_device_do_not_block_the_other_device() {
+        let dir = temp_dir("launch-dirty-other");
+        let staged = Rgb::new(1, 2, 3);
+
+        // Case 1: the selected mouse is dirty; the keyboard still applies.
+        let mut app = AppState::new_at(dir.clone());
+        let (_, k95_colour) = saved_profiles_for_both(&mut app);
+        app.integrate_refresh(Some(0), true, true, false);
+        app.logo = staged;
+        app.dirty = true;
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_all_launch_applies(&mut app, &tx);
+        let (sensei, k95) = queued_applies(&rx);
+        assert!(
+            sensei.is_empty(),
+            "the dirty selected mouse must not be auto-applied over"
+        );
+        assert_eq!(k95, vec![k95_colour], "the clean keyboard still applies");
+        assert_eq!(app.logo, staged, "the staged mouse colour must survive");
+        assert!(app.dirty);
+
+        // Case 2: the selected keyboard is dirty; the mouse still applies.
+        let mut app = AppState::new_at(dir.clone());
+        let (mouse_logo, _) = saved_profiles_for_both(&mut app);
+        app.integrate_refresh(Some(1), true, true, false);
+        assert_eq!(app.selected_model(), Some(Model::K95Platinum));
+        app.keyboard = staged;
+        app.dirty = true;
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_all_launch_applies(&mut app, &tx);
+        let (sensei, k95) = queued_applies(&rx);
+        assert_eq!(sensei.len(), 1, "the clean mouse still applies");
+        assert_eq!(sensei[0].logo, mouse_logo);
+        assert!(
+            k95.is_empty(),
+            "the dirty selected keyboard must not be auto-applied over"
+        );
+        assert_eq!(app.keyboard, staged);
+        assert!(app.dirty);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Once each device has been attempted, neither ticks nor inventory
+    /// refreshes may send it again.
+    #[test]
+    fn each_device_is_applied_once_per_session() {
+        let dir = temp_dir("launch-all-once");
+        let mut app = AppState::new_at(dir.clone());
+        saved_profiles_for_both(&mut app);
+        app.integrate_refresh(Some(0), true, true, false);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_all_launch_applies(&mut app, &tx);
+        let (sensei, k95) = queued_applies(&rx);
+        assert_eq!(sensei.len(), 1);
+        assert_eq!(k95.len(), 1);
+
+        for tick in 0..25 {
+            let decisions = run_all_launch_applies(&mut app, &tx);
+            assert!(
+                decisions
+                    .iter()
+                    .all(|decision| matches!(decision, LaunchApplyDecision::Skip(_))),
+                "tick {tick} re-applied a device: {decisions:?}"
+            );
+            app.integrate_refresh(Some(0), false, false, false);
+            assert!(rx.try_recv().is_err(), "tick {tick} queued another write");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A device that drops off the bus and returns is re-applied; the device
+    /// that stayed attached is not written again.
+    #[test]
+    fn a_reconnect_reapplies_only_the_device_that_came_back() {
+        let dir = temp_dir("launch-reconnect-one");
+        let mut app = AppState::new_at(dir.clone());
+        let (_, k95_colour) = saved_profiles_for_both(&mut app);
+        app.integrate_refresh(Some(0), true, true, false);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_all_launch_applies(&mut app, &tx);
+        let (sensei, k95) = queued_applies(&rx);
+        assert_eq!(sensei.len(), 1);
+        assert_eq!(k95.len(), 1);
+
+        // Keyboard unplugged: the refresh sees only the mouse.
+        app.inventory
+            .devices
+            .retain(|row| row.model != Model::K95Platinum);
+        app.integrate_refresh(Some(0), false, false, true);
+        // Keyboard replugged with the same identity: only it is a return.
+        push_test_device(&mut app, Model::K95Platinum);
+        app.integrate_refresh(Some(0), false, false, true);
+
+        run_all_launch_applies(&mut app, &tx);
+        let (sensei, k95) = queued_applies(&rx);
+        assert!(
+            sensei.is_empty(),
+            "the mouse never left and must not be re-sent"
+        );
+        assert_eq!(k95, vec![k95_colour], "the returning keyboard reapplies");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Requirement 3 + 4: re-selecting a device that was already applied sends
+    /// nothing, while the window keeps each device's own sent claim.
+    #[test]
+    fn selecting_an_applied_device_does_not_send_again_and_keeps_its_own_claim() {
+        let dir = temp_dir("launch-reselect-applied");
+        let mut app = AppState::new_at(dir.clone());
+        let (mouse_logo, k95_colour) = saved_profiles_for_both(&mut app);
+        app.integrate_refresh(Some(0), true, true, false);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_and_complete_launch_applies(&mut app, &tx);
+        let (sensei, k95) = queued_applies(&rx);
+        assert_eq!(sensei.len(), 1);
+        assert_eq!(k95, vec![k95_colour]);
+        assert_eq!(sensei[0].logo, mouse_logo);
+        assert_eq!(
+            app.colour_claim(),
+            ColourClaim::SentMatchesStaged,
+            "the selected mouse was sent and must say so"
+        );
+
+        // Click the keyboard: it was sent too, so its own claim is honest and
+        // no second write is queued.
+        assert!(!app.select_device_index(Some(1)));
+        assert_eq!(app.selected_model(), Some(Model::K95Platinum));
+        assert_eq!(app.keyboard, k95_colour);
+        assert_eq!(app.colour_claim(), ColourClaim::SentMatchesStaged);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Skip(_)
+        ));
+        assert!(rx.try_recv().is_err(), "re-selection must not re-send");
+
+        // Back to the mouse: its own claim survives the round trip.
+        assert!(!app.select_device_index(Some(0)));
+        assert_eq!(app.selected_model(), Some(Model::Sensei310));
+        assert_eq!(app.colour_claim(), ColourClaim::SentMatchesStaged);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Skip(_)
+        ));
+        assert!(rx.try_recv().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Unsaved edits must survive both the launch decision and a refresh.
     #[test]
     fn dirty_edits_are_never_overwritten_by_the_launch_apply() {
@@ -7473,7 +7963,7 @@ mod tests {
         app.inventory.devices.clear();
         app.integrate_refresh(None, true, true, true);
         assert_eq!(app.selected, None);
-        assert!(app.last_applied.is_none());
+        assert!(app.selected_applied().is_none());
         assert!(app.keyboard == colour, "the staged profile is retained");
 
         // Replug: the same model/serial is enumerated again and selected.
@@ -7634,7 +8124,10 @@ mod tests {
             "the error must name the file, got {error:?}"
         );
         // The applied state is still recorded, so the window can be honest.
-        assert!(matches!(app.last_applied, Some(Applied::K95(c)) if c == colour));
+        assert!(matches!(
+            app.selected_applied(),
+            Some(Applied::K95(c)) if *c == colour
+        ));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
