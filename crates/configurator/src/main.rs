@@ -759,9 +759,12 @@ impl AppState {
     ///
     /// The transport never acknowledges writes, so the only safe gate is an
     /// applied Sensei transaction (including a standalone button-map write).
+    /// `acknowledged` is the window's `save-ack`, which only the save
+    /// confirmation sets: the bar itself has no save control that can queue a
+    /// write, and opening the confirmation grants nothing.
     fn save_block_reason(&self, acknowledged: bool) -> Option<&'static str> {
         if !acknowledged {
-            Some("Tick the save acknowledgement before writing the mouse's flash.")
+            Some("Confirm the save to the mouse before writing its flash.")
         } else if !matches!(
             self.selected_applied(),
             Some(Applied::Sensei(_) | Applied::SenseiButtons)
@@ -3231,6 +3234,37 @@ fn apply_remap_actions(
     push_remap_state(ui, state);
 }
 
+/// The one gate a flash save passes through.
+///
+/// `acknowledged` is the window's `save-ack`, set only when the owner confirms
+/// the save popover; the Rust refusal path is unchanged, so no acknowledgement
+/// or no completed Sensei apply still means nothing is queued. On success
+/// exactly one `SenseiSave` command reaches the worker, and the window must
+/// wait for it (`busy`).
+fn queue_sensei_save(
+    state: &mut AppState,
+    acknowledged: bool,
+    path: Option<String>,
+    save_tx: &SyncSender<Command>,
+    save_counter: &AtomicU64,
+) -> Result<(), String> {
+    if let Some(reason) = state.save_block_reason(acknowledged) {
+        return Err(reason.to_string());
+    }
+    let Some(path) = path else {
+        return Err("No writable control collection.".to_string());
+    };
+    match save_tx.try_send(Command::SenseiSave { path }) {
+        Ok(()) => {
+            save_counter.fetch_add(1, Ordering::Relaxed);
+            state.busy = true;
+            Ok(())
+        }
+        Err(TrySendError::Full(_)) => Err("Worker busy; save not queued.".to_string()),
+        Err(TrySendError::Disconnected(_)) => Err("Device worker stopped.".to_string()),
+    }
+}
+
 fn install_callbacks(
     ui: &AppWindow,
     state: &Arc<Mutex<AppState>>,
@@ -3668,29 +3702,17 @@ fn install_callbacks(
             return;
         };
         let mut state = save_state.lock().unwrap();
-        if let Some(reason) = state.save_block_reason(ui.get_save_ack()) {
-            ui.set_status(reason.into());
-            return;
-        }
-        let Some(path) = state.control_path() else {
-            ui.set_status("No writable control collection.".into());
-            return;
-        };
-        match save_tx.try_send(Command::SenseiSave { path }) {
+        // The confirmation sets save-ack immediately before invoking this, so
+        // the gate below is the same one the old checkbox fed.
+        let acknowledged = ui.get_save_ack();
+        let path = state.control_path();
+        match queue_sensei_save(&mut state, acknowledged, path, &save_tx, &save_counter) {
             Ok(()) => {
-                save_counter.fetch_add(1, Ordering::Relaxed);
-                state.busy = true;
-                // One tick authorises one flash write. A failed queue attempt
-                // keeps the tick so the user can retry deliberately.
+                // One confirmation authorises one flash write.
                 ui.set_save_ack(false);
                 ui.set_status("Save queued: this writes flash and cannot be undone.".into());
             }
-            Err(TrySendError::Full(_)) => {
-                ui.set_status("Worker busy; save not queued.".into());
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                ui.set_status("Device worker stopped.".into());
-            }
+            Err(reason) => ui.set_status(reason.into()),
         }
     });
 
@@ -7022,7 +7044,7 @@ mod tests {
         select_device(&mut app, Model::Sensei310);
         assert_eq!(
             app.save_block_reason(false),
-            Some("Tick the save acknowledgement before writing the mouse's flash.")
+            Some("Confirm the save to the mouse before writing its flash.")
         );
         assert_eq!(
             app.save_block_reason(true),
@@ -7040,6 +7062,104 @@ mod tests {
             app.save_block_reason(true),
             Some("Apply the mouse settings before saving to flash.")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_mouse_palette_targets_the_selected_part() {
+        let dir = temp_dir("mouse-palette-target");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let logo = Rgb::new(12, 200, 40);
+        let wheel = Rgb::new(240, 60, 12);
+        let wheel_before = app.wheel;
+
+        // The card is on LOGO, which is palette-target 1. The palette's pick
+        // and save both go through that target, exactly as the card forwards
+        // it, so a pick writes the logo and a save stores the logo colour.
+        let logo_target = ColorTarget::from_index(1).expect("1 selects the logo");
+        app.set_color(logo_target, logo);
+        app.dirty = true;
+        assert_eq!(app.color(logo_target), logo);
+        app.save_palette_color(Model::Sensei310, app.color(logo_target))
+            .unwrap();
+        assert_eq!(app.profiles.palette(Model::Sensei310), &[logo][..]);
+        assert_eq!(
+            app.wheel, wheel_before,
+            "editing the logo must not touch the wheel"
+        );
+
+        // Clicking the wheel on the mouse switches the same card and the same
+        // palette to WHEEL (palette-target 2): the next save stores the wheel
+        // colour, while the logo colour is preserved.
+        let wheel_target = ColorTarget::from_index(2).expect("2 selects the wheel");
+        app.set_color(wheel_target, wheel);
+        assert_eq!(app.color(wheel_target), wheel);
+        assert_eq!(app.color(logo_target), logo, "the logo colour must survive");
+        app.save_palette_color(Model::Sensei310, app.color(wheel_target))
+            .unwrap();
+        assert_eq!(app.profiles.palette(Model::Sensei310), &[logo, wheel][..]);
+
+        // These ids are the window's palette-target contract: 3 is the
+        // keyboard's own palette, which the mouse page never selects.
+        assert_eq!(ColorTarget::from_index(3), Some(ColorTarget::Keyboard));
+        assert_eq!(ColorTarget::from_index(0), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_save_confirmation_is_the_acknowledgement() {
+        let dir = temp_dir("save-confirmation");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let counter = AtomicU64::new(0);
+        let path = app
+            .control_path()
+            .expect("the test device has a writable collection");
+
+        // Before the confirmation the window has not acknowledged anything:
+        // the callback is refused and the worker sees no command at all.
+        let refusal = queue_sensei_save(&mut app, false, Some(path.clone()), &tx, &counter)
+            .expect_err("an unconfirmed save must be refused");
+        assert!(
+            refusal.contains("Confirm"),
+            "the refusal must name the confirmation, got {refusal:?}"
+        );
+        assert!(
+            matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "nothing may be queued before the confirmation"
+        );
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
+
+        // A completed apply makes the bar's control available, but the
+        // confirmation is still what authorises the write.
+        let settings = app.sensei_settings();
+        app.device_applied
+            .insert(Model::Sensei310, Applied::Sensei(settings));
+        let refusal = queue_sensei_save(&mut app, false, Some(path.clone()), &tx, &counter)
+            .expect_err("an applied mouse still needs the confirmation");
+        assert!(refusal.contains("Confirm"), "got {refusal:?}");
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+
+        // Confirming sets save-ack and invokes save-to-device: exactly one
+        // SenseiSave reaches the worker, and the window waits for it.
+        queue_sensei_save(&mut app, true, Some(path.clone()), &tx, &counter)
+            .expect("a confirmed save queues on the worker");
+        match rx.try_recv() {
+            Ok(Command::SenseiSave { path: queued }) => assert_eq!(queued, path),
+            Ok(_) => panic!("the save callback queued a different command"),
+            Err(error) => panic!("the confirmed save queued nothing: {error}"),
+        }
+        assert!(
+            matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the confirmation must queue exactly one save"
+        );
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        assert!(app.busy, "the window must wait for the worker's answer");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
