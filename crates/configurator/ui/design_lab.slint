@@ -1,0 +1,1406 @@
+// Design lab: a standalone, scrollable gallery of component specimens.
+// Opened with `--design-lab`; the normal configurator never imports this file.
+//
+// Every specimen is painted with Slint primitives only (rectangles, borders,
+// linear/radial/conic gradients, text) so the software renderer reproduces it
+// exactly. Reference the IDs (C01, B01, ...) when choosing a direction.
+//
+// Geometry is intentional: each specimen sits on a fixed 1200px-wide page and
+// cards place their contents at absolute coordinates. That keeps the design
+// stable in the software renderer and avoids layout-stretch surprises.
+
+export global Lab {
+    out property <color> canvas: #040507;
+    out property <color> canvas-2: #07090d;
+    out property <color> panel: #0c1015;
+    out property <color> panel-2: #11151c;
+    out property <color> panel-3: #171c25;
+    out property <color> line: #222a35;
+    out property <color> line-soft: #161b23;
+    out property <color> line-hot: #39434f;
+    out property <color> text: #eff2f6;
+    out property <color> muted: #99a3b0;
+    out property <color> dim: #626c79;
+    out property <color> faint: #3d4652;
+    out property <color> hairline: #ffffff0d;
+
+    out property <color> ice: #4fd8ff;
+    out property <color> violet: #a78bfa;
+    out property <color> lime: #b8f24a;
+    out property <color> amber: #ffb257;
+    out property <color> coral: #ff6b74;
+    out property <color> magenta: #ff5cb8;
+
+    out property <brush> surface-1: @linear-gradient(158deg, #0f141b 0%, #0a0e14 58%, #080b10 100%);
+    out property <brush> surface-2: @linear-gradient(158deg, #151a22 0%, #10141b 55%, #0b0e13 100%);
+    out property <brush> surface-3: @linear-gradient(158deg, #1b2029 0%, #141922 55%, #0e1218 100%);
+    out property <brush> well: @linear-gradient(180deg, #05070a 0%, #080b10 55%, #0a0e13 100%);
+}
+
+component T inherits Text {
+    height: 12px;
+    vertical-alignment: center;
+    color: Lab.muted;
+    font-size: 9px;
+}
+
+component Dot inherits Rectangle {
+    in property <color> tint: Lab.lime;
+    in property <length> dot-size: 6px;
+    width: root.dot-size;
+    height: root.dot-size;
+    border-radius: root.dot-size / 2;
+    background: root.tint;
+}
+
+component MouseGlyph inherits Rectangle {
+    in property <color> tint: Lab.muted;
+    width: 16px;
+    height: 22px;
+    background: transparent;
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 8px;
+        border-width: 1.5px;
+        border-color: root.tint;
+        background: transparent;
+    }
+    Rectangle { x: parent.width / 2 - 1px; y: 4px; width: 2px; height: 5px; border-radius: 1px; background: root.tint; }
+    Rectangle { x: 1px; y: 11px; width: parent.width - 2px; height: 1px; background: root.tint; opacity: 0.35; }
+}
+
+component SliderGlyph inherits Rectangle {
+    in property <color> tint: Lab.muted;
+    width: 16px;
+    height: 14px;
+    background: transparent;
+    for row in 3 : Rectangle {
+        y: 2px + row * 5px;
+        x: 0;
+        width: 16px;
+        height: 1.5px;
+        border-radius: 1px;
+        background: root.tint;
+        opacity: 0.8;
+    }
+    Rectangle { x: 10px; y: 0px; width: 4px; height: 4px; border-radius: 2px; background: root.tint; }
+    Rectangle { x: 3px; y: 5px; width: 4px; height: 4px; border-radius: 2px; background: root.tint; }
+    Rectangle { x: 8px; y: 10px; width: 4px; height: 4px; border-radius: 2px; background: root.tint; }
+}
+
+component SearchGlyph inherits Rectangle {
+    in property <color> tint: Lab.muted;
+    width: 14px;
+    height: 14px;
+    background: transparent;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 9px;
+        height: 9px;
+        border-radius: 5px;
+        border-width: 1.5px;
+        border-color: root.tint;
+        background: transparent;
+    }
+    Rectangle {
+        x: 9px;
+        y: 9px;
+        width: 6px;
+        height: 1.5px;
+        background: root.tint;
+        transform-rotation: 45deg;
+    }
+}
+
+component PlusGlyph inherits Rectangle {
+    in property <color> tint: Lab.muted;
+    in property <bool> minus: false;
+    width: 12px;
+    height: 12px;
+    background: transparent;
+    Rectangle { x: 1px; y: parent.height / 2 - 0.75px; width: parent.width - 2px; height: 1.5px; border-radius: 1px; background: root.tint; }
+    Rectangle { visible: !root.minus; x: parent.width / 2 - 0.75px; y: 1px; width: 1.5px; height: parent.height - 2px; border-radius: 1px; background: root.tint; }
+}
+
+component CheckGlyph inherits Text {
+    in property <color> tint: Lab.lime;
+    text: "\u{2713}";
+    color: root.tint;
+    font-size: 11px;
+    font-weight: 700;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// Specimen caption above a fixed-size stage. The sample itself is placed by
+// the caller at a known x/y, so it never depends on layout stretch.
+component LabTile inherits Rectangle {
+    in property <string> id;
+    in property <string> name;
+    in property <string> note: "";
+    in property <color> accent: Lab.ice;
+    in property <length> stage-height: 152px;
+    width: 389.33px;
+    height: 26px + root.stage-height;
+    background: transparent;
+
+    Rectangle { x: 0; y: 14px; width: 2px; height: 9px; border-radius: 1px; background: root.accent; }
+    T { x: 10px; y: 9px; width: 40px; text: root.id; color: #d3dae3; font-weight: 700; letter-spacing: 0.8px; }
+    T { x: 52px; y: 9px; width: 116px; text: root.name; color: Lab.dim; font-size: 10px; }
+    T { x: parent.width - 128px; y: 9px; width: 128px; text: root.note; color: Lab.dim; font-size: 8px; letter-spacing: 0.5px; horizontal-alignment: right; }
+
+    Rectangle {
+        x: 0;
+        y: 26px;
+        width: 100%;
+        height: root.stage-height;
+        background: transparent;
+        @children
+    }
+}
+
+component SectionHead inherits Rectangle {
+    in property <string> index;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> range;
+    height: 34px;
+    background: transparent;
+    T { x: 0; y: 4px; width: 24px; text: root.index; color: Lab.faint; font-weight: 700; letter-spacing: 1px; }
+    T { x: 32px; y: 1px; width: 460px; height: 17px; text: root.title; color: Lab.text; font-size: 15px; font-weight: 600; }
+    T { x: 32px; y: 19px; width: 640px; height: 12px; text: root.detail; color: Lab.dim; font-size: 10px; }
+    T { x: parent.width - 170px; y: 10px; width: 170px; text: root.range; color: Lab.faint; font-size: 9px; font-weight: 600; letter-spacing: 1.2px; horizontal-alignment: right; }
+    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: Lab.line-soft; }
+}
+
+component Section inherits VerticalLayout {
+    in property <string> index;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> range;
+    spacing: 16px;
+    alignment: start;
+    SectionHead {
+        index: root.index;
+        title: root.title;
+        detail: root.detail;
+        range: root.range;
+    }
+    @children
+}
+
+// ── C01-C12 · colour and setting cards ───────────────────────────────────────
+
+component CardC01 inherits Rectangle {
+    background: Lab.surface-1;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: #202833;
+    Rectangle { x: 14px; y: 1px; width: parent.width - 28px; height: 1px; background: #ffffff10; }
+    T { x: 16px; y: 12px; width: 120px; text: "LOGO"; color: Lab.muted; font-weight: 700; letter-spacing: 1.3px; }
+    T { x: 16px; y: 26px; width: 190px; text: "Wheel ring · slot 01"; color: Lab.dim; font-size: 9px; }
+    T { x: parent.width - 116px; y: 11px; width: 100px; text: "#22E6FF"; color: Lab.ice; font-size: 11px; font-weight: 600; horizontal-alignment: right; }
+    T { x: parent.width - 116px; y: 26px; width: 100px; text: "ICE BLUE"; color: Lab.dim; font-size: 8.5px; letter-spacing: 1px; horizontal-alignment: right; }
+    Rectangle {
+        x: 16px;
+        y: 54px;
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: Lab.ice;
+        background: #4fd8ff12;
+        Rectangle { x: 4px; y: 4px; width: 22px; height: 22px; border-radius: 6px; background: @linear-gradient(150deg, #9af0ff 0%, #22c8e6 100%); }
+    }
+    for swatch[i] in [#a78bfa, #b8f24a, #ffb257, #ff6b74] : Rectangle {
+        x: 58px + i * 42px;
+        y: 54px;
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: #ffffff14;
+        background: swatch;
+    }
+    Rectangle {
+        x: 226px;
+        y: 54px;
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: #ffffff17;
+        background: transparent;
+        Text { text: "+"; color: Lab.dim; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    T { x: 16px; y: 98px; width: 180px; text: "Last used · Quantum"; color: Lab.faint; font-size: 9px; }
+    T { x: parent.width - 196px; y: 98px; width: 180px; text: "RGB 34 · 230 · 255"; color: Lab.faint; font-size: 9px; horizontal-alignment: right; }
+    T { x: 16px; y: 130px; width: 160px; text: "5 PRESET SLOTS"; color: Lab.faint; font-size: 8px; font-weight: 600; letter-spacing: 1.1px; }
+    T { x: 180px; y: 130px; width: 193px; text: "Click a swatch to stage"; color: Lab.dim; font-size: 8.5px; horizontal-alignment: right; }
+}
+
+component CardC02 inherits Rectangle {
+    background: Lab.surface-2;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: #2b2439;
+    Rectangle { x: 16px; y: 1px; width: parent.width - 32px; height: 1px; background: #a78bfa14; }
+    T { x: 16px; y: 12px; width: 140px; text: "COLOUR"; color: Lab.muted; font-weight: 700; letter-spacing: 1.3px; }
+    T { x: parent.width - 100px; y: 12px; width: 84px; text: "2 LIGHTS"; color: Lab.faint; font-size: 8px; font-weight: 600; letter-spacing: 1px; horizontal-alignment: right; }
+    Rectangle {
+        x: 12px;
+        y: 34px;
+        width: parent.width - 24px;
+        height: 44px;
+        border-radius: 9px;
+        background: #a78bfa10;
+        Rectangle { x: 0; y: 0; width: 2px; height: parent.height; background: Lab.violet; }
+        Rectangle { x: 16px; y: 17px; width: 10px; height: 10px; border-radius: 5px; background: Lab.ice; }
+        T { x: 36px; y: 16px; width: 56px; text: "LOGO"; color: Lab.muted; font-weight: 700; letter-spacing: 0.9px; }
+        T { x: 100px; y: 15px; width: 110px; height: 14px; text: "#22E6FF"; color: Lab.text; font-size: 10.5px; font-weight: 600; }
+        T { x: parent.width - 64px; y: 16px; width: 48px; text: "EDIT"; color: Lab.violet; font-size: 8px; font-weight: 700; letter-spacing: 0.8px; horizontal-alignment: right; }
+    }
+    Rectangle {
+        x: 12px;
+        y: 84px;
+        width: parent.width - 24px;
+        height: 44px;
+        border-radius: 9px;
+        background: #0a0c11;
+        border-width: 1px;
+        border-color: #1b2029;
+        Rectangle { x: 16px; y: 17px; width: 10px; height: 10px; border-radius: 5px; background: Lab.violet; }
+        T { x: 36px; y: 16px; width: 56px; text: "WHEEL"; color: Lab.muted; font-weight: 700; letter-spacing: 0.9px; }
+        T { x: 100px; y: 15px; width: 110px; height: 14px; text: "#A78BFA"; color: Lab.text; font-size: 10.5px; font-weight: 600; }
+        T { x: parent.width - 64px; y: 16px; width: 48px; text: "EDIT"; color: Lab.dim; font-size: 8px; font-weight: 700; letter-spacing: 0.8px; horizontal-alignment: right; }
+    }
+    T { x: 16px; y: 138px; width: 360px; text: "Selection is the lit row, never a coloured outline."; color: Lab.faint; font-size: 8px; }
+}
+
+component CardC03 inherits Rectangle {
+    background: Lab.well;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #232b20;
+    Rectangle { x: 12px; y: 1px; width: parent.width - 24px; height: 1px; background: #b8f24a10; }
+    T { x: 16px; y: 12px; width: 160px; text: "KEYBOARD"; color: Lab.muted; font-weight: 700; letter-spacing: 1.3px; }
+    T { x: parent.width - 116px; y: 11px; width: 100px; text: "#B8F24A"; color: Lab.lime; font-size: 10.5px; font-weight: 600; horizontal-alignment: right; }
+    Rectangle {
+        x: 16px;
+        y: 40px;
+        width: parent.width - 32px;
+        height: 28px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: #ffffff12;
+        background: @linear-gradient(90deg, #05070a 0%, #14300c 18%, #4f8a16 48%, #8fd12e 72%, #b8f24a 100%);
+        Rectangle { x: parent.width * 0.68 - 8px; y: parent.height / 2 - 11px; width: 16px; height: 22px; border-radius: 8px; background: #f4ffe0; border-width: 2px; border-color: #0a0e08; }
+    }
+    T { x: 16px; y: 80px; width: 56px; text: "HUE 78°"; color: Lab.dim; font-size: 8.5px; letter-spacing: 0.7px; }
+    T { x: 76px; y: 80px; width: 56px; text: "SAT 96"; color: Lab.dim; font-size: 8.5px; letter-spacing: 0.7px; }
+    T { x: 136px; y: 80px; width: 56px; text: "VAL 95"; color: Lab.dim; font-size: 8.5px; letter-spacing: 0.7px; }
+    T { x: parent.width - 140px; y: 80px; width: 124px; text: "DRAG TO SCULPT"; color: Lab.lime; font-size: 8px; font-weight: 700; letter-spacing: 1px; horizontal-alignment: right; }
+    T { x: 16px; y: 132px; width: 360px; text: "One gradient, no seam. The knob is the only chrome."; color: Lab.faint; font-size: 8px; }
+}
+
+component CardC04 inherits Rectangle {
+    background: @linear-gradient(158deg, #181410 0%, #0e1015 58%, #090b0f 100%);
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #2a251c;
+    Rectangle { x: 12px; y: 1px; width: parent.width - 24px; height: 1px; background: #ffb25718; }
+    Rectangle {
+        x: 18px;
+        y: 46px;
+        width: 56px;
+        height: 54px;
+        border-radius: 9px;
+        background: @linear-gradient(180deg, #2b313b 0%, #1d222a 52%, #14181e 100%);
+        border-width: 1px;
+        border-color: #3b434f;
+        Rectangle { x: 8px; y: 1px; width: parent.width - 16px; height: 1px; background: #ffffff1c; }
+        Rectangle { x: 8px; y: parent.height - 3px; width: parent.width - 16px; height: 2px; border-radius: 1px; background: #ffb25788; }
+        Text { text: "W"; color: #e7c79f; font-size: 18px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    Rectangle { x: 13px; y: 106px; width: 66px; height: 3px; border-radius: 2px; background: @linear-gradient(90deg, transparent 0%, #ffb257aa 50%, transparent 100%); }
+    T { x: 96px; y: 16px; width: 200px; text: "KEY LIGHTING"; color: Lab.muted; font-size: 8.5px; font-weight: 700; letter-spacing: 1.3px; }
+    T { x: 96px; y: 32px; width: 220px; height: 22px; text: "Amber"; color: Lab.text; font-size: 16px; font-weight: 600; }
+    T { x: 96px; y: 58px; width: 240px; text: "55% · static wash"; color: Lab.dim; font-size: 9.5px; }
+    Rectangle {
+        x: 96px;
+        y: 84px;
+        width: 58px;
+        height: 20px;
+        border-radius: 5px;
+        background: #ffb25718;
+        border-width: 1px;
+        border-color: #ffb25738;
+        Text { text: "STATIC"; color: Lab.amber; font-size: 7.5px; font-weight: 700; letter-spacing: 0.9px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    Rectangle {
+        x: 160px;
+        y: 84px;
+        width: 64px;
+        height: 20px;
+        border-radius: 5px;
+        background: transparent;
+        border-width: 1px;
+        border-color: #ffffff12;
+        Text { text: "REACTIVE"; color: Lab.dim; font-size: 7.5px; font-weight: 700; letter-spacing: 0.9px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    T { x: 18px; y: 132px; width: 340px; text: "Keycap hero · underglow painted, never a blur."; color: Lab.faint; font-size: 8px; }
+}
+
+component CardC05 inherits Rectangle {
+    background: Lab.surface-1;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #212832;
+    T { x: 16px; y: 12px; width: 160px; text: "SAVED SWATCHES"; color: Lab.muted; font-size: 8.5px; font-weight: 700; letter-spacing: 1.2px; }
+    T { x: parent.width - 76px; y: 12px; width: 60px; text: "10 / 10"; color: Lab.faint; font-size: 8px; horizontal-alignment: right; }
+    Rectangle {
+        x: 16px;
+        y: 38px;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: Lab.ice;
+        background: #4fd8ff10;
+        Rectangle { x: 4px; y: 4px; width: 12px; height: 12px; border-radius: 3px; background: Lab.ice; }
+    }
+    for swatch[i] in [#a78bfa, #b8f24a, #ffb257, #ff6b74] : Rectangle {
+        x: 48px + i * 30px;
+        y: 38px;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #ffffff12;
+        background: swatch;
+    }
+    for swatch[i] in [#ff5cb8, #79e6c4, #ffd166, #7aa2ff, #e58cff] : Rectangle {
+        x: 16px + i * 30px;
+        y: 68px;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #ffffff10;
+        background: swatch;
+    }
+    Rectangle { x: 186px; y: 40px; width: 1px; height: 54px; background: #ffffff0d; }
+    T { x: 202px; y: 40px; width: 100px; text: "PROFILE"; color: Lab.faint; font-size: 8px; font-weight: 600; letter-spacing: 1.1px; }
+    T { x: 202px; y: 54px; width: 150px; height: 18px; text: "Quantum"; color: Lab.text; font-size: 13px; font-weight: 600; }
+    T { x: 202px; y: 76px; width: 150px; text: "4 colours · K95"; color: Lab.dim; font-size: 8.5px; }
+    T { x: 16px; y: 130px; width: 350px; text: "Rows stay neutral; the selected swatch lifts with a ring."; color: Lab.faint; font-size: 8px; }
+}
+
+component CardC06 inherits Rectangle {
+    background: Lab.surface-2;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: #2a2540;
+    Rectangle { x: 16px; y: 1px; width: parent.width - 32px; height: 1px; background: #a78bfa18; }
+    T { x: 16px; y: 12px; width: 120px; text: "PROFILE"; color: Lab.violet; font-size: 8px; font-weight: 700; letter-spacing: 1.4px; }
+    T { x: 16px; y: 26px; width: 220px; height: 22px; text: "Quantum"; color: Lab.text; font-size: 17px; font-weight: 600; }
+    T { x: 16px; y: 52px; width: 230px; text: "K95 PLATINUM · 4 COLOURS"; color: Lab.dim; font-size: 8px; letter-spacing: 0.8px; }
+    Rectangle {
+        x: parent.width - 86px;
+        y: 16px;
+        width: 70px;
+        height: 22px;
+        border-radius: 11px;
+        background: #a78bfa16;
+        border-width: 1px;
+        border-color: #a78bfa3d;
+        Dot { x: 9px; y: 8px; dot-size: 4px; tint: Lab.violet; }
+        Text { x: 17px; y: 5px; width: 48px; height: 12px; text: "ACTIVE"; color: Lab.violet; font-size: 7.5px; font-weight: 700; letter-spacing: 0.8px; vertical-alignment: center; }
+    }
+    Rectangle { x: 16px; y: 88px; width: parent.width - 32px; height: 1px; background: #ffffff0a; }
+    for swatch[i] in [Lab.ice, Lab.violet, Lab.lime, Lab.amber] : Rectangle {
+        x: 16px + i * 18px;
+        y: 106px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: swatch;
+    }
+    T { x: 110px; y: 105px; width: 130px; text: "Edited 2h ago"; color: Lab.faint; font-size: 8.5px; }
+    T { x: parent.width - 70px; y: 105px; width: 54px; text: "LOAD"; color: Lab.violet; font-size: 8.5px; font-weight: 700; letter-spacing: 1px; horizontal-alignment: right; }
+}
+
+component CardC07 inherits Rectangle {
+    background: Lab.surface-1;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #232a33;
+    Rectangle { x: 12px; y: 1px; width: parent.width - 24px; height: 1px; background: #ffffff10; }
+    T { x: 16px; y: 14px; width: 100px; text: "DPI"; color: Lab.muted; font-size: 8.5px; font-weight: 700; letter-spacing: 1.4px; }
+    T { x: 16px; y: 26px; width: 130px; height: 38px; text: "800"; color: Lab.text; font-size: 32px; font-weight: 700; }
+    T { x: 92px; y: 48px; width: 30px; text: "DPI"; color: Lab.lime; font-size: 8px; font-weight: 700; letter-spacing: 1px; }
+    T { x: 16px; y: 70px; width: 140px; text: "Preset 2 of 4"; color: Lab.dim; font-size: 9px; }
+    T { x: 16px; y: 120px; width: 160px; text: "CLICK TO STAGE"; color: Lab.faint; font-size: 8px; font-weight: 600; letter-spacing: 1px; }
+    Rectangle { x: 176px; y: 18px; width: 1px; height: 116px; background: #ffffff0a; }
+    for label[i] in ["400", "800"] : Rectangle {
+        x: 196px + i * 84px;
+        y: 30px;
+        width: 76px;
+        height: 27px;
+        border-radius: 6px;
+        background: label == "800" ? #b8f24a12 : #0a0d12;
+        border-width: 1px;
+        border-color: label == "800" ? #b8f24a42 : #1c232c;
+        Text { text: label; color: label == "800" ? Lab.lime : Lab.dim; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    for label[i] in ["1600", "3200"] : Rectangle {
+        x: 196px + i * 84px;
+        y: 64px;
+        width: 76px;
+        height: 27px;
+        border-radius: 6px;
+        background: #0a0d12;
+        border-width: 1px;
+        border-color: #1c232c;
+        Text { text: label; color: Lab.dim; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    T { x: 196px; y: 104px; width: 160px; text: "800 / 1600 DPI"; color: Lab.faint; font-size: 8.5px; }
+}
+
+component CardC08 inherits Rectangle {
+    background: @linear-gradient(158deg, #0e1116 0%, #090b0f 100%);
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #242018;
+    Rectangle { x: 12px; y: 1px; width: parent.width - 24px; height: 1px; background: #ffb25712; }
+    T { x: 16px; y: 12px; width: 160px; text: "BRIGHTNESS"; color: Lab.muted; font-size: 8.5px; font-weight: 700; letter-spacing: 1.3px; }
+    T { x: parent.width - 72px; y: 10px; width: 56px; height: 18px; text: "55%"; color: Lab.amber; font-size: 13px; font-weight: 700; horizontal-alignment: right; }
+    for step in 10 : Rectangle {
+        x: 16px + step * 26px;
+        y: 42px;
+        width: 22px;
+        height: 26px;
+        border-radius: 3px;
+        background: step < 6 ? @linear-gradient(180deg, #ffc478 0%, #ffb257 55%, #d98b33 100%) : #171b22;
+        border-width: 1px;
+        border-color: step < 6 ? #ffd29b66 : #222933;
+    }
+    T { x: 16px; y: 76px; width: 20px; text: "0"; color: Lab.faint; font-size: 8px; }
+    T { x: 160px; y: 76px; width: 120px; text: "HOLD FN + ↑"; color: Lab.faint; font-size: 7.5px; letter-spacing: 0.8px; }
+    T { x: parent.width - 56px; y: 76px; width: 40px; text: "100"; color: Lab.faint; font-size: 8px; horizontal-alignment: right; }
+    T { x: 16px; y: 130px; width: 350px; text: "Segmented meter: the fill carries the accent, the card stays black."; color: Lab.faint; font-size: 8px; }
+}
+
+component CardC09 inherits Rectangle {
+    background: #07090c;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: #242b35;
+    Rectangle { x: 8px; y: 8px; width: 12px; height: 1px; background: #3c4654; }
+    Rectangle { x: 8px; y: 8px; width: 1px; height: 12px; background: #3c4654; }
+    Rectangle { x: parent.width - 20px; y: 8px; width: 12px; height: 1px; background: #3c4654; }
+    Rectangle { x: parent.width - 9px; y: 8px; width: 1px; height: 12px; background: #3c4654; }
+    Rectangle { x: 8px; y: parent.height - 9px; width: 12px; height: 1px; background: #3c4654; }
+    Rectangle { x: 8px; y: parent.height - 20px; width: 1px; height: 12px; background: #3c4654; }
+    Rectangle { x: parent.width - 20px; y: parent.height - 9px; width: 12px; height: 1px; background: #3c4654; }
+    Rectangle { x: parent.width - 9px; y: parent.height - 20px; width: 1px; height: 12px; background: #3c4654; }
+    MouseGlyph { x: parent.width / 2 - 8px; y: 28px; tint: #4a5462; }
+    T { x: parent.width / 2 - 90px; y: 54px; width: 180px; height: 16px; text: "No device selected"; color: Lab.muted; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+    T { x: parent.width / 2 - 120px; y: 72px; width: 240px; text: "Connect a supported peripheral to begin."; color: Lab.faint; font-size: 8.5px; horizontal-alignment: center; }
+    Rectangle {
+        x: parent.width / 2 - 44px;
+        y: 92px;
+        width: 88px;
+        height: 24px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #2c3541;
+        background: #0c1015;
+        Text { text: "SCAN USB"; color: Lab.dim; font-size: 8px; font-weight: 700; letter-spacing: 1.2px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    T { x: 16px; y: 130px; width: 350px; text: "State by surface and bracket; no accent anywhere."; color: Lab.faint; font-size: 8px; horizontal-alignment: right; }
+}
+
+component CardC10 inherits Rectangle {
+    background: Lab.surface-2;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #232b36;
+    Rectangle { x: 12px; y: 1px; width: parent.width - 24px; height: 1px; background: #4fd8ff14; }
+    T { x: 16px; y: 12px; width: 160px; text: "COLOUR MATCH"; color: Lab.muted; font-size: 8.5px; font-weight: 700; letter-spacing: 1.2px; }
+    Rectangle {
+        x: parent.width - 80px;
+        y: 10px;
+        width: 64px;
+        height: 18px;
+        border-radius: 4px;
+        background: #4fd8ff10;
+        Text { text: "ΔE 1.2"; color: Lab.ice; font-size: 8px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    Rectangle {
+        x: 16px;
+        y: 38px;
+        width: 156px;
+        height: 48px;
+        border-radius: 7px;
+        background: @linear-gradient(150deg, #23262b 0%, #14161a 100%);
+        border-width: 1px;
+        border-color: #33383f;
+    }
+    Rectangle {
+        x: 217px;
+        y: 38px;
+        width: 156px;
+        height: 48px;
+        border-radius: 7px;
+        background: @linear-gradient(150deg, #8ff0ff 0%, #22c8e6 100%);
+        border-width: 1px;
+        border-color: #a9f4ff;
+    }
+    Text { x: 188px; y: 54px; width: 14px; height: 16px; text: "→"; color: Lab.faint; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+    T { x: 16px; y: 92px; width: 156px; text: "BEFORE · #101318"; color: Lab.dim; font-size: 7.5px; letter-spacing: 0.6px; }
+    T { x: 217px; y: 92px; width: 156px; text: "AFTER · #22E6FF"; color: Lab.ice; font-size: 7.5px; letter-spacing: 0.6px; }
+    T { x: 16px; y: 130px; width: 350px; text: "Comparison sits on the surface, no badge rail."; color: Lab.faint; font-size: 8px; }
+}
+
+component CardC11 inherits Rectangle {
+    background: Lab.surface-1;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: #262129;
+    Rectangle { x: 14px; y: 1px; width: parent.width - 28px; height: 1px; background: #ff5cb814; }
+    Rectangle {
+        x: 18px;
+        y: 36px;
+        width: 88px;
+        height: 88px;
+        border-radius: 44px;
+        background: @conic-gradient(from 0deg, #ff5c5c 0deg, #ffd45c 60deg, #b8f24a 120deg, #4fd8ff 180deg, #a78bfa 240deg, #ff5cb8 300deg, #ff5c5c 360deg);
+        border-width: 1px;
+        border-color: #ffffff1a;
+        Rectangle {
+            x: 14px;
+            y: 14px;
+            width: 60px;
+            height: 60px;
+            border-radius: 30px;
+            background: @radial-gradient(circle at 23px 19px, #ffc2e3 0%, #ff5cb8 42%, #a32168 100%);
+            border-width: 1px;
+            border-color: #ffd6ec66;
+        }
+        Rectangle { x: 50px; y: 20px; width: 6px; height: 6px; border-radius: 3px; background: #ffffff; border-width: 1px; border-color: #1a0a12; }
+    }
+    T { x: 124px; y: 34px; width: 180px; text: "WHEEL LIGHT"; color: Lab.muted; font-size: 8px; font-weight: 700; letter-spacing: 1.3px; }
+    T { x: 124px; y: 48px; width: 220px; height: 20px; text: "#FF5CB8"; color: Lab.text; font-size: 16px; font-weight: 700; }
+    T { x: 124px; y: 72px; width: 230px; text: "Magenta · S 92 · V 100"; color: Lab.dim; font-size: 8.5px; }
+    T { x: 124px; y: 90px; width: 230px; text: "RGB 255 · 92 · 184"; color: Lab.faint; font-size: 7.5px; letter-spacing: 0.5px; }
+    T { x: 18px; y: 132px; width: 350px; text: "Conic hue ring with a painted lens; no image assets."; color: Lab.faint; font-size: 8px; }
+}
+
+component CardC12 inherits Rectangle {
+    background: Lab.surface-2;
+    border-radius: 20px;
+    border-width: 1px;
+    border-color: #252d37;
+    Rectangle { x: 20px; y: 1px; width: parent.width - 40px; height: 1px; background: #ffffff10; }
+    Rectangle {
+        x: 16px;
+        y: 59px;
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        background: #0a0d12;
+        border-width: 1px;
+        border-color: #242c36;
+        SliderGlyph { x: 9px; y: 10px; tint: Lab.lime; }
+    }
+    T { x: 62px; y: 58px; width: 180px; text: "POLLING RATE"; color: Lab.muted; font-size: 8.5px; font-weight: 700; letter-spacing: 1.2px; }
+    T { x: 62px; y: 73px; width: 160px; text: "Applied on save"; color: Lab.dim; font-size: 9px; }
+    Rectangle {
+        x: 208px;
+        y: 60px;
+        width: 165px;
+        height: 32px;
+        border-radius: 8px;
+        background: #0a0d12;
+        border-width: 1px;
+        border-color: #202730;
+        for option[i] in ["125", "500", "1000"] : Rectangle {
+            x: 3px + i * 53px;
+            y: 3px;
+            width: 51px;
+            height: 24px;
+            border-radius: 6px;
+            background: option == "1000" ? #b8f24a14 : transparent;
+            Text { text: option; color: option == "1000" ? Lab.lime : Lab.dim; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+    T { x: 16px; y: 128px; width: 350px; text: "Large radius, generous padding, one quiet workhorse row."; color: Lab.faint; font-size: 8px; }
+}
+
+export component DesignLabWindow inherits Window {
+    title: "Periferal design lab";
+    width: 1280px;
+    height: 900px;
+    background: Lab.canvas;
+
+    // "" shows the whole gallery; a group name (cards, buttons, tabs,
+    // headers, rows, inputs, badges, menus) shows only that section so it can
+    // be captured in one screen without scrolling.
+    in property <string> section: "";
+
+    VerticalLayout {
+        width: 1280px;
+        height: 900px;
+        alignment: stretch;
+
+        Rectangle {
+            height: 40px;
+            background: Lab.canvas-2;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Lab.line-soft; }
+            Rectangle { x: 24px; y: 16px; width: 7px; height: 7px; border-radius: 2px; background: Lab.ice; }
+            T { x: 40px; y: 14px; width: 120px; height: 13px; text: "PERIFERAL"; color: #cdd5df; font-size: 9px; font-weight: 700; letter-spacing: 2px; }
+            T { x: 148px; y: 14px; width: 10px; height: 13px; text: "/"; color: #333b46; font-size: 10px; }
+            T { x: 164px; y: 14px; width: 120px; height: 13px; text: "DESIGN LAB"; color: Lab.dim; font-size: 9px; font-weight: 600; letter-spacing: 1.6px; }
+            T { x: 1000px; y: 14px; width: 150px; height: 13px; text: "50 SPECIMENS"; color: Lab.dim; font-size: 8px; font-weight: 600; letter-spacing: 1.2px; horizontal-alignment: right; }
+            Rectangle { x: 1160px; y: 14px; width: 1px; height: 12px; background: #ffffff12; }
+            T { x: 1172px; y: 14px; width: 82px; height: 13px; text: "SOFTWARE"; color: Lab.faint; font-size: 8px; font-weight: 600; letter-spacing: 1.2px; horizontal-alignment: right; }
+        }
+
+        flick := Flickable {
+            width: 100%;
+            vertical-stretch: 1;
+            interactive: true;
+
+            VerticalLayout {
+                width: 1280px;
+                padding-left: 40px;
+                padding-right: 40px;
+                padding-top: root.section == "" ? 24px : 16px;
+                padding-bottom: root.section == "" ? 80px : 16px;
+                spacing: root.section == "" ? 34px : 0px;
+                alignment: start;
+
+                // Page header
+                if root.section == "" : Rectangle {
+                    height: 150px;
+                    background: transparent;
+                    T { x: 0; y: 10px; width: 400px; text: "COMPONENT GALLERY · REV 01"; color: Lab.ice; font-size: 8.5px; font-weight: 700; letter-spacing: 2px; }
+                    Text { x: 0; y: 26px; width: 700px; height: 40px; text: "Design lab"; color: Lab.text; font-size: 32px; font-weight: 700; letter-spacing: -0.4px; vertical-alignment: center; }
+                    T { x: 0; y: 74px; width: 820px; text: "Reference the ID when picking. Every specimen is drawn with Slint primitives and renders in the software renderer."; color: Lab.muted; font-size: 11px; }
+                    T { x: 0; y: 92px; width: 900px; text: "Near-black layered surfaces · hairline rims · one accent family per specimen · no ornamental gold."; color: Lab.dim; font-size: 9px; }
+                    T { x: 900px; y: 12px; width: 300px; text: "FIVE ACCENT FAMILIES"; color: Lab.faint; font-size: 8px; font-weight: 600; letter-spacing: 1.4px; horizontal-alignment: right; }
+                    Rectangle { x: 900px; y: 38px; width: 6px; height: 6px; border-radius: 3px; background: Lab.ice; }
+                    T { x: 910px; y: 35px; width: 34px; text: "ICE"; color: Lab.dim; font-size: 7.5px; font-weight: 600; letter-spacing: 0.7px; }
+                    Rectangle { x: 960px; y: 38px; width: 6px; height: 6px; border-radius: 3px; background: Lab.violet; }
+                    T { x: 970px; y: 35px; width: 46px; text: "VIOLET"; color: Lab.dim; font-size: 7.5px; font-weight: 600; letter-spacing: 0.7px; }
+                    Rectangle { x: 1032px; y: 38px; width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
+                    T { x: 1042px; y: 35px; width: 40px; text: "LIME"; color: Lab.dim; font-size: 7.5px; font-weight: 600; letter-spacing: 0.7px; }
+                    Rectangle { x: 1098px; y: 38px; width: 6px; height: 6px; border-radius: 3px; background: Lab.amber; }
+                    T { x: 1108px; y: 35px; width: 46px; text: "AMBER"; color: Lab.dim; font-size: 7.5px; font-weight: 600; letter-spacing: 0.7px; }
+                    Rectangle { x: 1170px; y: 38px; width: 6px; height: 6px; border-radius: 3px; background: Lab.magenta; }
+                    T { x: 1180px; y: 35px; width: 20px; text: "MAG"; color: Lab.dim; font-size: 7.5px; font-weight: 600; letter-spacing: 0.7px; }
+                    T { x: 900px; y: 56px; width: 300px; text: "1280 × 900 · SOFTWARE RENDERER"; color: Lab.faint; font-size: 7.5px; letter-spacing: 1px; horizontal-alignment: right; }
+                    Rectangle { x: 0; y: 149px; width: 100%; height: 1px; background: Lab.line-soft; }
+                }
+
+                // 01 · colour and setting cards
+                if root.section == "" || root.section == "cards" : Section {
+                    index: "01";
+                    title: "Surfaces & colour";
+                    detail: "Cards for staged colour, profiles, DPI and state.";
+                    range: "C01 – C12";
+                    Rectangle {
+                        height: 178px;
+                        background: transparent;
+                        LabTile { x: 0; id: "C01"; name: "Swatch strip"; note: "ICE · NO ACCENT BORDER"; accent: Lab.ice; CardC01 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 405.33px; id: "C02"; name: "Lit row stack"; note: "VIOLET · TINTED RIM"; accent: Lab.violet; CardC02 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 810.66px; id: "C03"; name: "Gradient ramp"; note: "LIME"; accent: Lab.lime; CardC03 { width: 389.33px; height: 152px; } }
+                    }
+                    Rectangle {
+                        height: 178px;
+                        background: transparent;
+                        LabTile { x: 0; id: "C04"; name: "Keycap hero"; note: "AMBER · SURFACE TONE"; accent: Lab.amber; CardC04 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 405.33px; id: "C05"; name: "Palette grid"; note: "NEUTRAL"; accent: Lab.ice; CardC05 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 810.66px; id: "C06"; name: "Profile card"; note: "VIOLET"; accent: Lab.violet; CardC06 { width: 389.33px; height: 152px; } }
+                    }
+                    Rectangle {
+                        height: 178px;
+                        background: transparent;
+                        LabTile { x: 0; id: "C07"; name: "DPI number"; note: "LIME"; accent: Lab.lime; CardC07 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 405.33px; id: "C08"; name: "Brightness blocks"; note: "AMBER"; accent: Lab.amber; CardC08 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 810.66px; id: "C09"; name: "Empty slot"; note: "NO ACCENT AT ALL"; accent: Lab.faint; CardC09 { width: 389.33px; height: 152px; } }
+                    }
+                    Rectangle {
+                        height: 178px;
+                        background: transparent;
+                        LabTile { x: 0; id: "C10"; name: "Swatch compare"; note: "ICE"; accent: Lab.ice; CardC10 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 405.33px; id: "C11"; name: "Colour lens"; note: "MAGENTA"; accent: Lab.magenta; CardC11 { width: 389.33px; height: 152px; } }
+                        LabTile { x: 810.66px; id: "C12"; name: "Setting row"; note: "LIME · LARGE RADIUS"; accent: Lab.lime; CardC12 { width: 389.33px; height: 152px; } }
+                    }
+                }
+
+                // 02 · buttons
+                if root.section == "" || root.section == "buttons" : Section {
+                    index: "02";
+                    title: "Buttons";
+                    detail: "Primary through disabled, with the state beside the rest state.";
+                    range: "B01 – B08";
+                    Rectangle {
+                        height: 144px;
+                        background: transparent;
+                        LabTile { x: 0; id: "B01"; name: "Primary"; note: "ICE · FILLED"; accent: Lab.ice; width: 288px; stage-height: 118px;
+                            T { x: 10px; y: 14px; width: 60px; text: "REST"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            T { x: 152px; y: 14px; width: 60px; text: "HOVER"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 10px; y: 30px; width: 126px; height: 38px; border-radius: 9px;
+                                background: @linear-gradient(180deg, #7fe9ff 0%, #3fcdea 48%, #1fa9cb 100%);
+                                border-width: 1px; border-color: #8df0ff;
+                                Rectangle { x: 10px; y: 1px; width: parent.width - 20px; height: 1px; background: #ffffff66; }
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Apply settings"; color: #04141b; font-size: 10.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                x: 152px; y: 30px; width: 126px; height: 38px; border-radius: 9px;
+                                background: @linear-gradient(180deg, #a6f2ff 0%, #5adcf7 48%, #2bbcdd 100%);
+                                border-width: 1px; border-color: #c2f8ff;
+                                Rectangle { x: 10px; y: 1px; width: parent.width - 20px; height: 1px; background: #ffffff99; }
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Apply settings"; color: #031015; font-size: 10.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 10px; y: 92px; width: 268px; text: "Dark ink on ice. No glow, only a hot 1px rim."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 304px; id: "B02"; name: "Secondary"; note: "VIOLET"; accent: Lab.violet; width: 288px; stage-height: 118px;
+                            T { x: 10px; y: 14px; width: 60px; text: "REST"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            T { x: 152px; y: 14px; width: 60px; text: "HOVER"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 10px; y: 30px; width: 126px; height: 38px; border-radius: 10px;
+                                background: #12161d; border-width: 1px; border-color: #2b3340;
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Save profile"; color: #cbc3ff; font-size: 10.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                x: 152px; y: 30px; width: 126px; height: 38px; border-radius: 10px;
+                                background: #1a1526; border-width: 1px; border-color: #a78bfa66;
+                                Rectangle { x: 12px; y: 18px; width: 4px; height: 4px; border-radius: 2px; background: Lab.violet; }
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Save profile"; color: #ddd3ff; font-size: 10.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 10px; y: 92px; width: 268px; text: "Quiet surface; the hover rim carries the accent."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 608px; id: "B03"; name: "Ghost"; note: "NEUTRAL"; accent: Lab.faint; width: 288px; stage-height: 118px;
+                            Rectangle { x: 6px; y: 4px; width: 276px; height: 78px; border-radius: 10px; background: #0b0e13; border-width: 1px; border-color: #1a2029; }
+                            T { x: 16px; y: 12px; width: 60px; text: "REST"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            T { x: 148px; y: 12px; width: 60px; text: "HOVER"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 16px; y: 30px; width: 120px; height: 34px; border-radius: 8px; background: transparent;
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Reset all"; color: Lab.dim; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                x: 148px; y: 30px; width: 120px; height: 34px; border-radius: 8px;
+                                background: #ffffff0c; border-width: 1px; border-color: #ffffff17;
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Reset all"; color: Lab.text; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 10px; y: 92px; width: 268px; text: "No fill at rest: hover is a surface lift, not colour."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 912px; id: "B04"; name: "Danger"; note: "CORAL"; accent: Lab.coral; width: 288px; stage-height: 118px;
+                            T { x: 10px; y: 14px; width: 60px; text: "REST"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            T { x: 152px; y: 14px; width: 60px; text: "HOVER"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 10px; y: 30px; width: 126px; height: 38px; border-radius: 9px;
+                                background: #2a1215; border-width: 1px; border-color: #5c2a2f;
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Remove profile"; color: #ff9aa0; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                x: 152px; y: 30px; width: 126px; height: 38px; border-radius: 9px;
+                                background: #341519; border-width: 1px; border-color: #ff6b7455;
+                                Text { x: 0; y: 0; width: 100%; height: 100%; text: "Remove profile"; color: #ffb8bc; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 10px; y: 92px; width: 268px; text: "Destructive reads in the ink, never in the card rim."; color: Lab.faint; font-size: 8px; }
+                        }
+                    }
+                    Rectangle {
+                        height: 144px;
+                        background: transparent;
+                        LabTile { x: 0; id: "B05"; name: "Disabled"; note: "NO ACCENT"; accent: Lab.faint; width: 288px; stage-height: 118px;
+                            T { x: 40px; y: 12px; width: 100px; text: "DISABLED"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 40px; y: 30px; width: 208px; height: 38px; border-radius: 9px;
+                                background: #101318; border-width: 1px; border-color: #1d232b;
+                                Rectangle { x: 24px; y: 15px; width: 8px; height: 7px; border-radius: 1px; background: #5d6672; }
+                                Rectangle { x: 25px; y: 10px; width: 6px; height: 6px; border-radius: 3px; border-width: 1px; border-color: #5d6672; background: transparent; }
+                                Text { x: 26px; y: 0; width: 150px; height: 38px; text: "Unavailable"; color: #5d6672; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 40px; y: 80px; width: 208px; text: "Waiting for APPLY to finish"; color: Lab.faint; font-size: 8px; horizontal-alignment: center; }
+                            T { x: 10px; y: 104px; width: 268px; text: "Muted surface + honest reason."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 304px; id: "B06"; name: "Icon"; note: "ICE · 36 / 26"; accent: Lab.ice; width: 288px; stage-height: 118px;
+                            T { x: 28px; y: 14px; width: 80px; text: "ICON BUTTONS"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 28px; y: 34px; width: 36px; height: 36px; border-radius: 10px;
+                                background: #12161d; border-width: 1px; border-color: #2a323d;
+                                PlusGlyph { x: 12px; y: 12px; tint: #b7c0cc; }
+                            }
+                            Rectangle {
+                                x: 76px; y: 34px; width: 36px; height: 36px; border-radius: 10px;
+                                background: #4fd8ff10; border-width: 1px; border-color: #4fd8ff66;
+                                PlusGlyph { x: 12px; y: 12px; tint: Lab.ice; }
+                            }
+                            Rectangle {
+                                x: 130px; y: 39px; width: 26px; height: 26px; border-radius: 7px;
+                                background: #0e1218; border-width: 1px; border-color: #242b34;
+                                Text { text: "⋯"; color: Lab.dim; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                x: 164px; y: 39px; width: 26px; height: 26px; border-radius: 7px;
+                                background: #0e1218; border-width: 1px; border-color: #242b34;
+                                Text { text: "×"; color: Lab.dim; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 218px; y: 44px; width: 60px; text: "hover"; color: Lab.faint; font-size: 8px; }
+                            T { x: 10px; y: 92px; width: 268px; text: "Square hit areas keep dense toolbars aligned."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 608px; id: "B07"; name: "Split"; note: "ICE · MENU SIDE"; accent: Lab.ice; width: 288px; stage-height: 118px;
+                            T { x: 44px; y: 12px; width: 200px; text: "SPLIT · RIGHT SIDE HOVER"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 44px; y: 30px; width: 200px; height: 38px; border-radius: 9px;
+                                background: #12161d; border-width: 1px; border-color: #2a3542;
+                                clip: true;
+                                Text { x: 14px; y: 0; width: 140px; height: 38px; text: "Save profile"; color: #d8dee6; font-size: 10px; font-weight: 600; vertical-alignment: center; }
+                                Rectangle { x: 166px; y: 8px; width: 1px; height: 22px; background: #ffffff12; }
+                                Rectangle { x: 167px; y: 0; width: 33px; height: 38px; border-radius: 0px; background: #4fd8ff10; }
+                                Text { x: 168px; y: 0; width: 32px; height: 38px; text: "▾"; color: Lab.ice; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 44px; y: 80px; width: 200px; text: "One control, two targets."; color: Lab.faint; font-size: 8px; horizontal-alignment: center; }
+                            T { x: 10px; y: 100px; width: 268px; text: "The chevron half owns the menu."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 912px; id: "B08"; name: "Pill"; note: "LIME"; accent: Lab.lime; width: 288px; stage-height: 118px;
+                            T { x: 10px; y: 14px; width: 60px; text: "REST"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            T { x: 152px; y: 14px; width: 60px; text: "HOVER"; color: Lab.faint; font-size: 7.5px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle {
+                                x: 10px; y: 34px; width: 126px; height: 30px; border-radius: 15px;
+                                background: #141a10; border-width: 1px; border-color: #2c3a1c;
+                                Rectangle { x: 12px; y: 12px; width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
+                                Text { x: 24px; y: 0; width: 74px; height: 30px; text: "Copy hex"; color: #cfe89a; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { x: 96px; y: 0; width: 24px; height: 30px; text: "⌘C"; color: Lab.faint; font-size: 8px; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                x: 152px; y: 34px; width: 126px; height: 30px; border-radius: 15px;
+                                background: #1a2213; border-width: 1px; border-color: #b8f24a44;
+                                Rectangle { x: 12px; y: 12px; width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
+                                Text { x: 24px; y: 0; width: 74px; height: 30px; text: "Copy hex"; color: #e2f7b4; font-size: 9.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { x: 96px; y: 0; width: 24px; height: 30px; text: "⌘C"; color: Lab.dim; font-size: 8px; vertical-alignment: center; }
+                            }
+                            T { x: 10px; y: 84px; width: 268px; text: "Pills are for one-shot actions, never for navigation."; color: Lab.faint; font-size: 8px; }
+                        }
+                    }
+                }
+
+                // 03 · tabs and segmented controls
+                if root.section == "" || root.section == "tabs" : Section {
+                    index: "03";
+                    title: "Tabs & segmented";
+                    detail: "Six ways to switch a panel without adding another border.";
+                    range: "T01 – T06";
+                    Rectangle {
+                        height: 126px;
+                        background: transparent;
+                        LabTile { x: 0; id: "T01"; name: "Underline tabs"; note: "ICE"; accent: Lab.ice; width: 389.33px; stage-height: 100px;
+                            T { x: 8px; y: 22px; width: 80px; text: "LIGHTING"; color: Lab.text; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+                            T { x: 112px; y: 22px; width: 80px; text: "BUTTONS"; color: Lab.dim; font-size: 9px; font-weight: 600; letter-spacing: 1px; }
+                            T { x: 216px; y: 22px; width: 80px; text: "MACROS"; color: Lab.dim; font-size: 9px; font-weight: 600; letter-spacing: 1px; }
+                            Rectangle { x: 8px; y: 42px; width: 76px; height: 2px; border-radius: 1px; background: Lab.ice; }
+                            Rectangle { x: 8px; y: 44px; width: 373px; height: 1px; background: #1a2028; }
+                        }
+                        LabTile { x: 405.33px; id: "T02"; name: "Segmented"; note: "VIOLET"; accent: Lab.violet; width: 389.33px; stage-height: 100px;
+                            Rectangle {
+                                x: 8px; y: 22px; width: 373px; height: 40px; border-radius: 10px;
+                                background: #0a0d11; border-width: 1px; border-color: #1e252e;
+                                Rectangle {
+                                    x: 3px; y: 3px; width: 121px; height: 32px; border-radius: 7px;
+                                    background: #1d2230; border-width: 1px; border-color: #343d4c;
+                                    Text { text: "COLOUR"; color: Lab.violet; font-size: 9px; font-weight: 700; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                Text { x: 127px; y: 3px; width: 119px; height: 32px; text: "BUTTONS"; color: Lab.dim; font-size: 9px; font-weight: 600; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { x: 250px; y: 3px; width: 119px; height: 32px; text: "MACROS"; color: Lab.dim; font-size: 9px; font-weight: 600; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 8px; y: 74px; width: 360px; text: "Raised active cell; no accent on the container."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 810.66px; id: "T03"; name: "Pill tabs"; note: "LIME"; accent: Lab.lime; width: 389.33px; stage-height: 100px;
+                            Rectangle {
+                                x: 8px; y: 22px; width: 310px; height: 38px; border-radius: 19px;
+                                background: #0c0f13; border-width: 1px; border-color: #1c232c;
+                                Rectangle {
+                                    x: 4px; y: 4px; width: 96px; height: 30px; border-radius: 15px;
+                                    background: #b8f24a14; border-width: 1px; border-color: #b8f24a33;
+                                    Text { text: "FPS"; color: Lab.lime; font-size: 9px; font-weight: 700; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                Text { x: 103px; y: 4px; width: 96px; height: 30px; text: "ARC"; color: Lab.dim; font-size: 9px; font-weight: 600; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { x: 202px; y: 4px; width: 96px; height: 30px; text: "MOBA"; color: Lab.dim; font-size: 9px; font-weight: 600; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 8px; y: 74px; width: 360px; text: "A capsule for three modes; the active pill is the only fill."; color: Lab.faint; font-size: 8px; }
+                        }
+                    }
+                    Rectangle {
+                        height: 126px;
+                        background: transparent;
+                        LabTile { x: 0; id: "T04"; name: "Count tabs"; note: "NEUTRAL"; accent: Lab.ice; width: 389.33px; stage-height: 100px;
+                            Rectangle {
+                                x: 4px; y: 18px; width: 90px; height: 34px; border-radius: 8px;
+                                background: #141922; border-width: 1px; border-color: #2a3340;
+                                Text { x: 8px; y: 0; width: 50px; height: 34px; text: "COLOURS"; color: Lab.text; font-size: 8px; font-weight: 700; letter-spacing: 0.8px; vertical-alignment: center; }
+                                Rectangle { x: 62px; y: 11px; width: 20px; height: 12px; border-radius: 6px; background: #4fd8ff18; Text { text: "12"; color: Lab.ice; font-size: 7px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                            }
+                            Rectangle {
+                                x: 100px; y: 18px; width: 88px; height: 34px; border-radius: 8px; background: transparent;
+                                Text { x: 8px; y: 0; width: 48px; height: 34px; text: "BUTTONS"; color: Lab.dim; font-size: 8px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+                                Rectangle { x: 60px; y: 11px; width: 20px; height: 12px; border-radius: 6px; background: #ffffff0a; Text { text: "6"; color: Lab.dim; font-size: 7px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                            }
+                            Rectangle {
+                                x: 194px; y: 18px; width: 86px; height: 34px; border-radius: 8px; background: transparent;
+                                Text { x: 8px; y: 0; width: 46px; height: 34px; text: "MACROS"; color: Lab.dim; font-size: 8px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+                                Rectangle { x: 58px; y: 11px; width: 20px; height: 12px; border-radius: 6px; background: #ffffff0a; Text { text: "6"; color: Lab.dim; font-size: 7px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                            }
+                            Rectangle {
+                                x: 286px; y: 18px; width: 82px; height: 34px; border-radius: 8px; background: transparent;
+                                Text { x: 8px; y: 0; width: 70px; height: 34px; text: "DEVICE"; color: Lab.dim; font-size: 8px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+                            }
+                            T { x: 8px; y: 72px; width: 360px; text: "Counts ride inside the active tab, not on every tab."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 405.33px; id: "T05"; name: "Vertical tabs"; note: "AMBER"; accent: Lab.amber; width: 389.33px; stage-height: 100px;
+                            Rectangle {
+                                x: 8px; y: 8px; width: 373px; height: 28px; border-radius: 6px;
+                                background: #17140f;
+                                Rectangle { x: 0; y: 4px; width: 2px; height: 20px; border-radius: 1px; background: Lab.amber; }
+                                Text { x: 14px; y: 0; width: 200px; height: 28px; text: "LIGHTING"; color: Lab.text; font-size: 8.5px; font-weight: 700; letter-spacing: 1px; vertical-alignment: center; }
+                                Text { x: parent.width - 44px; y: 0; width: 30px; height: 28px; text: "04"; color: Lab.amber; font-size: 8px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                            Text { x: 24px; y: 36px; width: 200px; height: 24px; text: "BUTTONS"; color: Lab.dim; font-size: 8.5px; font-weight: 600; letter-spacing: 1px; vertical-alignment: center; }
+                            Text { x: 24px; y: 60px; width: 200px; height: 24px; text: "MACROS"; color: Lab.dim; font-size: 8.5px; font-weight: 600; letter-spacing: 1px; vertical-alignment: center; }
+                            Rectangle { x: 8px; y: 88px; width: 373px; height: 1px; background: #ffffff0a; }
+                        }
+                        LabTile { x: 810.66px; id: "T06"; name: "Icon tabs"; note: "MAGENTA"; accent: Lab.magenta; width: 389.33px; stage-height: 100px;
+                            Rectangle { x: 8px; y: 12px; width: 118px; height: 56px; border-radius: 8px; background: #ff5cb80a; }
+                            Rectangle { x: 18px; y: 22px; width: 14px; height: 14px; border-radius: 4px; border-width: 1px; border-color: Lab.magenta; }
+                            Rectangle { x: 21px; y: 25px; width: 8px; height: 1px; background: Lab.magenta; }
+                            Rectangle { x: 21px; y: 28px; width: 8px; height: 1px; background: Lab.magenta; }
+                            Rectangle { x: 21px; y: 31px; width: 8px; height: 1px; background: Lab.magenta; }
+                            Text { x: 18px; y: 42px; width: 100px; height: 12px; text: "LIGHTING"; color: Lab.text; font-size: 8px; font-weight: 700; letter-spacing: 0.8px; vertical-alignment: center; }
+                            Rectangle { x: 8px; y: 66px; width: 118px; height: 2px; background: Lab.magenta; }
+                            for item[i] in ["BUTTONS", "MACROS"] : Rectangle {
+                                x: 126px + i * 118px;
+                                y: 12px;
+                                width: 118px;
+                                height: 56px;
+                                border-radius: 8px;
+                                background: transparent;
+                                Rectangle { x: 10px; y: 10px; width: 14px; height: 14px; border-radius: 4px; border-width: 1px; border-color: Lab.dim; }
+                                Rectangle { x: 13px; y: 13px; width: 8px; height: 1px; background: Lab.dim; }
+                                Rectangle { x: 13px; y: 16px; width: 8px; height: 1px; background: Lab.dim; }
+                                Rectangle { x: 13px; y: 19px; width: 8px; height: 1px; background: Lab.dim; }
+                                Text { x: 10px; y: 40px; width: 100px; height: 12px; text: item; color: Lab.dim; font-size: 8px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+                            }
+                            Rectangle { x: 10px; y: 84px; width: 360px; height: 1px; background: #1a2028; }
+                        }
+                    }
+                }
+
+                // 04 · section headers and panel titles
+                if root.section == "" || root.section == "headers" : Section {
+                    index: "04";
+                    title: "Headers & panel titles";
+                    detail: "Small type, a rule, and one status cue — never a decorative rail.";
+                    range: "H01 – H06";
+                    Rectangle {
+                        height: 112px;
+                        background: transparent;
+                        LabTile { x: 0; id: "H01"; name: "Label + rule"; note: "ICE TICK"; accent: Lab.ice; width: 592px; stage-height: 86px;
+                            Rectangle { x: 0; y: 37px; width: 2px; height: 10px; border-radius: 1px; background: Lab.ice; }
+                            T { x: 12px; y: 35px; width: 180px; text: "GLOBAL LIGHTING"; color: Lab.muted; font-size: 9px; font-weight: 700; letter-spacing: 1.4px; }
+                            Rectangle { x: 200px; y: 43px; width: 290px; height: 1px; background: #ffffff10; }
+                            T { x: 500px; y: 35px; width: 80px; text: "03"; color: Lab.faint; font-size: 9px; font-weight: 600; letter-spacing: 1px; horizontal-alignment: right; }
+                        }
+                        LabTile { x: 608px; id: "H02"; name: "Title + action"; note: "NEUTRAL"; accent: Lab.faint; width: 592px; stage-height: 86px;
+                            Text { x: 0; y: 14px; width: 400px; height: 22px; text: "Lighting"; color: Lab.text; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                            T { x: 0; y: 38px; width: 380px; text: "Static colour and brightness for every zone."; color: Lab.dim; font-size: 10px; }
+                            Rectangle { x: 470px; y: 19px; width: 4px; height: 4px; border-radius: 2px; background: Lab.ice; }
+                            T { x: 480px; y: 14px; width: 100px; text: "RESET ALL"; color: Lab.muted; font-size: 8px; font-weight: 700; letter-spacing: 1px; }
+                        }
+                    }
+                    Rectangle {
+                        height: 112px;
+                        background: transparent;
+                        LabTile { x: 0; id: "H03"; name: "Kicker + name"; note: "VIOLET"; accent: Lab.violet; width: 592px; stage-height: 86px;
+                            T { x: 0; y: 12px; width: 120px; text: "DEVICE"; color: Lab.violet; font-size: 8px; font-weight: 700; letter-spacing: 1.4px; }
+                            Text { x: 0; y: 26px; width: 430px; height: 24px; text: "Corsair K95 RGB Platinum"; color: Lab.text; font-size: 18px; font-weight: 600; vertical-alignment: center; }
+                            Rectangle { x: 470px; y: 36px; width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
+                            T { x: 482px; y: 33px; width: 98px; text: "CONNECTED"; color: Lab.muted; font-size: 8px; font-weight: 600; letter-spacing: 1px; }
+                        }
+                        LabTile { x: 608px; id: "H04"; name: "Numbered"; note: "NEUTRAL"; accent: Lab.faint; width: 592px; stage-height: 86px;
+                            Text { x: 0; y: 10px; width: 52px; height: 42px; text: "02"; color: #2f3742; font-size: 32px; font-weight: 700; vertical-alignment: center; }
+                            Text { x: 56px; y: 18px; width: 300px; height: 20px; text: "Button mapping"; color: Lab.text; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                            T { x: 56px; y: 42px; width: 300px; text: "Click a key, then press a binding."; color: Lab.dim; font-size: 9px; }
+                            Rectangle {
+                                x: 480px; y: 26px; width: 100px; height: 24px; border-radius: 12px;
+                                background: #141922; border-width: 1px; border-color: #2a3340;
+                                Text { text: "6 SLOTS"; color: Lab.muted; font-size: 7.5px; font-weight: 700; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 112px;
+                        background: transparent;
+                        LabTile { x: 0; id: "H05"; name: "Bracket title"; note: "LIME"; accent: Lab.lime; width: 592px; stage-height: 86px;
+                            Rectangle { x: 0; y: 20px; width: 2px; height: 16px; background: Lab.lime; }
+                            Rectangle { x: 0; y: 18px; width: 10px; height: 1px; background: Lab.lime; }
+                            Text { x: 12px; y: 18px; width: 260px; height: 20px; text: "KEY BINDINGS"; color: Lab.text; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; vertical-alignment: center; }
+                            T { x: 12px; y: 42px; width: 300px; text: "6 slots · 3 custom"; color: Lab.dim; font-size: 9px; }
+                            T { x: 440px; y: 24px; width: 140px; text: "800 DPI"; color: Lab.dim; font-size: 9px; letter-spacing: 0.8px; horizontal-alignment: right; }
+                        }
+                        LabTile { x: 608px; id: "H06"; name: "Panel toolbar"; note: "AMBER"; accent: Lab.amber; width: 592px; stage-height: 86px;
+                            Rectangle {
+                                x: 0; y: 4px; width: 592px; height: 76px; border-radius: 10px;
+                                background: #10141a; border-width: 1px; border-color: #232b35;
+                                Text { x: 16px; y: 14px; width: 300px; height: 16px; text: "DEVICE INVENTORY"; color: Lab.text; font-size: 10px; font-weight: 700; letter-spacing: 1.2px; vertical-alignment: center; }
+                                T { x: 16px; y: 34px; width: 300px; text: "2 connected · 0 hidden"; color: Lab.dim; font-size: 9px; }
+                                Rectangle { x: 494px; y: 16px; width: 28px; height: 28px; border-radius: 7px; background: #0c1015; border-width: 1px; border-color: #2a323d; SearchGlyph { x: 7px; y: 7px; tint: #9aa4b1; } }
+                                Rectangle { x: 530px; y: 16px; width: 28px; height: 28px; border-radius: 7px; background: #0c1015; border-width: 1px; border-color: #2a323d; Text { text: "⋯"; color: Lab.muted; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; } }
+                                Rectangle { x: 1px; y: parent.height - 1px; width: parent.width - 2px; height: 1px; background: #ffffff0a; }
+                            }
+                        }
+                    }
+                }
+
+                // 05 · list rows
+                if root.section == "" || root.section == "rows" : Section {
+                    index: "05";
+                    title: "List rows";
+                    detail: "Devices, profiles, presets, swatches, menus and key bindings.";
+                    range: "R01 – R06";
+                    Rectangle {
+                        height: 82px;
+                        background: transparent;
+                        LabTile { x: 0; id: "R01"; name: "Device row"; note: "ICE · SELECTED"; accent: Lab.ice; width: 592px; stage-height: 56px;
+                            Rectangle {
+                                x: 0; y: 0; width: 592px; height: 52px; border-radius: 10px;
+                                background: #0f151c; border-width: 1px; border-color: #1f2a35;
+                                Rectangle { x: 0; y: 8px; width: 2px; height: 36px; background: Lab.ice; }
+                                Rectangle { x: 12px; y: 13px; width: 26px; height: 26px; border-radius: 7px; background: #0a0e13; border-width: 1px; border-color: #26303b; MouseGlyph { x: 5px; y: 2px; tint: #b7c0cc; } }
+                                Text { x: 48px; y: 9px; width: 320px; height: 16px; text: "Corsair K95 RGB Platinum"; color: Lab.text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                T { x: 48px; y: 27px; width: 300px; text: "USB · 2 collections · ready"; color: Lab.dim; font-size: 8.5px; }
+                                Rectangle { x: 430px; y: 23px; width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
+                                T { x: 442px; y: 19px; width: 60px; text: "READY"; color: Lab.muted; font-size: 8px; font-weight: 600; letter-spacing: 0.8px; }
+                                Text { x: 548px; y: 16px; width: 20px; height: 20px; text: "›"; color: Lab.dim; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                        LabTile { x: 608px; id: "R02"; name: "Profile row"; note: "VIOLET"; accent: Lab.violet; width: 592px; stage-height: 56px;
+                            Rectangle {
+                                x: 0; y: 0; width: 592px; height: 52px; border-radius: 10px;
+                                background: #0c0f14; border-width: 1px; border-color: #1c222b;
+                                Rectangle { x: 12px; y: 13px; width: 26px; height: 26px; border-radius: 7px; background: #171229; border-width: 1px; border-color: #342b4e; Text { text: "Q"; color: Lab.violet; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                                Text { x: 48px; y: 9px; width: 260px; height: 16px; text: "Quantum"; color: Lab.text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                T { x: 48px; y: 27px; width: 300px; text: "4 colours · saved 2h ago"; color: Lab.dim; font-size: 8.5px; }
+                                T { x: 480px; y: 19px; width: 50px; text: "LOAD"; color: Lab.violet; font-size: 8.5px; font-weight: 700; letter-spacing: 1px; }
+                                Text { x: 548px; y: 16px; width: 20px; height: 20px; text: "›"; color: Lab.dim; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 82px;
+                        background: transparent;
+                        LabTile { x: 0; id: "R03"; name: "Preset row"; note: "LIME · ACTIVE"; accent: Lab.lime; width: 592px; stage-height: 56px;
+                            Rectangle {
+                                x: 0; y: 0; width: 592px; height: 52px; border-radius: 10px;
+                                background: #0b0e13; border-width: 1px; border-color: #202730;
+                                Rectangle {
+                                    x: 12px; y: 12px; width: 46px; height: 28px; border-radius: 6px;
+                                    background: #b8f24a10; border-width: 1px; border-color: #b8f24a33;
+                                    Text { x: 0; y: 2px; width: 46px; height: 15px; text: "800"; color: Lab.lime; font-size: 10px; font-weight: 700; horizontal-alignment: center; }
+                                    Text { x: 0; y: 16px; width: 46px; height: 9px; text: "DPI"; color: #8fae5a; font-size: 7.5px; font-weight: 700; letter-spacing: 1px; horizontal-alignment: center; }
+                                }
+                                Text { x: 70px; y: 9px; width: 200px; height: 16px; text: "Precision"; color: Lab.text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                T { x: 70px; y: 27px; width: 300px; text: "400 / 800 / 1600 DPI"; color: Lab.dim; font-size: 8.5px; }
+                                Rectangle { x: 506px; y: 17px; width: 18px; height: 18px; border-radius: 9px; background: #b8f24a18; border-width: 1px; border-color: #b8f24a55; CheckGlyph { x: 3px; y: 0px; width: 12px; height: 18px; tint: Lab.lime; font-size: 9px; } }
+                                T { x: 532px; y: 19px; width: 50px; text: "ACTIVE"; color: Lab.lime; font-size: 8px; font-weight: 700; letter-spacing: 0.8px; }
+                            }
+                        }
+                        LabTile { x: 608px; id: "R04"; name: "Saved swatch"; note: "MAGENTA"; accent: Lab.magenta; width: 592px; stage-height: 56px;
+                            Rectangle {
+                                x: 0; y: 0; width: 592px; height: 52px; border-radius: 10px;
+                                background: #0a0d11; border-width: 1px; border-color: #1b222a;
+                                Rectangle {
+                                    x: 12px; y: 13px; width: 26px; height: 26px; border-radius: 13px;
+                                    background: @radial-gradient(circle at 9px 8px, #ffc2e3 0%, #ff5cb8 55%, #a32168 100%);
+                                    border-width: 1px; border-color: #ffffff1a;
+                                }
+                                Text { x: 50px; y: 9px; width: 160px; height: 16px; text: "#FF5CB8"; color: Lab.text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                T { x: 50px; y: 27px; width: 200px; text: "Magenta · wheel light"; color: Lab.dim; font-size: 8.5px; }
+                                Rectangle { x: 546px; y: 16px; width: 20px; height: 20px; border-radius: 10px; background: #ffffff08; Text { text: "×"; color: Lab.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; } }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 82px;
+                        background: transparent;
+                        LabTile { x: 0; id: "R05"; name: "Menu row"; note: "NEUTRAL · HOVER"; accent: Lab.faint; width: 592px; stage-height: 56px;
+                            Rectangle {
+                                x: 0; y: 0; width: 592px; height: 52px; border-radius: 10px;
+                                background: #ffffff08; border-width: 1px; border-color: #ffffff0d;
+                                SliderGlyph { x: 16px; y: 20px; tint: #b7c0cc; }
+                                Text { x: 46px; y: 17px; width: 300px; height: 18px; text: "Set as default"; color: Lab.text; font-size: 10.5px; font-weight: 500; vertical-alignment: center; }
+                                T { x: 500px; y: 20px; width: 40px; text: "⌘D"; color: Lab.dim; font-size: 8.5px; horizontal-alignment: right; }
+                                Rectangle { x: 550px; y: 18px; width: 22px; height: 16px; border-radius: 4px; background: #ffffff0a; Text { text: "⏎"; color: Lab.dim; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; } }
+                            }
+                        }
+                        LabTile { x: 608px; id: "R06"; name: "Key row"; note: "AMBER"; accent: Lab.amber; width: 592px; stage-height: 56px;
+                            Rectangle {
+                                x: 0; y: 0; width: 592px; height: 52px; border-radius: 10px;
+                                background: #0b0e13; border-width: 1px; border-color: #241f18;
+                                Rectangle {
+                                    x: 12px; y: 12px; width: 28px; height: 28px; border-radius: 6px;
+                                    background: @linear-gradient(180deg, #2b313b 0%, #1a1f27 100%);
+                                    border-width: 1px; border-color: #3b434f;
+                                    Text { text: "G5"; color: #e7c79f; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                Text { x: 52px; y: 9px; width: 260px; height: 16px; text: "Numpad *"; color: Lab.text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                T { x: 52px; y: 27px; width: 300px; text: "Keyboard · slot 5"; color: Lab.dim; font-size: 8.5px; }
+                                T { x: 480px; y: 19px; width: 56px; text: "REMAP"; color: Lab.amber; font-size: 8px; font-weight: 700; letter-spacing: 1px; }
+                                Text { x: 548px; y: 16px; width: 20px; height: 20px; text: "›"; color: Lab.dim; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+
+                // 06 · inputs
+                if root.section == "" || root.section == "inputs" : Section {
+                    index: "06";
+                    title: "Inputs";
+                    detail: "Text, filtered drop-down, spin, slider and a colour lens.";
+                    range: "F01 – F05";
+                    Rectangle {
+                        height: 146px;
+                        background: transparent;
+                        LabTile { x: 0; id: "F01"; name: "Text field"; note: "ICE FOCUS"; accent: Lab.ice; width: 389.33px; stage-height: 120px;
+                            T { x: 8px; y: 8px; width: 200px; text: "PROFILE NAME"; color: Lab.muted; font-size: 8px; font-weight: 700; letter-spacing: 1.3px; }
+                            Rectangle {
+                                x: 8px; y: 26px; width: 373px; height: 40px; border-radius: 8px;
+                                background: #080b0f; border-width: 1px; border-color: #4fd8ff;
+                                Rectangle { x: 9px; y: 1px; width: parent.width - 18px; height: 1px; background: #000000; }
+                                Text { x: 18px; y: 0; width: 280px; height: 40px; text: "Quantum"; color: Lab.text; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { x: 92px; y: 12px; width: 1px; height: 16px; background: Lab.ice; }
+                                T { x: 306px; y: 14px; width: 56px; text: "12 / 32"; color: Lab.faint; font-size: 8px; horizontal-alignment: right; }
+                            }
+                            Rectangle { x: 8px; y: 76px; width: 4px; height: 4px; border-radius: 2px; background: Lab.ice; }
+                            T { x: 18px; y: 72px; width: 300px; text: "Focused · Enter to save"; color: Lab.dim; font-size: 8.5px; }
+                            T { x: 8px; y: 96px; width: 370px; text: "A 1px focus ring is the whole focus treatment."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 405.33px; id: "F02"; name: "Typable drop-down"; note: "VIOLET"; accent: Lab.violet; width: 389.33px; stage-height: 120px;
+                            T { x: 8px; y: 8px; width: 200px; text: "DEVICE"; color: Lab.muted; font-size: 8px; font-weight: 700; letter-spacing: 1.3px; }
+                            Rectangle {
+                                x: 8px; y: 26px; width: 373px; height: 40px; border-radius: 8px;
+                                background: #0d1015; border-width: 1px; border-color: #a78bfa88;
+                                Rectangle { x: 16px; y: 13px; width: 18px; height: 13px; border-radius: 3px; border-width: 1px; border-color: #8f7bd6; }
+                                Rectangle { x: 20px; y: 17px; width: 10px; height: 1px; background: #8f7bd6; }
+                                Rectangle { x: 20px; y: 20px; width: 10px; height: 1px; background: #8f7bd6; }
+                                Text { x: 46px; y: 0; width: 280px; height: 40px; text: "Corsair K95 RGB Platinum"; color: Lab.text; font-size: 11px; vertical-alignment: center; }
+                                Text { x: 340px; y: 0; width: 20px; height: 40px; text: "▾"; color: Lab.violet; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 8px; y: 74px; width: 360px; text: "Type to filter · 3 connected"; color: Lab.dim; font-size: 8.5px; }
+                            T { x: 8px; y: 96px; width: 370px; text: "The field itself filters; no separate search box."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 810.66px; id: "F03"; name: "Spin"; note: "LIME"; accent: Lab.lime; width: 389.33px; stage-height: 120px;
+                            T { x: 8px; y: 8px; width: 200px; text: "POLLING RATE"; color: Lab.muted; font-size: 8px; font-weight: 700; letter-spacing: 1.3px; }
+                            Rectangle {
+                                x: 8px; y: 26px; width: 240px; height: 40px; border-radius: 8px;
+                                background: #080b0f; border-width: 1px; border-color: #202730;
+                                Rectangle { x: 1px; y: 1px; width: 34px; height: 38px; border-radius: 7px; background: #0d1117; PlusGlyph { x: 12px; y: 14px; minus: true; tint: #9aa4b1; } }
+                                Text { x: 42px; y: 0; width: 110px; height: 40px; text: "1000"; color: Lab.text; font-size: 14px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                Rectangle { x: 205px; y: 1px; width: 34px; height: 38px; border-radius: 7px; background: #b8f24a10; border-width: 1px; border-color: #b8f24a44; PlusGlyph { x: 219px; y: 14px; tint: Lab.lime; } }
+                            }
+                            T { x: 258px; y: 36px; width: 30px; text: "Hz"; color: Lab.dim; font-size: 9px; }
+                            T { x: 8px; y: 74px; width: 360px; text: "125 – 8000 Hz · applies on save"; color: Lab.dim; font-size: 8.5px; }
+                            T { x: 8px; y: 96px; width: 370px; text: "Stepper stays inside one well; no floating buttons."; color: Lab.faint; font-size: 8px; }
+                        }
+                    }
+                    Rectangle {
+                        height: 146px;
+                        background: transparent;
+                        LabTile { x: 0; id: "F04"; name: "Slider"; note: "AMBER"; accent: Lab.amber; width: 592px; stage-height: 120px;
+                            T { x: 0; y: 8px; width: 220px; text: "BRIGHTNESS"; color: Lab.muted; font-size: 8px; font-weight: 700; letter-spacing: 1.3px; }
+                            Text { x: 500px; y: 4px; width: 88px; height: 20px; text: "55%"; color: Lab.amber; font-size: 13px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+                            Rectangle { x: 0; y: 44px; width: 592px; height: 6px; border-radius: 3px; background: #171c24; border-width: 1px; border-color: #222933; }
+                            Rectangle { x: 0; y: 44px; width: 326px; height: 6px; border-radius: 3px; background: @linear-gradient(90deg, #8a5b21 0%, #ffb257 100%); }
+                            Rectangle { x: 318px; y: 39px; width: 16px; height: 16px; border-radius: 8px; background: #ffffff; border-width: 2px; border-color: #ffb257; }
+                            T { x: 0; y: 62px; width: 40px; text: "0"; color: Lab.faint; font-size: 8px; }
+                            T { x: 280px; y: 62px; width: 40px; text: "50"; color: Lab.faint; font-size: 8px; }
+                            T { x: 552px; y: 62px; width: 40px; text: "100"; color: Lab.faint; font-size: 8px; horizontal-alignment: right; }
+                            T { x: 0; y: 92px; width: 592px; text: "Drag or use arrow keys · the staged colour updates instantly."; color: Lab.faint; font-size: 8px; }
+                        }
+                        LabTile { x: 608px; id: "F05"; name: "Colour lens"; note: "MAGENTA"; accent: Lab.magenta; width: 592px; stage-height: 120px;
+                            T { x: 0; y: 8px; width: 220px; text: "CUSTOM COLOUR"; color: Lab.muted; font-size: 8px; font-weight: 700; letter-spacing: 1.3px; }
+                            Rectangle {
+                                x: 0; y: 30px; width: 60px; height: 60px; border-radius: 30px;
+                                background: @conic-gradient(from 0deg, #ff5c5c 0deg, #ffd45c 60deg, #b8f24a 120deg, #4fd8ff 180deg, #a78bfa 240deg, #ff5cb8 300deg, #ff5c5c 360deg);
+                                border-width: 1px; border-color: #ffffff14;
+                                Rectangle { x: 10px; y: 10px; width: 40px; height: 40px; border-radius: 20px; background: @radial-gradient(circle at 15px 12px, #ffc2e3 0%, #ff5cb8 50%, #a32168 100%); }
+                            }
+                            Rectangle {
+                                x: 76px; y: 30px; width: 190px; height: 38px; border-radius: 8px;
+                                background: #080b0f; border-width: 1px; border-color: #ff5cb866;
+                                Text { x: 14px; y: 0; width: 160px; height: 38px; text: "#FF5CB8"; color: Lab.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                Rectangle { x: 164px; y: 11px; width: 14px; height: 14px; border-radius: 4px; background: Lab.magenta; }
+                            }
+                            T { x: 286px; y: 30px; width: 60px; text: "RGB"; color: Lab.faint; font-size: 8px; font-weight: 600; letter-spacing: 1px; }
+                            Text { x: 286px; y: 44px; width: 200px; height: 18px; text: "255 · 92 · 184"; color: Lab.muted; font-size: 11px; vertical-alignment: center; }
+                            T { x: 0px; y: 100px; width: 560px; text: "Hue ring, lens and hex in one row; the field is the only rim."; color: Lab.faint; font-size: 8px; }
+                        }
+                    }
+                }
+
+                // 07 · badges and status
+                if root.section == "" || root.section == "badges" : Section {
+                    index: "07";
+                    title: "Badges & status";
+                    detail: "Toast, inline state, count and dot — the quiet end of the system.";
+                    range: "A01 – A04";
+                    Rectangle {
+                        height: 118px;
+                        background: transparent;
+                        LabTile { x: 0; id: "A01"; name: "Toast"; note: "ICE"; accent: Lab.ice; width: 288px; stage-height: 92px;
+                            Rectangle {
+                                x: 4px; y: 8px; width: 280px; height: 72px; border-radius: 12px;
+                                background: #10161d; border-width: 1px; border-color: #2a3a47;
+                                Rectangle { x: 0; y: 12px; width: 2px; height: 48px; background: Lab.ice; }
+                                Rectangle { x: 14px; y: 26px; width: 18px; height: 18px; border-radius: 9px; background: #4fd8ff18; border-width: 1px; border-color: #4fd8ff55; CheckGlyph { x: 3px; y: 0px; width: 12px; height: 18px; font-size: 9px; } }
+                                Text { x: 40px; y: 18px; width: 190px; height: 16px; text: "Profile saved"; color: Lab.text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                T { x: 40px; y: 35px; width: 190px; text: "Quantum · 4 colours"; color: Lab.dim; font-size: 8.5px; }
+                                Text { x: 252px; y: 14px; width: 16px; height: 16px; text: "×"; color: Lab.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                        LabTile { x: 304px; id: "A02"; name: "Inline status"; note: "LIME · NO BOX"; accent: Lab.lime; width: 288px; stage-height: 92px;
+                            Rectangle { x: 8px; y: 30px; width: 272px; height: 1px; background: #ffffff0a; }
+                            Rectangle { x: 8px; y: 26px; width: 7px; height: 7px; border-radius: 4px; background: Lab.lime; }
+                            Text { x: 22px; y: 18px; width: 160px; height: 22px; text: "Device ready"; color: Lab.text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                            T { x: 152px; y: 22px; width: 120px; text: "· K95 PLATINUM"; color: Lab.dim; font-size: 8px; letter-spacing: 0.8px; }
+                            T { x: 8px; y: 42px; width: 260px; text: "Last seen just now · no elevation needed"; color: Lab.faint; font-size: 8px; }
+                            Rectangle { x: 8px; y: 60px; width: 272px; height: 1px; background: #ffffff0a; }
+                        }
+                        LabTile { x: 608px; id: "A03"; name: "Count pill"; note: "NEUTRAL"; accent: Lab.faint; width: 288px; stage-height: 92px;
+                            Rectangle {
+                                x: 12px; y: 24px; width: 56px; height: 28px; border-radius: 14px;
+                                background: #171c24; border-width: 1px; border-color: #2c3542;
+                                Text { text: "12"; color: Lab.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 78px; y: 30px; width: 150px; text: "colours saved"; color: Lab.muted; font-size: 10px; }
+                            Rectangle {
+                                x: 12px; y: 60px; width: 40px; height: 24px; border-radius: 12px;
+                                background: #10151c; border-width: 1px; border-color: #232b35;
+                                Text { text: "6"; color: Lab.dim; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            T { x: 60px; y: 64px; width: 160px; text: "buttons mapped"; color: Lab.dim; font-size: 9px; }
+                        }
+                        LabTile { x: 912px; id: "A04"; name: "Status dot"; note: "AMBER"; accent: Lab.amber; width: 288px; stage-height: 92px;
+                            Rectangle { x: 20px; y: 26px; width: 26px; height: 26px; border-radius: 13px; background: #ffb25710; }
+                            Rectangle { x: 26px; y: 32px; width: 14px; height: 14px; border-radius: 7px; background: #ffb25728; }
+                            Rectangle { x: 30px; y: 36px; width: 6px; height: 6px; border-radius: 3px; background: Lab.amber; }
+                            T { x: 58px; y: 28px; width: 120px; text: "SYNCING"; color: Lab.amber; font-size: 9px; font-weight: 700; letter-spacing: 1.2px; }
+                            T { x: 58px; y: 44px; width: 210px; text: "2 of 4 zones applied"; color: Lab.dim; font-size: 8.5px; }
+                            Rectangle { x: 20px; y: 70px; width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
+                            T { x: 30px; y: 66px; width: 42px; text: "READY"; color: Lab.faint; font-size: 7px; letter-spacing: 0.7px; }
+                            Rectangle { x: 78px; y: 70px; width: 6px; height: 6px; border-radius: 3px; background: Lab.coral; }
+                            T { x: 88px; y: 66px; width: 42px; text: "ERROR"; color: Lab.faint; font-size: 7px; letter-spacing: 0.7px; }
+                        }
+                    }
+                }
+
+                // 08 · menus and popovers
+                if root.section == "" || root.section == "menus" : Section {
+                    index: "08";
+                    title: "Menus & popovers";
+                    detail: "Overlays lift with tone and a hairline, not a blurred shadow.";
+                    range: "M01 – M03";
+                    Rectangle {
+                        height: 236px;
+                        background: transparent;
+                        LabTile { x: 0; id: "M01"; name: "⋯ menu"; note: "ICE · DESTRUCTIVE"; accent: Lab.ice; width: 389.33px; stage-height: 210px;
+                            Rectangle { x: 46px; y: 12px; width: 230px; height: 190px; border-radius: 12px; background: #00000066; }
+                            Rectangle {
+                                x: 42px; y: 8px; width: 230px; height: 190px; border-radius: 12px;
+                                background: #11151c; border-width: 1px; border-color: #2a3340;
+                                Rectangle { x: 12px; y: 1px; width: parent.width - 24px; height: 1px; background: #ffffff10; }
+                                Text { x: 14px; y: 10px; width: 160px; height: 26px; text: "Duplicate profile"; color: Lab.text; font-size: 9.5px; vertical-alignment: center; }
+                                Text { x: 14px; y: 36px; width: 160px; height: 26px; text: "Rename…"; color: Lab.text; font-size: 9.5px; vertical-alignment: center; }
+                                Rectangle { x: 12px; y: 64px; width: 206px; height: 1px; background: #ffffff0a; }
+                                Rectangle { x: 0px; y: 70px; width: 230px; height: 28px; background: #4fd8ff0f; }
+                                Text { x: 14px; y: 70px; width: 160px; height: 28px; text: "Export settings"; color: Lab.text; font-size: 9.5px; vertical-alignment: center; }
+                                Text { x: 178px; y: 70px; width: 40px; height: 28px; text: "⌘E"; color: Lab.ice; font-size: 8px; horizontal-alignment: right; vertical-alignment: center; }
+                                Text { x: 14px; y: 98px; width: 160px; height: 28px; text: "Copy share link"; color: Lab.text; font-size: 9.5px; vertical-alignment: center; }
+                                Rectangle { x: 12px; y: 132px; width: 206px; height: 1px; background: #ffffff0a; }
+                                Text { x: 14px; y: 140px; width: 180px; height: 28px; text: "Delete profile"; color: Lab.coral; font-size: 9.5px; vertical-alignment: center; }
+                            }
+                            T { x: 42px; y: 194px; width: 230px; text: "230 × 190 · 12px radius"; color: Lab.faint; font-size: 8px; horizontal-alignment: center; }
+                        }
+                        LabTile { x: 405.33px; id: "M02"; name: "Confirm popover"; note: "VIOLET + CORAL"; accent: Lab.violet; width: 389.33px; stage-height: 210px;
+                            Rectangle { x: 34px; y: 12px; width: 260px; height: 190px; border-radius: 12px; background: #00000066; }
+                            Rectangle {
+                                x: 30px; y: 8px; width: 260px; height: 190px; border-radius: 12px;
+                                background: #12121a; border-width: 1px; border-color: #352d4c;
+                                Text { x: 18px; y: 14px; width: 224px; height: 18px; text: "Delete profile?"; color: Lab.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                Text { x: 18px; y: 38px; width: 220px; height: 50px; text: "Quantum will be removed from this keyboard. This cannot be undone."; color: Lab.dim; font-size: 8.5px; wrap: word-wrap; }
+                                Rectangle {
+                                    x: 18px; y: 112px; width: 78px; height: 30px; border-radius: 7px;
+                                    background: transparent; border-width: 1px; border-color: #a78bfa88;
+                                    Text { text: "Cancel"; color: #ddd3ff; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                Rectangle {
+                                    x: 104px; y: 112px; width: 82px; height: 30px; border-radius: 7px;
+                                    background: #2a1215; border-width: 1px; border-color: #ff6b7455;
+                                    Text { text: "Delete"; color: #ff9aa0; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                T { x: 194px; y: 120px; width: 48px; text: "⌘⌫"; color: Lab.faint; font-size: 8px; horizontal-alignment: right; }
+                                Rectangle { x: 18px; y: 156px; width: 224px; height: 1px; background: #ffffff0a; }
+                                T { x: 18px; y: 164px; width: 224px; text: "Destructive focus is coral; violet is the popover family."; color: Lab.faint; font-size: 7px; }
+                            }
+                        }
+                        LabTile { x: 810.66px; id: "M03"; name: "Dropdown list"; note: "LIME · SELECTED"; accent: Lab.lime; width: 389.33px; stage-height: 210px;
+                            Rectangle { x: 46px; y: 12px; width: 230px; height: 190px; border-radius: 10px; background: #00000066; }
+                            Rectangle {
+                                x: 42px; y: 8px; width: 230px; height: 190px; border-radius: 10px;
+                                background: #0e1216; border-width: 1px; border-color: #27301b;
+                                T { x: 14px; y: 10px; width: 120px; text: "PROFILE"; color: Lab.faint; font-size: 8px; font-weight: 700; letter-spacing: 1.2px; }
+                                Rectangle { x: 0px; y: 28px; width: 230px; height: 30px; background: #b8f24a10; }
+                                Text { x: 14px; y: 28px; width: 160px; height: 30px; text: "Quantum"; color: Lab.lime; font-size: 10px; font-weight: 600; vertical-alignment: center; }
+                                CheckGlyph { x: 190px; y: 28px; width: 20px; height: 30px; tint: Lab.lime; font-size: 10px; }
+                                Rectangle { x: 0px; y: 62px; width: 230px; height: 30px; background: #ffffff07; }
+                                Text { x: 14px; y: 62px; width: 160px; height: 30px; text: "Nightshift"; color: Lab.text; font-size: 10px; vertical-alignment: center; }
+                                Text { x: 14px; y: 92px; width: 160px; height: 30px; text: "Daylight"; color: Lab.text; font-size: 10px; vertical-alignment: center; }
+                                Rectangle { x: 12px; y: 126px; width: 206px; height: 1px; background: #ffffff0a; }
+                                Text { x: 14px; y: 134px; width: 180px; height: 26px; text: "+ New profile"; color: Lab.muted; font-size: 9px; vertical-alignment: center; }
+                                Text { x: 180px; y: 134px; width: 38px; height: 26px; text: "⌘N"; color: Lab.faint; font-size: 8px; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                            T { x: 42px; y: 196px; width: 230px; text: "3 profiles · selected uses a check"; color: Lab.faint; font-size: 8px; horizontal-alignment: center; }
+                        }
+                    }
+                }
+
+            }
+        }
+    }
+
+    // Slim scroll indicator; the Flickable itself has no visible scrollbar.
+    Rectangle {
+        x: 1266px;
+        y: 56px;
+        width: 2px;
+        height: 800px;
+        border-radius: 1px;
+        background: #ffffff08;
+        visible: root.section == "";
+    }
+    Rectangle {
+        x: 1265px;
+        y: 56px + min(max(-flick.content-y / max(flick.content-height - flick.height, 1px), 0), 1) * 736px;
+        width: 4px;
+        height: 64px;
+        border-radius: 2px;
+        background: #ffffff26;
+        visible: root.section == "";
+    }
+}

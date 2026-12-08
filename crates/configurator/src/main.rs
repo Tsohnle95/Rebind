@@ -7,6 +7,7 @@
 
 mod bench;
 mod gkey;
+mod lab;
 mod worker;
 
 slint::include_modules!();
@@ -2202,6 +2203,11 @@ fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementActi
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Design lab: a separate gallery window, no HID and no app state.
+    if std::env::args().any(|arg| arg == "--design-lab") {
+        let args: Vec<String> = std::env::args().collect();
+        return lab::run(&args);
+    }
     let bench_args = parse_bench_args();
     let place_on_secondary = std::env::args().any(|arg| arg == "--place-on-aoc");
     let minimal_json = {
