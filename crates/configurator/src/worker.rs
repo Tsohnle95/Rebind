@@ -296,17 +296,18 @@ fn brightness_candidate(identity: BrightnessIdentity) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
-/// The four steps, in the order the keyboard's own key cycles them.
+/// The five steps, in the order the keyboard's own key cycles them.
 ///
-/// Corsair ships three brightness levels; this app adds "off". The exact
-/// factors are 1.0, 0.66, 0.33 and 0.0. Off is sent as black (`#000000`) while
-/// the keyboard stays in software lighting, so the next press restores the
-/// colour without a mode switch.
+/// The owner asked for a quarter of the intensity to come off on every press:
+/// the exact factors are 1.0, 0.75, 0.5, 0.25 and 0.0. Off is sent as black
+/// (`#000000`) while the keyboard stays in software lighting, so the next press
+/// restores the colour without a mode switch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BrightnessLevel {
     Full,
-    TwoThirds,
-    OneThird,
+    ThreeQuarters,
+    Half,
+    Quarter,
     Off,
 }
 
@@ -315,8 +316,9 @@ impl BrightnessLevel {
     pub const fn factor(self) -> f32 {
         match self {
             Self::Full => 1.0,
-            Self::TwoThirds => 0.66,
-            Self::OneThird => 0.33,
+            Self::ThreeQuarters => 0.75,
+            Self::Half => 0.5,
+            Self::Quarter => 0.25,
             Self::Off => 0.0,
         }
     }
@@ -324,9 +326,10 @@ impl BrightnessLevel {
     /// The next step. `Off` wraps to `Full`, so one press brings the colour back.
     pub const fn next(self) -> Self {
         match self {
-            Self::Full => Self::TwoThirds,
-            Self::TwoThirds => Self::OneThird,
-            Self::OneThird => Self::Off,
+            Self::Full => Self::ThreeQuarters,
+            Self::ThreeQuarters => Self::Half,
+            Self::Half => Self::Quarter,
+            Self::Quarter => Self::Off,
             Self::Off => Self::Full,
         }
     }
@@ -335,13 +338,18 @@ impl BrightnessLevel {
     pub const fn status(self) -> &'static str {
         match self {
             Self::Full => "Keyboard lighting 100%",
-            Self::TwoThirds => "Keyboard lighting 66%",
-            Self::OneThird => "Keyboard lighting 33%",
+            Self::ThreeQuarters => "Keyboard lighting 75%",
+            Self::Half => "Keyboard lighting 50%",
+            Self::Quarter => "Keyboard lighting 25%",
             Self::Off => "Keyboard lighting off",
         }
     }
 
     /// `color` scaled by this level: rounded per channel, clamped to 0-255.
+    ///
+    /// Rounding is half away from zero (`f32::round`): 127.5 becomes 128 and
+    /// 191.25 becomes 191. Channels are unsigned, so no partial product is
+    /// negative and the result is clamped before the cast.
     pub fn scale(self, color: Rgb) -> Rgb {
         let scale = |value: u8| {
             let scaled = f32::from(value) * self.factor();
@@ -4304,7 +4312,7 @@ mod tests {
         let brightness = next_event(&events);
         assert!(brightness.ok, "{}", brightness.message);
         assert!(
-            brightness.message.contains("Keyboard lighting 66%"),
+            brightness.message.contains("Keyboard lighting 75%"),
             "the status line must name the new level: {}",
             brightness.message
         );
@@ -4327,11 +4335,11 @@ mod tests {
                 32,
                 "20 packets for the apply plus 12 for the scaled re-send"
             );
-            // 66% of (200, 120, 255) is (132, 79, 168); the three bulk packets
+            // 75% of (200, 120, 255) is (150, 90, 191); the three bulk packets
             // of each channel carry that channel's value.
-            assert!(writes[20].payload[4..].iter().all(|byte| *byte == 132));
-            assert!(writes[24].payload[4..].iter().all(|byte| *byte == 79));
-            assert!(writes[28].payload[4..].iter().all(|byte| *byte == 168));
+            assert!(writes[20].payload[4..].iter().all(|byte| *byte == 150));
+            assert!(writes[24].payload[4..].iter().all(|byte| *byte == 90));
+            assert!(writes[28].payload[4..].iter().all(|byte| *byte == 191));
         }
         worker.shutdown();
     }
@@ -4417,7 +4425,7 @@ mod tests {
         let event = next_event(&events);
         assert!(event.ok, "{}", event.message);
         assert!(
-            event.message.contains("Keyboard lighting 66%"),
+            event.message.contains("Keyboard lighting 75%"),
             "{}",
             event.message
         );
@@ -4425,10 +4433,10 @@ mod tests {
         {
             let writes = recorder.writes.lock().unwrap();
             assert_eq!(writes.len(), 12, "one scaled colour plan, written once");
-            // 66% of (200, 120, 255) is (132, 79, 168).
-            assert!(writes[0].payload[4..].iter().all(|byte| *byte == 132));
-            assert!(writes[4].payload[4..].iter().all(|byte| *byte == 79));
-            assert!(writes[8].payload[4..].iter().all(|byte| *byte == 168));
+            // 75% of (200, 120, 255) is (150, 90, 191).
+            assert!(writes[0].payload[4..].iter().all(|byte| *byte == 150));
+            assert!(writes[4].payload[4..].iter().all(|byte| *byte == 90));
+            assert!(writes[8].payload[4..].iter().all(|byte| *byte == 191));
         }
 
         // The same session with a handle that is still installed but refuses
@@ -4458,7 +4466,7 @@ mod tests {
         let event = next_event(&events);
         assert!(event.ok, "{}", event.message);
         assert!(
-            event.message.contains("Keyboard lighting 33%"),
+            event.message.contains("Keyboard lighting 50%"),
             "{}",
             event.message
         );
@@ -4503,15 +4511,17 @@ mod tests {
     }
 
     #[test]
-    fn the_brightness_key_cycles_through_four_states() {
+    fn the_brightness_key_cycles_through_five_states() {
         let base = Rgb::new(200, 120, 255);
         let mut controller = BrightnessController::new(base);
         assert_eq!(controller.level(), BrightnessLevel::Full);
         assert_eq!(BrightnessLevel::Full.factor(), 1.0_f32);
 
+        // One press drops a quarter of the intensity each time, and off wraps.
         let steps = [
-            (BrightnessLevel::TwoThirds, 0.66_f32),
-            (BrightnessLevel::OneThird, 0.33_f32),
+            (BrightnessLevel::ThreeQuarters, 0.75_f32),
+            (BrightnessLevel::Half, 0.5_f32),
+            (BrightnessLevel::Quarter, 0.25_f32),
             (BrightnessLevel::Off, 0.0_f32),
             (BrightnessLevel::Full, 1.0_f32),
         ];
@@ -4521,32 +4531,39 @@ mod tests {
             assert_eq!(expected.factor(), factor, "{}", expected.status());
             assert_eq!(sent, expected.scale(base), "{}", expected.status());
         }
-        // Four presses from Full come back to Full, not to the next step.
+        // Five presses from Full come back to Full, not to the next step.
         assert_eq!(controller.level(), BrightnessLevel::Full);
     }
 
     #[test]
     fn a_scaled_colour_is_the_sent_colour_at_the_new_level() {
+        // Each channel is multiplied by the level's factor, then rounded half
+        // away from zero (`f32::round`) and clamped to 0-255:
+        //   75%: 200*0.75 = 150.0, 120*0.75 = 90.0, 255*0.75 = 191.25 -> 191
+        //   50%: 200*0.5 = 100.0, 120*0.5 = 60.0, 255*0.5 = 127.5 -> 128
+        //   25%: 200*0.25 = 50.0, 120*0.25 = 30.0, 255*0.25 = 63.75 -> 64
         let colour = Rgb::new(200, 120, 255);
         assert_eq!(BrightnessLevel::Full.scale(colour), colour);
         assert_eq!(
-            BrightnessLevel::TwoThirds.scale(colour),
-            Rgb::new(132, 79, 168)
+            BrightnessLevel::ThreeQuarters.scale(colour),
+            Rgb::new(150, 90, 191)
         );
-        assert_eq!(
-            BrightnessLevel::OneThird.scale(colour),
-            Rgb::new(66, 40, 84)
-        );
+        assert_eq!(BrightnessLevel::Half.scale(colour), Rgb::new(100, 60, 128));
+        assert_eq!(BrightnessLevel::Quarter.scale(colour), Rgb::new(50, 30, 64));
         assert_eq!(BrightnessLevel::Off.scale(colour), Rgb::BLACK);
 
         // 255 is the ceiling: rounding must not wrap or overflow.
         assert_eq!(
-            BrightnessLevel::TwoThirds.scale(Rgb::WHITE),
-            Rgb::new(168, 168, 168)
+            BrightnessLevel::ThreeQuarters.scale(Rgb::WHITE),
+            Rgb::new(191, 191, 191)
         );
         assert_eq!(
-            BrightnessLevel::OneThird.scale(Rgb::WHITE),
-            Rgb::new(84, 84, 84)
+            BrightnessLevel::Half.scale(Rgb::WHITE),
+            Rgb::new(128, 128, 128)
+        );
+        assert_eq!(
+            BrightnessLevel::Quarter.scale(Rgb::WHITE),
+            Rgb::new(64, 64, 64)
         );
         assert_eq!(BrightnessLevel::Full.scale(Rgb::WHITE), Rgb::WHITE);
     }
@@ -4555,16 +4572,16 @@ mod tests {
     fn applying_a_new_colour_keeps_the_current_brightness_level() {
         let mut controller = BrightnessController::new(Rgb::RED);
         controller.advance();
-        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
+        assert_eq!(controller.level(), BrightnessLevel::ThreeQuarters);
 
         // Apply sends a new base colour; the owner's step must survive it.
         controller.set_base(Rgb::BLUE);
-        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
-        assert_eq!(controller.sent_color(), Rgb::new(0, 0, 168));
+        assert_eq!(controller.level(), BrightnessLevel::ThreeQuarters);
+        // 75% of blue is (0, 0, 191): 255*0.75 = 191.25 rounds to 191.
+        assert_eq!(controller.sent_color(), Rgb::new(0, 0, 191));
 
         // Off also survives Apply: the owner turned the lighting off.
-        controller.advance();
-        controller.advance();
+        controller.advance_by(3);
         assert_eq!(controller.level(), BrightnessLevel::Off);
         controller.set_base(Rgb::WHITE);
         assert_eq!(controller.level(), BrightnessLevel::Off);
@@ -4635,7 +4652,7 @@ mod tests {
             events[0].describe()
         );
 
-        // Acting on it advances exactly one step: 100% -> 66%, colour scaled.
+        // Acting on it advances exactly one step: 100% -> 75%, colour scaled.
         let mut presses = 0;
         for event in &events {
             if event.brightness_press().is_some() {
@@ -4644,10 +4661,10 @@ mod tests {
             }
         }
         assert_eq!(presses, 1, "a press advances exactly once");
-        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
+        assert_eq!(controller.level(), BrightnessLevel::ThreeQuarters);
         assert_eq!(
             controller.sent_color(),
-            BrightnessLevel::TwoThirds.scale(base)
+            BrightnessLevel::ThreeQuarters.scale(base)
         );
 
         // Holding the bit down reports no further change, so no further step.
@@ -4657,10 +4674,10 @@ mod tests {
         let events = harness.observe(&released);
         assert_eq!(events.len(), 1, "the release is still one event");
         assert_eq!(events[0].brightness_press(), None);
-        assert_eq!(controller.level(), BrightnessLevel::TwoThirds);
+        assert_eq!(controller.level(), BrightnessLevel::ThreeQuarters);
         assert_eq!(
             controller.sent_color(),
-            BrightnessLevel::TwoThirds.scale(base)
+            BrightnessLevel::ThreeQuarters.scale(base)
         );
 
         // Bit 71 sits outside the G-key bits, so G1-G6 decode as before.
