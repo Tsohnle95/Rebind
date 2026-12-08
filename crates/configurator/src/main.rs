@@ -2156,6 +2156,52 @@ fn parse_bench_args() -> BenchArgs {
     args
 }
 
+/// What the placement watchdog should do with the window on this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacementAction {
+    /// Move the window back onto the target display.
+    Apply,
+    /// The window is inside the target display; leave it alone.
+    Hold,
+    /// Stop watching: placement belongs to the user or the system now.
+    Stop,
+}
+
+/// Correction window: winit can ignore a pre-show position, so watch for about
+/// 4.5 s (15 ticks at 300 ms).
+const PLACEMENT_TICK_BUDGET: u32 = 15;
+/// At most this many corrections before placement is left to the system.
+const PLACEMENT_CORRECTION_BUDGET: u32 = 6;
+/// Sentinel stored in the correction counter once the window has been observed
+/// inside its target display. Every later call returns `Stop`, which is what
+/// makes "once inside, never move again" hold even if the user drags the
+/// window out afterwards.
+const PLACEMENT_SETTLED: u32 = u32::MAX;
+
+/// Placement is opt-in: only `--place-on-aoc` or an automated run that already
+/// implies it may move the window. A normal launch must never call
+/// `set_position` and must not start the watchdog.
+fn should_place_window(place_on_aoc: bool, bench_json: bool, self_check: bool) -> bool {
+    place_on_aoc || bench_json || self_check
+}
+
+/// Decide one watchdog tick. Outside the target display the window is moved
+/// back, but only within the tick and correction budgets; once it has been seen
+/// inside (the caller records that with [`PLACEMENT_SETTLED`]) it is never
+/// moved again.
+fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementAction {
+    if corrections == PLACEMENT_SETTLED {
+        return PlacementAction::Stop;
+    }
+    if inside {
+        return PlacementAction::Hold;
+    }
+    if ticks > PLACEMENT_TICK_BUDGET || corrections >= PLACEMENT_CORRECTION_BUDGET {
+        return PlacementAction::Stop;
+    }
+    PlacementAction::Apply
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let bench_args = parse_bench_args();
     let place_on_secondary = std::env::args().any(|arg| arg == "--place-on-aoc");
@@ -2443,49 +2489,61 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let mut placement_watchdog: Option<slint::Timer> = None;
-    let automated_launch = bench_args.json.is_some() || bench_args.self_check || place_on_secondary;
-    {
-        // The configurator belongs on the AOC, including normal launches; the
-        // main display is never the intended surface.
+    if should_place_window(
+        place_on_secondary,
+        bench_args.json.is_some(),
+        bench_args.self_check,
+    ) {
+        // Placement is opt-in. A normal launch (including the `open` from the
+        // installer) leaves the window where the system puts it, so it is
+        // freely draggable.
         match automated_display_origin() {
             Some((x, y, width, height, name)) => {
                 eprintln!("automated window placed on display: {name}");
                 let target = slint::PhysicalPosition::new(x + 80, y + 80);
                 ui.window()
                     .set_position(slint::WindowPosition::Physical(target));
-                // winit can ignore a pre-show position; keep the window on the
-                // target display instead of letting it settle on the main one.
+                // winit can ignore a pre-show position; correct for a short
+                // window. Once the window has been seen inside the target
+                // display it is never moved again, even if the user drags it
+                // out afterwards.
                 let watchdog_ui = ui.as_weak();
                 let watchdog = slint::Timer::default();
                 let mut corrections = 0u32;
                 let mut ticks = 0u32;
+                let mut finished = false;
                 watchdog.start(
                     slint::TimerMode::Repeated,
                     Duration::from_millis(300),
                     move || {
+                        if finished {
+                            return;
+                        }
                         let Some(ui) = watchdog_ui.upgrade() else {
                             return;
                         };
                         ticks += 1;
-                        if !automated_launch && ticks > 15 {
-                            return;
-                        }
                         let position = ui.window().position();
                         let inside = position.x >= x - 20
                             && position.x < x + width as i32 - 100
                             && position.y >= y - 60
                             && position.y < y + height as i32 - 100;
-                        if inside {
-                            corrections = 0;
-                            return;
+                        match placement_action(inside, ticks, corrections) {
+                            PlacementAction::Apply => {
+                                corrections += 1;
+                                ui.window()
+                                    .set_position(slint::WindowPosition::Physical(target));
+                            }
+                            PlacementAction::Hold => corrections = PLACEMENT_SETTLED,
+                            PlacementAction::Stop => {
+                                if corrections != PLACEMENT_SETTLED
+                                    && corrections >= PLACEMENT_CORRECTION_BUDGET
+                                {
+                                    eprintln!("warning: window repeatedly left {name}; placement left to the system");
+                                }
+                                finished = true;
+                            }
                         }
-                        corrections += 1;
-                        if corrections > 6 {
-                            eprintln!("warning: window repeatedly left {name}; placement left to the system");
-                            return;
-                        }
-                        ui.window()
-                            .set_position(slint::WindowPosition::Physical(target));
                     },
                 );
                 placement_watchdog = Some(watchdog);
@@ -9264,5 +9322,76 @@ mod tests {
             "the second toast must still be up"
         );
         assert!(toast.expire(start + Duration::from_millis(1700)));
+    }
+
+    #[test]
+    fn a_normal_launch_does_not_move_the_window() {
+        assert!(
+            !should_place_window(false, false, false),
+            "a normal launch must leave placement to the system"
+        );
+        assert!(
+            should_place_window(true, false, false),
+            "--place-on-aoc opts in"
+        );
+        assert!(
+            should_place_window(false, true, false),
+            "--bench-json implies placement"
+        );
+        assert!(
+            should_place_window(false, false, true),
+            "--self-check implies placement"
+        );
+    }
+
+    #[test]
+    fn placement_stops_once_the_window_is_inside() {
+        // Outside first: the watchdog corrects the position.
+        assert_eq!(placement_action(false, 1, 0), PlacementAction::Apply);
+        // Observed inside: hold, and let the caller record that placement has
+        // settled.
+        assert_eq!(placement_action(true, 2, 1), PlacementAction::Hold);
+        // A later drag out after having been inside must never be undone.
+        assert_eq!(
+            placement_action(false, 3, PLACEMENT_SETTLED),
+            PlacementAction::Stop
+        );
+        assert_eq!(
+            placement_action(false, 4, PLACEMENT_SETTLED),
+            PlacementAction::Stop
+        );
+    }
+
+    #[test]
+    fn placement_gives_up_after_the_correction_budget() {
+        let mut corrections = 0;
+        for tick in 1..=PLACEMENT_CORRECTION_BUDGET {
+            assert_eq!(
+                placement_action(false, tick, corrections),
+                PlacementAction::Apply,
+                "tick {tick} is still within the correction budget"
+            );
+            corrections += 1;
+        }
+        // The next tick stops instead of moving the window a seventh time.
+        assert_eq!(
+            placement_action(false, PLACEMENT_CORRECTION_BUDGET + 1, corrections),
+            PlacementAction::Stop
+        );
+        // From then on the watchdog never applies again.
+        assert_eq!(
+            placement_action(false, 100, corrections),
+            PlacementAction::Stop
+        );
+        // The tick budget alone also ends a watchdog that never sees the window
+        // inside, so it cannot loop forever.
+        assert_eq!(
+            placement_action(false, PLACEMENT_TICK_BUDGET + 1, 0),
+            PlacementAction::Stop
+        );
+        assert_eq!(
+            placement_action(false, PLACEMENT_TICK_BUDGET, 0),
+            PlacementAction::Apply
+        );
     }
 }
