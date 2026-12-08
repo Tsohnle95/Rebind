@@ -1227,12 +1227,6 @@ struct MousePart {
     // cue on the diagram and the card's title read the same string, so the
     // part the owner clicked can never disagree with the part being edited.
     light-tag: string,
-    // Where the clickable "+ TAG" chip hangs, in board coordinates. It is
-    // data (not a formula) because the two lightable parts sit against
-    // different neighbours: the logo's chip goes to its right, the wheel's
-    // above it, clear of the side-button callouts.
-    tag-left: length,
-    tag-top: length,
 }
 
 component MouseBoard inherits Rectangle {
@@ -1249,15 +1243,15 @@ component MouseBoard inherits Rectangle {
     height: 330px;
 
     property <[MousePart]> parts: [
-        { id: 8, label: "Left click", left: 55px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-left.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
-        { id: 9, label: "Right click", left: 124px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-right.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
-        { id: 3, label: "Left side button 1", left: 52px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-left-1.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
-        { id: 4, label: "Left side button 2", left: 48px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-left-2.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
-        { id: 5, label: "Right side button 1", left: 174px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-right-1.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
-        { id: 6, label: "Right side button 2", left: 178px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-right-2.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
-        { id: 7, label: "CPI button", left: 108px, top: 118px, width: 34px, height: 24px, highlight: @image-url("mouse/focus-cpi.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
-        { id: 2, label: "Scroll wheel", left: 108px, top: 56px, width: 34px, height: 58px, highlight: @image-url("mouse/focus-wheel.png"), light-tag: "WHEEL", tag-left: 93px, tag-top: 30px },
-        { id: 1, label: "Logo", left: 100px, top: 242px, width: 50px, height: 32px, highlight: @image-url("mouse/focus-logo.png"), light-tag: "LOGO", tag-left: 153px, tag-top: 248px },
+        { id: 8, label: "Left click", left: 55px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-left.png"), light-tag: "" },
+        { id: 9, label: "Right click", left: 124px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-right.png"), light-tag: "" },
+        { id: 3, label: "Left side button 1", left: 52px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-left-1.png"), light-tag: "" },
+        { id: 4, label: "Left side button 2", left: 48px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-left-2.png"), light-tag: "" },
+        { id: 5, label: "Right side button 1", left: 174px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-right-1.png"), light-tag: "" },
+        { id: 6, label: "Right side button 2", left: 178px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-right-2.png"), light-tag: "" },
+        { id: 7, label: "CPI button", left: 108px, top: 118px, width: 34px, height: 24px, highlight: @image-url("mouse/focus-cpi.png"), light-tag: "" },
+        { id: 2, label: "Scroll wheel", left: 108px, top: 56px, width: 34px, height: 58px, highlight: @image-url("mouse/focus-wheel.png"), light-tag: "WHEEL" },
+        { id: 1, label: "Logo", left: 100px, top: 242px, width: 50px, height: 32px, highlight: @image-url("mouse/focus-logo.png"), light-tag: "LOGO" },
     ];
 
     Image {
@@ -1326,87 +1320,23 @@ component MouseBoard inherits Rectangle {
         }
 
         if root.show-light-cues && part.light-tag != "" : Rectangle {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
-            background: transparent;
-
-            // The chip is the explicit click target. Declared first so the
-            // ring below can light up while the pointer is over either one.
-            cue-ta := TouchArea {
-                x: part.tag-left;
-                y: part.tag-top;
-                width: 64px;
-                height: 20px;
-                mouse-cursor: pointer;
-                clicked => { root.zone(part.id); }
-            }
-
-            // Ring tracing the part that can be lit.
-            Rectangle {
-                x: part.left - 5px;
-                y: part.top - 5px;
-                width: part.width + 10px;
-                height: part.height + 10px;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: root.selected-zone == part.id ? Theme.accent
-                    : (cue-ta.has-hover || part-ta.has-hover) ? Theme.accent-light
-                    : Theme.accent-line;
-                background: root.selected-zone == part.id ? #f0c24a1f
-                    : (cue-ta.has-hover || part-ta.has-hover) ? #f0c24a10
-                    : transparent;
-                animate border-color { duration: 110ms; }
-                animate background { duration: 110ms; }
-            }
-
-            // "+ LOGO" / "+ WHEEL" chip: a permanent, numbered-style marker
-            // that says the area is clickable before the owner hovers it.
-            Rectangle {
-                x: part.tag-left;
-                y: part.tag-top;
-                width: 64px;
-                height: 20px;
-                border-radius: 10px;
-                background: root.selected-zone == part.id ? #2e2817f2 : #0b0d10e6;
-                border-width: 1px;
-                border-color: root.selected-zone == part.id ? Theme.accent
-                    : (cue-ta.has-hover || part-ta.has-hover) ? Theme.accent-light
-                    : Theme.border-hot;
-                HorizontalBox {
-                    padding-left: 3px;
-                    padding-right: 5px;
-                    spacing: 4px;
-                    Rectangle {
-                        width: 14px;
-                        height: 14px;
-                        border-radius: 7px;
-                        background: root.selected-zone == part.id
-                            ? @linear-gradient(180deg, #f8d97e 0%, #d9a441 100%)
-                            : #22262d;
-                        border-width: 1px;
-                        border-color: root.selected-zone == part.id ? #ffe9b0 : Theme.border-hot;
-                        Text {
-                            text: "+";
-                            color: root.selected-zone == part.id ? #14100a : Theme.text;
-                            font-size: 10px;
-                            font-weight: 800;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                    Text {
-                        text: part.light-tag;
-                        color: root.selected-zone == part.id ? Theme.accent-light : Theme.muted;
-                        font-size: 8px;
-                        font-weight: 800;
-                        letter-spacing: 0.6px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-            }
+            // The ring marks the two lightable areas on the artwork. The click
+            // targets themselves are MouseCallouts outside the silhouette,
+            // each with a 1px leader pointing at this ring.
+            x: part.left - 5px;
+            y: part.top - 5px;
+            width: part.width + 10px;
+            height: part.height + 10px;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.selected-zone == part.id ? Theme.accent
+                : part-ta.has-hover ? Theme.accent-light
+                : Theme.accent-line;
+            background: root.selected-zone == part.id ? #f0c24a1f
+                : part-ta.has-hover ? #f0c24a10
+                : transparent;
+            animate border-color { duration: 110ms; }
+            animate background { duration: 110ms; }
         }
     }
 }
@@ -1415,20 +1345,33 @@ component MouseCallout inherits Rectangle {
     in property <string> badge;
     in property <string> label;
     in property <bool> selected;
+    // The side-button board has room for the full 140px chip; the two
+    // lighting callouts sit in the margins beside the mouse, so they ask for
+    // a narrower one. Everything else about the treatment is shared.
+    in property <length> chip-width: 140px;
+    // The lighting callouts are the only way to select a part, so their
+    // hover feedback is an accent tint rather than the quieter rim the
+    // side-button callouts use.
+    in property <bool> accent-hover: false;
     callback clicked;
 
-    width: 140px;
+    property <bool> hot: root.accent-hover && callout-ta.has-hover;
+
+    width: root.chip-width;
     height: 40px;
     border-radius: Theme.radius-control;
     background: root.selected ? Theme.surface-accent : Theme.surface-raised;
     border-width: 1px;
-    border-color: root.selected ? Theme.accent-line : (callout-ta.has-hover ? Theme.border-hot : Theme.border);
+    border-color: root.selected ? Theme.accent-line
+        : root.hot ? Theme.accent
+        : callout-ta.has-hover ? Theme.border-hot
+        : Theme.border;
     Rectangle {
         x: 12px;
         y: 1px;
         width: max(parent.width - 24px, 0px);
         height: 1px;
-        background: root.selected ? #f0c24a40 : #ffffff0f;
+        background: root.selected ? #f0c24a40 : root.hot ? #f0c24a26 : #ffffff0f;
     }
     HorizontalBox {
         padding-left: 8px;
@@ -1440,10 +1383,10 @@ component MouseCallout inherits Rectangle {
             border-radius: 10px;
             background: root.selected ? @linear-gradient(180deg, #f8d97e 0%, #d9a441 100%) : #22262d;
             border-width: 1px;
-            border-color: root.selected ? #ffe9b0 : Theme.border-hot;
-            Text { text: root.badge; color: root.selected ? #14100a : Theme.text; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+            border-color: root.selected ? #ffe9b0 : root.hot ? Theme.accent : Theme.border-hot;
+            Text { text: root.badge; color: root.selected ? #14100a : root.hot ? Theme.accent-light : Theme.text; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
         }
-        Text { text: root.label; color: root.selected ? Theme.accent : Theme.text; font-size: 10px; font-weight: 800; vertical-alignment: center; overflow: elide; }
+        Text { text: root.label; color: root.selected ? Theme.accent : root.hot ? Theme.accent-light : Theme.text; font-size: 10px; font-weight: 800; vertical-alignment: center; overflow: elide; }
     }
     callout-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -2661,15 +2604,22 @@ export component AppWindow inherits Window {
                     // always be scrolled clear of the viewport edge.
                     padding-bottom: 28px;
                     spacing: 13px;
-                    // Pack content from the top. The layout default (stretch)
-                    // spreads leftover vertical space between every child, which
-                    // produced the huge, accidental gaps on short pages.
-                    alignment: start;
+                    // Pack content from the top, except on the mouse pages:
+                    // there the one child is stretched to the viewport height so
+                    // the LIGHTING row can be centred instead of floating at
+                    // the top. The default (stretch) on every other page spread
+                    // leftover vertical space between children, which produced
+                    // the huge, accidental gaps on short pages.
+                    alignment: root.is-sensei ? LayoutAlignment.stretch : LayoutAlignment.start;
 
                     if root.is-sensei : VerticalBox {
+                        // Fills the viewport so the page below can centre its
+                        // content; the tabs keep their own height.
+                        vertical-stretch: 1;
                         spacing: 16px;
-                        alignment: start;
+                        alignment: root.sensei-page == 0 ? LayoutAlignment.stretch : LayoutAlignment.start;
                         HorizontalBox {
+                            vertical-stretch: 0;
                             spacing: 6px;
                             alignment: start;
                             TabButton { label: "LIGHTING"; active: root.sensei-page == 0; clicked => { root.sensei-page = 0; } }
@@ -2677,26 +2627,86 @@ export component AppWindow inherits Window {
                             TabButton { label: "SIDE BUTTONS"; active: root.sensei-page == 2; clicked => { root.sensei-page = 2; } }
                         }
                         if root.sensei-page == 0 : VerticalBox {
+                            // Fills the space under the tabs and centres the
+                            // label + row as one group, so the page never ends
+                            // halfway down the window.
+                            vertical-stretch: 1;
                             spacing: 16px;
-                            alignment: start;
+                            alignment: center;
                         SectionLabel { label: "LIGHTING"; }
                         HorizontalBox {
                             spacing: 20px;
-                            // The diagram is the selector: the rings and "+" chips
-                            // mark the two lightable areas, and only those two
-                            // part hit targets are live on this page.
+                            // The board keeps its 250x330 artwork and is offset
+                            // 75px inside a 400px stage. That leaves a margin on
+                            // each side of the silhouette for a MouseCallout,
+                            // and the callout is joined to the ring by a 1px
+                            // leader: the same annotation treatment as the
+                            // side-button page.
                             VerticalBox {
                                 spacing: 10px;
                                 alignment: start;
-                                MouseBoard {
-                                    selected-zone <=> root.palette-target;
-                                    show-light-cues: true;
-                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                    zone(z) => { if z == 1 || z == 2 { root.palette-target = z; } }
+                                Rectangle {
+                                    width: 400px;
+                                    height: 330px;
+                                    background: transparent;
+                                    MouseBoard {
+                                        x: 75px;
+                                        y: 0;
+                                        width: 250px;
+                                        height: 330px;
+                                        selected-zone <=> root.palette-target;
+                                        show-light-cues: true;
+                                        logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                        wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                        zone(z) => { if z == 1 || z == 2 { root.palette-target = z; } }
+                                    }
+                                    // Callout edge -> ring edge, at the part's
+                                    // vertical centre (wheel y=85, logo y=258).
+                                    Path {
+                                        x: 0;
+                                        y: 0;
+                                        width: 400px;
+                                        height: 330px;
+                                        viewbox-width: 400.0;
+                                        viewbox-height: 330.0;
+                                        commands: "M 123 85 L 178 85";
+                                        stroke: root.palette-target == 2 ? Theme.accent : Theme.accent-line;
+                                        stroke-width: 1px;
+                                    }
+                                    Path {
+                                        x: 0;
+                                        y: 0;
+                                        width: 400px;
+                                        height: 330px;
+                                        viewbox-width: 400.0;
+                                        viewbox-height: 330.0;
+                                        commands: "M 278 258 L 230 258";
+                                        stroke: root.palette-target == 1 ? Theme.accent : Theme.accent-line;
+                                        stroke-width: 1px;
+                                    }
+                                    MouseCallout {
+                                        x: 15px;
+                                        y: 65px;
+                                        chip-width: 108px;
+                                        accent-hover: true;
+                                        badge: "+";
+                                        label: "WHEEL";
+                                        selected: root.palette-target == 2;
+                                        clicked => { root.palette-target = 2; }
+                                    }
+                                    MouseCallout {
+                                        x: 278px;
+                                        y: 238px;
+                                        chip-width: 108px;
+                                        accent-hover: true;
+                                        badge: "+";
+                                        label: "LOGO";
+                                        selected: root.palette-target == 1;
+                                        clicked => { root.palette-target = 1; }
+                                    }
                                 }
                                 Text {
-                                    width: 250px;
+                                    width: 400px;
                                     text: "Click the logo or the wheel to edit its colour.";
                                     color: Theme.dim;
                                     font-size: 11px;
