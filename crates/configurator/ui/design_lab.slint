@@ -646,6 +646,11 @@ export component DesignLabWindow inherits Window {
     height: 900px;
     background: Lab.canvas;
 
+    // "" shows the whole gallery; a group name (cards, buttons, tabs,
+    // headers, rows, inputs, badges, menus) shows only that section so it can
+    // be captured in one screen without scrolling.
+    in property <string> section: "";
+
     VerticalLayout {
         width: 1280px;
         height: 900px;
@@ -673,13 +678,13 @@ export component DesignLabWindow inherits Window {
                 width: 1280px;
                 padding-left: 40px;
                 padding-right: 40px;
-                padding-top: 24px;
-                padding-bottom: 80px;
-                spacing: 34px;
+                padding-top: root.section == "" ? 24px : 16px;
+                padding-bottom: root.section == "" ? 80px : 16px;
+                spacing: root.section == "" ? 34px : 0px;
                 alignment: start;
 
                 // Page header
-                Rectangle {
+                if root.section == "" : Rectangle {
                     height: 150px;
                     background: transparent;
                     T { x: 0; y: 10px; width: 400px; text: "COMPONENT GALLERY · REV 01"; color: Lab.ice; font-size: 8.5px; font-weight: 700; letter-spacing: 2px; }
@@ -702,7 +707,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 01 · colour and setting cards
-                Section {
+                if root.section == "" || root.section == "cards" : Section {
                     index: "01";
                     title: "Surfaces & colour";
                     detail: "Cards for staged colour, profiles, DPI and state.";
@@ -738,7 +743,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 02 · buttons
-                Section {
+                if root.section == "" || root.section == "buttons" : Section {
                     index: "02";
                     title: "Buttons";
                     detail: "Primary through disabled, with the state beside the rest state.";
@@ -889,7 +894,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 03 · tabs and segmented controls
-                Section {
+                if root.section == "" || root.section == "tabs" : Section {
                     index: "03";
                     title: "Tabs & segmented";
                     detail: "Six ways to switch a panel without adding another border.";
@@ -998,7 +1003,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 04 · section headers and panel titles
-                Section {
+                if root.section == "" || root.section == "headers" : Section {
                     index: "04";
                     title: "Headers & panel titles";
                     detail: "Small type, a rule, and one status cue — never a decorative rail.";
@@ -1064,7 +1069,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 05 · list rows
-                Section {
+                if root.section == "" || root.section == "rows" : Section {
                     index: "05";
                     title: "List rows";
                     detail: "Devices, profiles, presets, swatches, menus and key bindings.";
@@ -1164,7 +1169,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 06 · inputs
-                Section {
+                if root.section == "" || root.section == "inputs" : Section {
                     index: "06";
                     title: "Inputs";
                     detail: "Text, filtered drop-down, spin, slider and a colour lens.";
@@ -1250,7 +1255,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 07 · badges and status
-                Section {
+                if root.section == "" || root.section == "badges" : Section {
                     index: "07";
                     title: "Badges & status";
                     detail: "Toast, inline state, count and dot — the quiet end of the system.";
@@ -1306,7 +1311,7 @@ export component DesignLabWindow inherits Window {
                 }
 
                 // 08 · menus and popovers
-                Section {
+                if root.section == "" || root.section == "menus" : Section {
                     index: "08";
                     title: "Menus & popovers";
                     detail: "Overlays lift with tone and a hairline, not a blurred shadow.";
@@ -1387,6 +1392,7 @@ export component DesignLabWindow inherits Window {
         height: 800px;
         border-radius: 1px;
         background: #ffffff08;
+        visible: root.section == "";
     }
     Rectangle {
         x: 1265px;
@@ -1395,5 +1401,6 @@ export component DesignLabWindow inherits Window {
         height: 64px;
         border-radius: 2px;
         background: #ffffff26;
+        visible: root.section == "";
     }
 }

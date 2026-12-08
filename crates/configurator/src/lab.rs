@@ -10,6 +10,28 @@ include!(concat!(env!("OUT_DIR"), "/design_lab.rs"));
 /// window opens on the owner's AOC panel; without the flag the OS places it.
 pub fn run(args: &[String]) -> Result<(), slint::PlatformError> {
     let ui = DesignLabWindow::new()?;
+
+    // `--lab-section <group>` renders one group only, so a reviewer can
+    // capture each group without scrolling. An unknown group keeps the full
+    // gallery; no flag at all behaves exactly as before.
+    const GROUPS: [&str; 8] = [
+        "cards", "buttons", "tabs", "headers", "rows", "inputs", "badges", "menus",
+    ];
+    let mut section = String::new();
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if let Some(value) = arg.strip_prefix("--lab-section=") {
+            section = value.to_string();
+        } else if arg == "--lab-section"
+            && let Some(value) = iter.next()
+        {
+            section = value.clone();
+        }
+    }
+    if GROUPS.contains(&section.as_str()) {
+        ui.set_section(section.into());
+    }
+
     if args.iter().any(|arg| arg == "--place-on-aoc")
         && let Some((x, y, _width, _height, _name)) = crate::automated_display_origin()
     {
