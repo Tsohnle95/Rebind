@@ -1345,14 +1345,22 @@ component MouseCallout inherits Rectangle {
     in property <string> badge;
     in property <string> label;
     in property <bool> selected;
-    // The side-button board has room for the full 140px chip; the two
-    // lighting callouts sit in the margins beside the mouse, so they ask for
-    // a narrower one. Everything else about the treatment is shared.
+    // Both boards use the same 140px chip: the side-button callouts sit in
+    // their margins, and the lighting callouts fill the right-hand gutter of
+    // the mouse stage.
     in property <length> chip-width: 140px;
     // The lighting callouts are the only way to select a part, so their
     // hover feedback is an accent tint rather than the quieter rim the
     // side-button callouts use.
     in property <bool> accent-hover: false;
+    // Optional trailing detail. The lighting callouts put the part's live
+    // hex here; the side-button page leaves it empty and the label keeps the
+    // room it always had.
+    in property <string> detail: "";
+    // Optional leading colour swatch, gated by `show-swatch` so a real black
+    // swatch is distinguishable from the side-button page's "no swatch".
+    in property <color> swatch;
+    in property <bool> show-swatch: false;
     callback clicked;
 
     property <bool> hot: root.accent-hover && callout-ta.has-hover;
@@ -1377,7 +1385,15 @@ component MouseCallout inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 8px;
-        Rectangle {
+        if root.show-swatch : Rectangle {
+            width: 12px;
+            height: 12px;
+            border-radius: 3px;
+            background: root.swatch;
+            border-width: 1px;
+            border-color: #ffffff66;
+        }
+        if root.badge != "" : Rectangle {
             width: 20px;
             height: 20px;
             border-radius: 10px;
@@ -1386,7 +1402,24 @@ component MouseCallout inherits Rectangle {
             border-color: root.selected ? #ffe9b0 : root.hot ? Theme.accent : Theme.border-hot;
             Text { text: root.badge; color: root.selected ? #14100a : root.hot ? Theme.accent-light : Theme.text; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
         }
-        Text { text: root.label; color: root.selected ? Theme.accent : root.hot ? Theme.accent-light : Theme.text; font-size: 10px; font-weight: 800; vertical-alignment: center; overflow: elide; }
+        Text {
+            text: root.label;
+            horizontal-stretch: 1;
+            color: root.selected ? Theme.accent : root.hot ? Theme.accent-light : Theme.text;
+            font-size: 10px;
+            font-weight: 800;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.detail != "" : Text {
+            text: root.detail;
+            color: Theme.dim;
+            font-size: 9px;
+            font-weight: 700;
+            font-family: "Menlo";
+            letter-spacing: 0.2px;
+            vertical-alignment: center;
+        }
     }
     callout-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -2094,6 +2127,14 @@ export component AppWindow inherits Window {
     callback save-saved-color(int);
     callback pick-saved-color(color, int);
     callback forget-saved-color(color);
+    // The lighting page's callouts and the diagram's two light rings report
+    // the part they selected (1 = logo, 2 = wheel, the palette-target
+    // contract) so Rust can keep the selection for its state-level contract.
+    callback select-mouse-light(int);
+    // Hex strings the light callouts show. Rust writes them from the staged
+    // colours, so a chip never names a colour the sliders do not.
+    in property <string> logo-hex: "#000000";
+    in property <string> wheel-hex: "#000000";
 
     // ── modal colour picker ───────────────────────────────────────────────
     // Rust owns the HSV state for the open session; these are the display
@@ -2636,82 +2677,87 @@ export component AppWindow inherits Window {
                         SectionLabel { label: "LIGHTING"; }
                         HorizontalBox {
                             spacing: 20px;
-                            // The board keeps its 250x330 artwork and is offset
-                            // 75px inside a 400px stage. That leaves a margin on
-                            // each side of the silhouette for a MouseCallout,
-                            // and the callout is joined to the ring by a 1px
-                            // leader: the same annotation treatment as the
-                            // side-button page.
-                            VerticalBox {
-                                spacing: 10px;
-                                alignment: start;
-                                Rectangle {
+                            // The mouse is pinned to the left of a 400px
+                            // stage, so the artwork starts at the page's left
+                            // edge. The two light callouts fill the 260..400
+                            // gutter on its right. Each leader is a 2px
+                            // vector from the light's ring to the callout;
+                            // it is painted under the board, so only the run
+                            // outside the silhouette is visible and the
+                            // annotation never crosses the artwork.
+                            Rectangle {
+                                width: 400px;
+                                height: 330px;
+                                background: transparent;
+                                // Ring edge -> callout edge, at each light's
+                                // vertical centre (wheel y=85, logo y=258).
+                                Path {
+                                    x: 0;
+                                    y: 0;
                                     width: 400px;
                                     height: 330px;
-                                    background: transparent;
-                                    MouseBoard {
-                                        x: 75px;
-                                        y: 0;
-                                        width: 250px;
-                                        height: 330px;
-                                        selected-zone <=> root.palette-target;
-                                        show-light-cues: true;
-                                        logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                        wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                        zone(z) => { if z == 1 || z == 2 { root.palette-target = z; } }
-                                    }
-                                    // Callout edge -> ring edge, at the part's
-                                    // vertical centre (wheel y=85, logo y=258).
-                                    Path {
-                                        x: 0;
-                                        y: 0;
-                                        width: 400px;
-                                        height: 330px;
-                                        viewbox-width: 400.0;
-                                        viewbox-height: 330.0;
-                                        commands: "M 123 85 L 178 85";
-                                        stroke: root.palette-target == 2 ? Theme.accent : Theme.accent-line;
-                                        stroke-width: 1px;
-                                    }
-                                    Path {
-                                        x: 0;
-                                        y: 0;
-                                        width: 400px;
-                                        height: 330px;
-                                        viewbox-width: 400.0;
-                                        viewbox-height: 330.0;
-                                        commands: "M 278 258 L 230 258";
-                                        stroke: root.palette-target == 1 ? Theme.accent : Theme.accent-line;
-                                        stroke-width: 1px;
-                                    }
-                                    MouseCallout {
-                                        x: 15px;
-                                        y: 65px;
-                                        chip-width: 108px;
-                                        accent-hover: true;
-                                        badge: "+";
-                                        label: "WHEEL";
-                                        selected: root.palette-target == 2;
-                                        clicked => { root.palette-target = 2; }
-                                    }
-                                    MouseCallout {
-                                        x: 278px;
-                                        y: 238px;
-                                        chip-width: 108px;
-                                        accent-hover: true;
-                                        badge: "+";
-                                        label: "LOGO";
-                                        selected: root.palette-target == 1;
-                                        clicked => { root.palette-target = 1; }
+                                    viewbox-width: 400.0;
+                                    viewbox-height: 330.0;
+                                    commands: "M 147 85 L 260 85";
+                                    stroke: root.palette-target == 2 ? Theme.accent : Theme.accent-line;
+                                    stroke-width: 2px;
+                                }
+                                Path {
+                                    x: 0;
+                                    y: 0;
+                                    width: 400px;
+                                    height: 330px;
+                                    viewbox-width: 400.0;
+                                    viewbox-height: 330.0;
+                                    commands: "M 155 258 L 260 258";
+                                    stroke: root.palette-target == 1 ? Theme.accent : Theme.accent-line;
+                                    stroke-width: 2px;
+                                }
+                                MouseBoard {
+                                    x: 0;
+                                    y: 0;
+                                    width: 250px;
+                                    height: 330px;
+                                    selected-zone <=> root.palette-target;
+                                    show-light-cues: true;
+                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    zone(z) => {
+                                        if z == 1 || z == 2 {
+                                            root.palette-target = z;
+                                            root.select-mouse-light(z);
+                                        }
                                     }
                                 }
-                                Text {
-                                    width: 400px;
-                                    text: "Click the logo or the wheel to edit its colour.";
-                                    color: Theme.dim;
-                                    font-size: 11px;
-                                    horizontal-alignment: center;
-                                    wrap: word-wrap;
+                                // Each chip names the light and shows the
+                                // staged colour twice: the swatch and the
+                                // live hex. Clicking it is the only selection
+                                // step; the card below follows palette-target.
+                                MouseCallout {
+                                    x: 260px;
+                                    y: 65px;
+                                    chip-width: 140px;
+                                    accent-hover: true;
+                                    badge: "";
+                                    label: "WHEEL";
+                                    detail: root.wheel-hex;
+                                    swatch: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    show-swatch: true;
+                                    selected: root.palette-target == 2;
+                                    clicked => { root.palette-target = 2; root.select-mouse-light(2); }
+                                }
+                                MouseCallout {
+                                    x: 260px;
+                                    y: 238px;
+                                    chip-width: 140px;
+                                    accent-hover: true;
+                                    badge: "";
+                                    label: "LOGO";
+                                    detail: root.logo-hex;
+                                    swatch: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                    show-swatch: true;
+                                    selected: root.palette-target == 1;
+                                    clicked => { root.palette-target = 1; root.select-mouse-light(1); }
                                 }
                             }
                             // One card in the space the two used to take: title,

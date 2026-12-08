@@ -277,6 +277,38 @@ impl ColorTarget {
     }
 }
 
+/// Which of the mouse's two lights the single lighting card edits.
+///
+/// The numeric ids are the same `palette-target` contract `app.slint` uses
+/// (1 = logo, 2 = wheel). The page opens on the logo, matching the window's
+/// default `palette-target: 1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MouseLight {
+    Logo = 1,
+    Wheel = 2,
+}
+
+impl MouseLight {
+    fn from_index(index: i32) -> Option<Self> {
+        match index {
+            1 => Some(Self::Logo),
+            2 => Some(Self::Wheel),
+            _ => None,
+        }
+    }
+
+    fn index(self) -> i32 {
+        self as i32
+    }
+
+    fn target(self) -> ColorTarget {
+        match self {
+            Self::Logo => ColorTarget::Logo,
+            Self::Wheel => ColorTarget::Wheel,
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct GKeyFile {
     schema: u32,
@@ -463,6 +495,10 @@ struct AppState {
     profile_path: PathBuf,
     logo: Rgb,
     wheel: Rgb,
+    /// The mouse light the single lighting card edits. The callouts report
+    /// their part through `select-mouse-light`; the page's default is the
+    /// logo, matching `palette-target: 1`.
+    mouse_light: MouseLight,
     dpi1: u16,
     dpi2: u16,
     dpi3: Option<u16>,
@@ -688,6 +724,7 @@ impl AppState {
             profile_path,
             logo: Rgb::BLACK,
             wheel: Rgb::BLACK,
+            mouse_light: MouseLight::Logo,
             dpi1: 800,
             dpi2: 1600,
             dpi3: None,
@@ -1141,6 +1178,18 @@ impl AppState {
             ColorTarget::Wheel => self.wheel = color,
             ColorTarget::Keyboard => self.keyboard = color,
         }
+    }
+
+    /// Select the light the single lighting card edits.
+    fn select_mouse_light(&mut self, light: MouseLight) {
+        self.mouse_light = light;
+    }
+
+    /// The string the light callout shows for `light`: the staged colour as
+    /// an uppercase `#RRGGBB`. The chip's swatch and this text both read the
+    /// same staged value the card's sliders write.
+    fn callout_detail(&self, light: MouseLight) -> String {
+        self.color(light.target()).to_hex().to_uppercase()
     }
 
     /// Write the whole store (profiles and per-device palettes) atomically.
@@ -4012,6 +4061,22 @@ fn install_callbacks(
         }
     });
 
+    // A lighting callout (or one of the diagram's light rings) selected its
+    // part. The chip already switched `palette-target` for the instant card
+    // update; Rust records the same selection so the next sync cannot snap
+    // the card back to the other light.
+    let light_ui = ui.as_weak();
+    let light_state = Arc::clone(state);
+    ui.on_select_mouse_light(move |index| {
+        let Some(light) = MouseLight::from_index(index) else {
+            return;
+        };
+        light_state.lock().unwrap().select_mouse_light(light);
+        if let Some(ui) = light_ui.upgrade() {
+            ui.set_palette_target(light.index());
+        }
+    });
+
     // Save the colour currently shown by the target sliders as a quick-palette
     // entry for the selected device, then persist it to profiles.json.
     let palette_save_ui = ui.as_weak();
@@ -4730,6 +4795,11 @@ fn sync_from_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
         channel(ui.get_wheel_green()),
         channel(ui.get_wheel_blue()),
     );
+    // The chip hex is part of the live editing surface, not a post-apply
+    // readout: every slider move that reaches `edit-changed` refreshes it from
+    // the value just staged above.
+    ui.set_logo_hex(state.callout_detail(MouseLight::Logo).into());
+    ui.set_wheel_hex(state.callout_detail(MouseLight::Wheel).into());
     state.keyboard = Rgb::new(
         channel(ui.get_kb_red()),
         channel(ui.get_kb_green()),
@@ -5033,6 +5103,11 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_wheel_red(i32::from(state.wheel.r));
     ui.set_wheel_green(i32::from(state.wheel.g));
     ui.set_wheel_blue(i32::from(state.wheel.b));
+    // The lighting callouts and the card are one selection: the chips' hex
+    // labels and the card's part all follow the same staged colours.
+    ui.set_palette_target(state.mouse_light.index());
+    ui.set_logo_hex(state.callout_detail(MouseLight::Logo).into());
+    ui.set_wheel_hex(state.callout_detail(MouseLight::Wheel).into());
     ui.set_dpi1(i32::from(state.dpi1));
     ui.set_dpi2(i32::from(state.dpi2));
     ui.set_dpi3(i32::from(state.dpi3.unwrap_or(2400)));
@@ -7286,6 +7361,80 @@ mod tests {
         // keyboard's own palette, which the mouse page never selects.
         assert_eq!(ColorTarget::from_index(3), Some(ColorTarget::Keyboard));
         assert_eq!(ColorTarget::from_index(0), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clicking_a_light_callout_selects_that_light() {
+        let dir = temp_dir("light-callout-select");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let logo = Rgb::new(12, 200, 40);
+        let wheel = Rgb::new(240, 60, 12);
+        app.set_color(ColorTarget::Logo, logo);
+        app.set_color(ColorTarget::Wheel, wheel);
+
+        // The page opens on the logo, the window's default palette-target 1.
+        assert_eq!(app.mouse_light, MouseLight::Logo);
+        assert_eq!(app.mouse_light.index(), 1);
+
+        // The WHEEL chip carries target 2. Selecting it moves the one card's
+        // edit target to the wheel; editing there must leave the logo alone.
+        let wheel_chip = MouseLight::from_index(2).expect("2 is the wheel callout");
+        app.select_mouse_light(wheel_chip);
+        assert_eq!(app.mouse_light, MouseLight::Wheel);
+        assert_eq!(app.mouse_light.target(), ColorTarget::Wheel);
+        let wheel_edit = Rgb::new(1, 2, 3);
+        let target = app.mouse_light.target();
+        app.set_color(target, wheel_edit);
+        assert_eq!(app.color(ColorTarget::Wheel), wheel_edit);
+        assert_eq!(
+            app.color(ColorTarget::Logo),
+            logo,
+            "a wheel edit must not touch the logo"
+        );
+
+        // The LOGO chip carries target 1 and swings the same card back.
+        let logo_chip = MouseLight::from_index(1).expect("1 is the logo callout");
+        app.select_mouse_light(logo_chip);
+        assert_eq!(app.mouse_light, MouseLight::Logo);
+        assert_eq!(app.mouse_light.target(), ColorTarget::Logo);
+        let logo_edit = Rgb::new(9, 8, 7);
+        let target = app.mouse_light.target();
+        app.set_color(target, logo_edit);
+        assert_eq!(app.color(ColorTarget::Logo), logo_edit);
+        assert_eq!(
+            app.color(ColorTarget::Wheel),
+            wheel_edit,
+            "a logo edit must not touch the wheel"
+        );
+
+        // The chip ids are the same contract as palette-target; the mouse
+        // page has no third light.
+        assert_eq!(MouseLight::from_index(3), None);
+        assert_eq!(MouseLight::from_index(0), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_callout_detail_is_the_current_hex() {
+        let dir = temp_dir("light-callout-hex");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        app.set_color(ColorTarget::Logo, Rgb::new(0, 255, 0));
+        app.set_color(ColorTarget::Wheel, Rgb::new(255, 0, 0));
+
+        // Each chip shows its own staged colour, not the selected one twice.
+        assert_eq!(app.callout_detail(MouseLight::Logo), "#00FF00");
+        assert_eq!(app.callout_detail(MouseLight::Wheel), "#FF0000");
+
+        // Staging through the selected target updates that chip live and
+        // leaves the other light's detail unchanged.
+        app.select_mouse_light(MouseLight::Wheel);
+        let target = app.mouse_light.target();
+        app.set_color(target, Rgb::new(0x12, 0x34, 0xab));
+        assert_eq!(app.callout_detail(MouseLight::Wheel), "#1234AB");
+        assert_eq!(app.callout_detail(MouseLight::Logo), "#00FF00");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
