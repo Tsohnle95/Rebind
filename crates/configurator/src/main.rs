@@ -557,6 +557,11 @@ struct AppState {
     device_applied: BTreeMap<Model, Applied>,
     k95_active: bool,
     profile_name: String,
+    /// The store id of the profile whose values are currently staged, if one
+    /// was adopted. `profile_name` alone cannot answer "which saved profile is
+    /// this?", which SAVE needs to rename in place instead of appending a
+    /// second copy under the new name.
+    loaded_profile: Option<String>,
     /// The K95 profile the hardware profile button last selected. It anchors
     /// the cycle while the window is showing the other device, where
     /// `profile_name` belongs to that device. When the K95 is selected,
@@ -750,6 +755,7 @@ impl AppState {
             device_applied: BTreeMap::new(),
             k95_active: false,
             profile_name: "Default".to_string(),
+            loaded_profile: None,
             k95_cycle_name: None,
             profile_warning: warnings.join(" "),
             first_inventory_at: None,
@@ -913,6 +919,7 @@ impl AppState {
             }
         }
         self.profile_name = profile.name.clone();
+        self.loaded_profile = Some(profile.id.clone());
         self.dirty = false;
         self.edit_revision = self.edit_revision.wrapping_add(1);
     }
@@ -942,6 +949,7 @@ impl AppState {
             self.dpi2 = 1600;
             self.keyboard = Rgb::BLACK;
             self.profile_name = "Default".to_string();
+            self.loaded_profile = None;
             self.dirty = false;
             self.edit_revision = self.edit_revision.wrapping_add(1);
         }
@@ -1110,6 +1118,7 @@ impl AppState {
             .profile_name
             .trim()
             .eq_ignore_ascii_case(removed.name.trim())
+            || self.loaded_profile.as_deref() == Some(removed.id.as_str())
         {
             self.load_profile(model);
         }
@@ -1148,18 +1157,6 @@ impl AppState {
         self.k95_row()
             .and_then(|row| row.control_collection())
             .map(|collection| collection.raw.path.clone())
-    }
-
-    fn profile_hint(&self) -> String {
-        let Some(model) = self.selected_model() else {
-            return String::new();
-        };
-        let names = self.profiles.names_for(model);
-        if names.is_empty() {
-            "No saved profile for this device.".to_string()
-        } else {
-            format!("Saved: {}", names.join(", "))
-        }
     }
 
     /// Read the colour a quick-palette action targets.
@@ -1259,6 +1256,16 @@ impl AppState {
 
     /// Save an explicit settings snapshot under the current profile name.
     ///
+    /// SAVE is also the rename path, so the typed name resolves against the
+    /// loaded profile rather than always creating a new entry:
+    ///
+    /// * same name as the loaded profile → update it in place;
+    /// * a different name that is not stored → rename the loaded profile (same
+    ///   id, new name) and update its settings;
+    /// * a different name that *is* stored → update that explicit target and
+    ///   leave the loaded profile alone;
+    /// * nothing loaded → create a profile under the typed name.
+    ///
     /// The auto-save after Apply passes the snapshot captured at queue time, so
     /// a colour edited while the write was in flight is never recorded as the
     /// value that reached the device.
@@ -1272,16 +1279,58 @@ impl AppState {
         } else {
             self.profile_name.trim().to_string()
         };
-        let id = profile_id_for(&self.profiles, model, &name);
-        let profile = Profile::new(id, name.clone(), settings);
+        let loaded = self
+            .loaded_profile
+            .as_deref()
+            .and_then(|id| self.profiles.get(id))
+            .filter(|profile| profile.model == model)
+            .map(|profile| (profile.id.clone(), profile.name.clone()));
+        let existing = self
+            .profiles
+            .find_named(model, &name)
+            .map(|profile| (profile.id.clone(), profile.name.clone()));
+        let had_loaded = loaded.is_some();
+
+        let (id, message) = match loaded {
+            Some((loaded_id, loaded_name)) if loaded_name.eq_ignore_ascii_case(&name) => (
+                loaded_id,
+                format!("Saved profile \"{name}\" for {}.", model.display_name()),
+            ),
+            Some((loaded_id, loaded_name)) => match existing {
+                // The typed name belongs to another stored profile: update it
+                // instead of silently renaming the loaded one over it.
+                Some((existing_id, _)) if existing_id != loaded_id => (
+                    existing_id,
+                    format!("Saved profile \"{name}\" for {}.", model.display_name()),
+                ),
+                _ => (
+                    loaded_id,
+                    format!("Renamed \"{loaded_name}\" to \"{name}\" and saved."),
+                ),
+            },
+            // Nothing adopted: an existing name is a target, a new name creates.
+            None => match existing {
+                Some((existing_id, _)) => (
+                    existing_id,
+                    format!("Saved profile \"{name}\" for {}.", model.display_name()),
+                ),
+                None => (
+                    profile_id_for(&self.profiles, model, &name),
+                    format!("Created profile \"{name}\" for {}.", model.display_name()),
+                ),
+            },
+        };
+
+        let profile = Profile::new(id.clone(), name.clone(), settings);
         self.profiles
             .upsert(profile)
             .map_err(|error| error.to_string())?;
         self.persist_profiles()?;
-        Ok(format!(
-            "Saved profile \"{name}\" for {}.",
-            model.display_name()
-        ))
+        self.profile_name = name;
+        if had_loaded {
+            self.loaded_profile = Some(id);
+        }
+        Ok(message)
     }
 
     fn undo(&mut self) {
@@ -4052,6 +4101,28 @@ fn install_callbacks(
         }
     });
 
+    // The ⋯ menu deletes the profile the panel has loaded, not a half-typed
+    // name in the field. `profile_name` is the adopted profile's name.
+    let delete_loaded_ui = ui.as_weak();
+    let delete_loaded_state = Arc::clone(state);
+    ui.on_delete_loaded_profile(move || {
+        let Some(ui) = delete_loaded_ui.upgrade() else {
+            return;
+        };
+        let mut state = delete_loaded_state.lock().unwrap();
+        let name = state.profile_name.clone();
+        let result = state.delete_profile_named(&name);
+        drop(state);
+        match result {
+            Ok(message) => {
+                ui.set_save_ack(false);
+                ui.set_status(message.into());
+                sync_ui(&ui, &delete_loaded_state);
+            }
+            Err(error) => ui.set_status(format!("Profile not deleted: {error}").into()),
+        }
+    });
+
     let edit_ui = ui.as_weak();
     let edit_state = Arc::clone(state);
     ui.on_edit_changed(move || {
@@ -5138,7 +5209,15 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ));
     ui.set_dirty(state.dirty);
     ui.set_profile_name(state.profile_name.clone().into());
-    ui.set_profile_hint(state.profile_hint().into());
+    // The menu's Delete item follows the loaded profile, which is the name
+    // `profile_name` resolves to. Nothing stored means nothing to delete.
+    let can_delete_profile = state.selected_model().is_some_and(|model| {
+        state
+            .profiles
+            .find_named(model, &state.profile_name)
+            .is_some()
+    });
+    ui.set_can_delete_profile(can_delete_profile);
     // Never let the swatches imply more than was sent: the panel states the
     // window's actual claim, including "saved profile, not sent yet".
     ui.set_last_applied(state.colour_claim_text().into());
@@ -6985,11 +7064,6 @@ mod tests {
                 .any(|name| name == "Ty"),
             "the panel's saved list must include the new name"
         );
-        assert!(
-            app.profile_hint().contains("Ty"),
-            "the hint must mention the new name, got {:?}",
-            app.profile_hint()
-        );
 
         // The list the panel shows on the next launch comes from disk.
         let reopened = AppState::new_at(dir.clone());
@@ -7238,8 +7312,232 @@ mod tests {
             "the save message must name the device, got {message:?}"
         );
         assert_eq!(
+            message, "Created profile \"Ty\" for Corsair K95 RGB Platinum.",
+            "a first save with nothing adopted creates the profile"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn renaming_a_loaded_profile_keeps_its_id_and_replaces_the_old_name() {
+        let dir = temp_dir("profile-rename");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let first = Rgb::new(34, 230, 255);
+        let second = Rgb::new(255, 45, 149);
+        app.profile_name = "Ty".into();
+        app.keyboard = first;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        // The rename path needs an adopted profile, exactly as the dropdown
+        // leaves one when it loads a saved entry.
+        app.load_profile_named("Ty").unwrap();
+        let id = app
+            .profiles
+            .find_named(Model::K95Platinum, "Ty")
+            .expect("Ty must be saved")
+            .id
+            .clone();
+
+        app.keyboard = second;
+        app.profile_name = "Work".into();
+        let message = app.save_profile_for(Model::K95Platinum).unwrap();
+
+        assert_eq!(message, "Renamed \"Ty\" to \"Work\" and saved.");
+        assert_eq!(app.profile_name, "Work");
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Work".to_string()],
+            "the old name must disappear"
+        );
+        let renamed = app
+            .profiles
+            .find_named(Model::K95Platinum, "Work")
+            .expect("the renamed profile must exist");
+        assert_eq!(renamed.id, id, "a rename must keep the profile id");
+        match &renamed.settings {
+            Settings::K95Platinum(settings) => assert_eq!(settings.static_color, second),
+            _ => panic!("Work must keep its K95 settings"),
+        }
+
+        // Persistence: a fresh state sees only the new name, with the same id
+        // and the settings the rename saved.
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["Work".to_string()]
+        );
+        assert!(
+            reopened
+                .profiles
+                .find_named(Model::K95Platinum, "Ty")
+                .is_none(),
+            "Ty must not survive the rename on disk"
+        );
+        let renamed = reopened
+            .profiles
+            .find_named(Model::K95Platinum, "Work")
+            .expect("Work must survive a restart");
+        assert_eq!(renamed.id, id);
+        match &renamed.settings {
+            Settings::K95Platinum(settings) => assert_eq!(settings.static_color, second),
+            _ => panic!("Work must keep its K95 settings"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_onto_an_existing_other_profile_targets_it_without_renaming() {
+        let dir = temp_dir("profile-save-target");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let ty_colour = Rgb::new(34, 230, 255);
+        let night_colour = Rgb::new(255, 45, 149);
+        let latest = Rgb::new(56, 245, 165);
+        app.profile_name = "Ty".into();
+        app.keyboard = ty_colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.profile_name = "Night".into();
+        app.keyboard = night_colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.load_profile_named("Ty").unwrap();
+        let night_id = app
+            .profiles
+            .find_named(Model::K95Platinum, "Night")
+            .expect("Night must be saved")
+            .id
+            .clone();
+
+        // The typed name is another stored profile: update that one and leave
+        // the loaded profile (and its name) alone.
+        app.keyboard = latest;
+        app.profile_name = "Night".into();
+        let message = app.save_profile_for(Model::K95Platinum).unwrap();
+
+        assert_eq!(
             message,
-            "Saved profile \"Ty\" for Corsair K95 RGB Platinum."
+            "Saved profile \"Night\" for Corsair K95 RGB Platinum."
+        );
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Ty".to_string(), "Night".to_string()],
+            "saving onto another profile must not rename or duplicate"
+        );
+        let night = app
+            .profiles
+            .find_named(Model::K95Platinum, "Night")
+            .expect("Night must still exist");
+        assert_eq!(night.id, night_id);
+        match &night.settings {
+            Settings::K95Platinum(settings) => assert_eq!(settings.static_color, latest),
+            _ => panic!("Night must keep its K95 settings"),
+        }
+        let ty = app
+            .profiles
+            .find_named(Model::K95Platinum, "Ty")
+            .expect("Ty must stay untouched");
+        match &ty.settings {
+            Settings::K95Platinum(settings) => assert_eq!(settings.static_color, ty_colour),
+            _ => panic!("Ty must keep its K95 settings"),
+        }
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["Ty".to_string(), "Night".to_string()]
+        );
+        match &reopened
+            .profiles
+            .find_named(Model::K95Platinum, "Night")
+            .expect("Night must survive a restart")
+            .settings
+        {
+            Settings::K95Platinum(settings) => assert_eq!(settings.static_color, latest),
+            _ => panic!("Night must keep its K95 settings"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_a_new_name_with_nothing_loaded_creates_a_profile() {
+        let dir = temp_dir("profile-create");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        assert!(
+            app.loaded_profile.is_none(),
+            "a fresh state has adopted nothing"
+        );
+        let colour = Rgb::new(34, 230, 255);
+        app.profile_name = "Work".into();
+        app.keyboard = colour;
+
+        let message = app.save_profile_for(Model::K95Platinum).unwrap();
+
+        assert_eq!(
+            message,
+            "Created profile \"Work\" for Corsair K95 RGB Platinum."
+        );
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Work".to_string()]
+        );
+        match &app
+            .profiles
+            .find_named(Model::K95Platinum, "Work")
+            .expect("Work must be created")
+            .settings
+        {
+            Settings::K95Platinum(settings) => assert_eq!(settings.static_color, colour),
+            _ => panic!("Work must keep its K95 settings"),
+        }
+        assert!(
+            app.loaded_profile.is_none(),
+            "creating a profile must not invent an adopted one"
+        );
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["Work".to_string()]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_from_the_menu_removes_the_selected_profile() {
+        let dir = temp_dir("profile-menu-delete");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let colour = Rgb::new(34, 230, 255);
+        app.profile_name = "Ty".into();
+        app.keyboard = colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.load_profile_named("Ty").unwrap();
+        assert!(
+            app.loaded_profile.is_some(),
+            "Ty must be the adopted profile"
+        );
+
+        // The menu item calls the same path the old row badge did.
+        let message = app.delete_profile_named("Ty").unwrap();
+
+        assert_eq!(
+            message,
+            "Deleted profile \"Ty\" for Corsair K95 RGB Platinum."
+        );
+        assert!(app.profiles.names_for(Model::K95Platinum).is_empty());
+        assert_eq!(
+            app.profile_name, "Default",
+            "the panel must fall back to the built-in name"
+        );
+        assert!(
+            app.loaded_profile.is_none(),
+            "the deleted profile must stop being adopted"
+        );
+
+        let reopened = AppState::new_at(dir.clone());
+        assert!(
+            reopened.profiles.names_for(Model::K95Platinum).is_empty(),
+            "the deletion must persist"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
