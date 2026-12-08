@@ -3,7 +3,7 @@
 // persistent action bar. Every callback and property consumed by main.rs is
 // preserved.
 
-import { CheckBox, ComboBox, HorizontalBox, LineEdit, Palette, ScrollView, Slider, SpinBox, VerticalBox } from "std-widgets.slint";
+import { ComboBox, HorizontalBox, LineEdit, Palette, ScrollView, Slider, SpinBox, VerticalBox } from "std-widgets.slint";
 
 export struct KeyDef {
     label: string,
@@ -599,6 +599,9 @@ component AddSwatch inherits Rectangle {
 // 240px quick-palette panel without clipping.
 component SavedPalette inherits VerticalBox {
     in property <[color]> saved-colors;
+    // Names what the saved colours paint. The mouse's single colour card
+    // passes "SAVED · LOGO"/"SAVED · WHEEL"; every other page keeps "SAVED".
+    in property <string> label: "SAVED";
     callback pick(color);
     callback save;
     callback forget(color);
@@ -613,7 +616,7 @@ component SavedPalette inherits VerticalBox {
         height: 28px;
         spacing: 8px;
         SectionLabel {
-            label: "SAVED";
+            label: root.label;
             height: 28px;
         }
         Rectangle { horizontal-stretch: 1; }
@@ -834,6 +837,121 @@ component ColorCard inherits Panel {
                 save => { root.save-saved(); }
                 forget(c) => { root.forget-saved(c); }
             }
+        }
+    }
+}
+
+// The mouse has two lightable areas but only one colour card. `part` is the
+// part selected on the diagram (1 = logo, 2 = wheel); each control writes the
+// selected part directly, so there is one lens, one readout, one set of
+// sliders and one saved palette in the space the two old cards used.
+component MouseLightingCard inherits Panel {
+    in-out property <int> part: 1;
+    in-out property <int> logo-red: 0;
+    in-out property <int> logo-green: 0;
+    in-out property <int> logo-blue: 0;
+    in-out property <int> wheel-red: 0;
+    in-out property <int> wheel-green: 0;
+    in-out property <int> wheel-blue: 0;
+    in property <[color]> saved-colors;
+    callback changed;
+    callback pick-saved(color);
+    callback save-saved;
+    callback forget-saved(color);
+    callback open-picker;
+
+    // The selected part's values, so every control and the readout agree.
+    out property <string> part-name: root.part == 2 ? "WHEEL" : "LOGO";
+    out property <int> red: root.part == 2 ? root.wheel-red : root.logo-red;
+    out property <int> green: root.part == 2 ? root.wheel-green : root.logo-green;
+    out property <int> blue: root.part == 2 ? root.wheel-blue : root.logo-blue;
+
+    min-width: 0px;
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 8px;
+        alignment: start;
+
+        HorizontalBox {
+            height: 44px;
+            spacing: 8px;
+            VerticalBox {
+                padding: 0px;
+                alignment: center;
+                Rectangle {
+                    width: 3px;
+                    height: 10px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+            }
+            VerticalBox {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 1px;
+                alignment: center;
+                Text {
+                    text: root.part-name;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: "R \{root.red}  G \{root.green}  B \{root.blue}";
+                    color: Theme.dim;
+                    font-size: 9px;
+                    font-weight: 700;
+                    letter-spacing: 0.2px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            ColorLens {
+                swatch: rgb(root.red, root.green, root.blue);
+                clicked => { root.open-picker(); }
+            }
+        }
+
+        VerticalBox {
+            spacing: 5px;
+            ColorSlider {
+                channel: "R";
+                value: root.red;
+                value-changed(v) => {
+                    if root.part == 2 { root.wheel-red = v; } else { root.logo-red = v; }
+                    root.changed();
+                }
+            }
+            ColorSlider {
+                channel: "G";
+                value: root.green;
+                value-changed(v) => {
+                    if root.part == 2 { root.wheel-green = v; } else { root.logo-green = v; }
+                    root.changed();
+                }
+            }
+            ColorSlider {
+                channel: "B";
+                value: root.blue;
+                value-changed(v) => {
+                    if root.part == 2 { root.wheel-blue = v; } else { root.logo-blue = v; }
+                    root.changed();
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border-soft; }
+
+        // One saved set for the mouse, captioned with the part it will paint.
+        SavedPalette {
+            label: "SAVED · " + root.part-name;
+            saved-colors: root.saved-colors;
+            pick(c) => { root.pick-saved(c); }
+            save => { root.save-saved(); }
+            forget(c) => { root.forget-saved(c); }
         }
     }
 }
@@ -1105,27 +1223,41 @@ struct MousePart {
     width: length,
     height: length,
     highlight: image,
+    // Empty unless the part can be lit; then it names the colour target. The
+    // cue on the diagram and the card's title read the same string, so the
+    // part the owner clicked can never disagree with the part being edited.
+    light-tag: string,
+    // Where the clickable "+ TAG" chip hangs, in board coordinates. It is
+    // data (not a formula) because the two lightable parts sit against
+    // different neighbours: the logo's chip goes to its right, the wheel's
+    // above it, clear of the side-button callouts.
+    tag-left: length,
+    tag-top: length,
 }
 
 component MouseBoard inherits Rectangle {
     in-out property <int> selected-zone: 1;
     in property <color> logo-color: #00ff00;
     in property <color> wheel-color: #00ff00;
+    // Only the lighting page sets this. It turns the two lightable areas into
+    // visible targets (ring + "+ LOGO/WHEEL" chip) and disables the parts that
+    // have nothing to light, so the diagram itself is the selector.
+    in property <bool> show-light-cues: false;
     callback zone(int);
 
     width: 250px;
     height: 330px;
 
     property <[MousePart]> parts: [
-        { id: 8, label: "Left click", left: 55px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-left.png") },
-        { id: 9, label: "Right click", left: 124px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-right.png") },
-        { id: 3, label: "Left side button 1", left: 52px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-left-1.png") },
-        { id: 4, label: "Left side button 2", left: 48px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-left-2.png") },
-        { id: 5, label: "Right side button 1", left: 174px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-right-1.png") },
-        { id: 6, label: "Right side button 2", left: 178px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-right-2.png") },
-        { id: 7, label: "CPI button", left: 108px, top: 118px, width: 34px, height: 24px, highlight: @image-url("mouse/focus-cpi.png") },
-        { id: 2, label: "Scroll wheel", left: 108px, top: 56px, width: 34px, height: 58px, highlight: @image-url("mouse/focus-wheel.png") },
-        { id: 1, label: "Logo", left: 100px, top: 242px, width: 50px, height: 32px, highlight: @image-url("mouse/focus-logo.png") },
+        { id: 8, label: "Left click", left: 55px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-left.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
+        { id: 9, label: "Right click", left: 124px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-right.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
+        { id: 3, label: "Left side button 1", left: 52px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-left-1.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
+        { id: 4, label: "Left side button 2", left: 48px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-left-2.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
+        { id: 5, label: "Right side button 1", left: 174px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-right-1.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
+        { id: 6, label: "Right side button 2", left: 178px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-right-2.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
+        { id: 7, label: "CPI button", left: 108px, top: 118px, width: 34px, height: 24px, highlight: @image-url("mouse/focus-cpi.png"), light-tag: "", tag-left: 0px, tag-top: 0px },
+        { id: 2, label: "Scroll wheel", left: 108px, top: 56px, width: 34px, height: 58px, highlight: @image-url("mouse/focus-wheel.png"), light-tag: "WHEEL", tag-left: 93px, tag-top: 30px },
+        { id: 1, label: "Logo", left: 100px, top: 242px, width: 50px, height: 32px, highlight: @image-url("mouse/focus-logo.png"), light-tag: "LOGO", tag-left: 153px, tag-top: 248px },
     ];
 
     Image {
@@ -1174,13 +1306,108 @@ component MouseBoard inherits Rectangle {
         image-fit: fill;
         image-rendering: smooth;
     }
-    for part in root.parts : TouchArea {
-        x: part.left;
-        y: part.top;
-        width: part.width;
-        height: part.height;
-        mouse-cursor: pointer;
-        clicked => { root.zone(part.id); }
+    // One hit target per part. On the lighting page only the lightable parts
+    // are enabled, and those two grow a ring plus a "+ TAG" chip: the diagram
+    // itself becomes the control, so no separate APPLY TO switch is needed.
+    for part in root.parts : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+
+        part-ta := TouchArea {
+            x: part.left;
+            y: part.top;
+            width: part.width;
+            height: part.height;
+            enabled: !root.show-light-cues || part.light-tag != "";
+            mouse-cursor: pointer;
+            clicked => { root.zone(part.id); }
+        }
+
+        if root.show-light-cues && part.light-tag != "" : Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            background: transparent;
+
+            // The chip is the explicit click target. Declared first so the
+            // ring below can light up while the pointer is over either one.
+            cue-ta := TouchArea {
+                x: part.tag-left;
+                y: part.tag-top;
+                width: 64px;
+                height: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.zone(part.id); }
+            }
+
+            // Ring tracing the part that can be lit.
+            Rectangle {
+                x: part.left - 5px;
+                y: part.top - 5px;
+                width: part.width + 10px;
+                height: part.height + 10px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: root.selected-zone == part.id ? Theme.accent
+                    : (cue-ta.has-hover || part-ta.has-hover) ? Theme.accent-light
+                    : Theme.accent-line;
+                background: root.selected-zone == part.id ? #f0c24a1f
+                    : (cue-ta.has-hover || part-ta.has-hover) ? #f0c24a10
+                    : transparent;
+                animate border-color { duration: 110ms; }
+                animate background { duration: 110ms; }
+            }
+
+            // "+ LOGO" / "+ WHEEL" chip: a permanent, numbered-style marker
+            // that says the area is clickable before the owner hovers it.
+            Rectangle {
+                x: part.tag-left;
+                y: part.tag-top;
+                width: 64px;
+                height: 20px;
+                border-radius: 10px;
+                background: root.selected-zone == part.id ? #2e2817f2 : #0b0d10e6;
+                border-width: 1px;
+                border-color: root.selected-zone == part.id ? Theme.accent
+                    : (cue-ta.has-hover || part-ta.has-hover) ? Theme.accent-light
+                    : Theme.border-hot;
+                HorizontalBox {
+                    padding-left: 3px;
+                    padding-right: 5px;
+                    spacing: 4px;
+                    Rectangle {
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 7px;
+                        background: root.selected-zone == part.id
+                            ? @linear-gradient(180deg, #f8d97e 0%, #d9a441 100%)
+                            : #22262d;
+                        border-width: 1px;
+                        border-color: root.selected-zone == part.id ? #ffe9b0 : Theme.border-hot;
+                        Text {
+                            text: "+";
+                            color: root.selected-zone == part.id ? #14100a : Theme.text;
+                            font-size: 10px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: part.light-tag;
+                        color: root.selected-zone == part.id ? Theme.accent-light : Theme.muted;
+                        font-size: 8px;
+                        font-weight: 800;
+                        letter-spacing: 0.6px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1779,6 +2006,84 @@ component ColorPickerModal inherits Rectangle {
     }
 }
 
+// The single save-to-flash confirmation. It is deliberately small: it states
+// the consequence, offers CANCEL, and offers the one destructive action. There
+// is no checkbox anywhere: confirming here is the acknowledgement the Rust
+// gate requires.
+component SaveToMouseConfirm inherits Rectangle {
+    in property <bool> ready: true;
+    callback cancel;
+    callback confirm;
+
+    width: 420px;
+    height: 176px;
+    border-radius: Theme.radius;
+    background: Theme.surface-card;
+    border-width: 1px;
+    border-color: Theme.accent-line;
+    Rectangle {
+        x: 16px;
+        y: 1px;
+        width: max(parent.width - 32px, 0px);
+        height: 1px;
+        background: #f0c24a40;
+    }
+    Rectangle {
+        x: 1px;
+        y: 16px;
+        width: 3px;
+        height: parent.height - 32px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    VerticalBox {
+        padding: 16px;
+        spacing: 10px;
+        alignment: start;
+        HorizontalBox {
+            height: 20px;
+            spacing: 8px;
+            SectionLabel { label: "SAVE TO MOUSE FLASH"; height: 20px; }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "CANNOT BE UNDONE";
+                color: Theme.warning;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: "This writes the settings you applied into the mouse's flash. It cannot be undone or read back.";
+            color: Theme.text;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 1px; background: Theme.border-soft; }
+        HorizontalBox {
+            height: 34px;
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            GameButton {
+                label: "CANCEL";
+                ghost: true;
+                btn-width: 96px;
+                btn-height: 34px;
+                clicked => { root.cancel(); }
+            }
+            GameButton {
+                label: "SAVE TO MOUSE";
+                primary: true;
+                btn-width: 164px;
+                btn-height: 34px;
+                enabled: root.ready;
+                clicked => { root.confirm(); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
@@ -1875,6 +2180,13 @@ export component AppWindow inherits Window {
 
     in-out property <bool> k95-lighting-active: false;
     in-out property <bool> save-ack: false;
+    // Opened by the action bar's single SAVE TO MOUSE… control. Confirming it
+    // sets save-ack (the state the Rust gate reads) and invokes save-to-device.
+    property <bool> save-confirm-open: false;
+    // A confirmation belongs to the mouse that was selected when it opened. If
+    // the device changes under it (the mouse is unplugged), close it rather
+    // than leave a mouse-flash prompt over another device.
+    changed is-sensei => { if !root.is-sensei { root.save-confirm-open = false; } }
     in-out property <bool> save-available: false;
     in-out property <string> profile-name: "";
     // Names saved for the selected device; the panel lists them so a save is
@@ -2358,89 +2670,50 @@ export component AppWindow inherits Window {
                         SectionLabel { label: "LIGHTING"; }
                         HorizontalBox {
                             spacing: 20px;
+                            // The diagram is the selector: the rings and "+" chips
+                            // mark the two lightable areas, and only those two
+                            // part hit targets are live on this page.
                             VerticalBox {
-                                spacing: 14px;
+                                spacing: 10px;
                                 alignment: start;
                                 MouseBoard {
-                                    selected-zone <=> root.mouse-zone;
+                                    selected-zone <=> root.palette-target;
+                                    show-light-cues: true;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                    zone(z) => { root.mouse-zone = z; }
+                                    zone(z) => { if z == 1 || z == 2 { root.palette-target = z; } }
                                 }
-                                // One saved set for the whole mouse: the swatches
-                                // paint whichever part is selected here, rather
-                                // than each card keeping its own copy.
-                                Panel {
-                                    VerticalBox {
-                                        padding: 12px;
-                                        spacing: 8px;
-                                        HorizontalBox {
-                                            spacing: 6px;
-                                            Text {
-                                                text: "APPLY TO";
-                                                color: Theme.muted;
-                                                font-size: 9px;
-                                                font-weight: 800;
-                                                letter-spacing: 1px;
-                                                vertical-alignment: center;
-                                            }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            GameButton {
-                                                label: "LOGO";
-                                                primary: root.palette-target == 1;
-                                                ghost: root.palette-target != 1;
-                                                btn-width: 60px;
-                                                btn-height: 24px;
-                                                clicked => { root.palette-target = 1; root.mouse-zone = 1; }
-                                            }
-                                            GameButton {
-                                                label: "WHEEL";
-                                                primary: root.palette-target == 2;
-                                                ghost: root.palette-target != 2;
-                                                btn-width: 64px;
-                                                btn-height: 24px;
-                                                clicked => { root.palette-target = 2; root.mouse-zone = 2; }
-                                            }
-                                        }
-                                        SavedPalette {
-                                            saved-colors: root.saved-colors;
-                                            pick(c) => { root.pick-saved-color(c, root.palette-target); }
-                                            save => { root.save-saved-color(root.palette-target); }
-                                            forget(c) => { root.forget-saved-color(c); }
-                                        }
-                                    }
+                                Text {
+                                    width: 250px;
+                                    text: "Click the logo or the wheel to edit its colour.";
+                                    color: Theme.dim;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
                                 }
                             }
-                            // Two compact cards. They stack: side by side the
-                            // right column only gets ~130px per card at the
-                            // 980px minimum, which truncates the titles and
-                            // leaves a 56px slider track. Stacked, each card
-                            // keeps a comfortable track and stays ~166px tall.
+                            // One card in the space the two used to take: title,
+                            // lens, RGB readout, sliders and the saved palette all
+                            // belong to whichever part is selected on the mouse.
                             VerticalBox {
-                                spacing: 12px;
                                 alignment: start;
                                 horizontal-stretch: 1;
-                                ColorCard {
+                                MouseLightingCard {
                                     min-width: 0px;
                                     vertical-stretch: 0;
-                                    title: "LOGO";
-                                    red <=> root.logo-red;
-                                    green <=> root.logo-green;
-                                    blue <=> root.logo-blue;
-                                    has-palette: false;
-                                    changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 1; }
-                                    open-picker => { root.open-picker(1); }
-                                }
-                                ColorCard {
-                                    min-width: 0px;
-                                    vertical-stretch: 0;
-                                    title: "WHEEL";
-                                    red <=> root.wheel-red;
-                                    green <=> root.wheel-green;
-                                    blue <=> root.wheel-blue;
-                                    has-palette: false;
-                                    changed => { root.dirty = true; root.edit-changed(); root.mouse-zone = 2; }
-                                    open-picker => { root.open-picker(2); }
+                                    part: root.palette-target;
+                                    logo-red <=> root.logo-red;
+                                    logo-green <=> root.logo-green;
+                                    logo-blue <=> root.logo-blue;
+                                    wheel-red <=> root.wheel-red;
+                                    wheel-green <=> root.wheel-green;
+                                    wheel-blue <=> root.wheel-blue;
+                                    saved-colors: root.saved-colors;
+                                    changed => { root.dirty = true; root.edit-changed(); }
+                                    open-picker => { root.open-picker(root.palette-target); }
+                                    pick-saved(c) => { root.pick-saved-color(c, root.palette-target); }
+                                    save-saved => { root.save-saved-color(root.palette-target); }
+                                    forget-saved(c) => { root.forget-saved-color(c); }
                                 }
                             }
                         }
@@ -2983,26 +3256,15 @@ export component AppWindow inherits Window {
                     HorizontalBox {
                         spacing: 10px;
                         Rectangle { horizontal-stretch: 1; }
-                        if root.is-sensei : VerticalBox {
-                            alignment: center;
-                            spacing: 1px;
-                            CheckBox {
-                                text: "Save to mouse flash";
-                                checked <=> root.save-ack;
-                            }
-                            Text {
-                                text: root.save-available ? "Overwrites the settings stored on the mouse; cannot be undone or read back." : "Apply your changes first; saving is enabled afterwards.";
-                                color: Theme.dim;
-                                font-size: 9px;
-                                overflow: elide;
-                            }
-                        }
+                        // One save control, not a checkbox plus a button: it is
+                        // enabled only after a Sensei apply completed this
+                        // session, and it opens the confirmation below.
                         if root.is-sensei : GameButton {
-                            label: "SAVE TO MOUSE";
+                            label: "SAVE TO MOUSE…";
                             ghost: true;
-                            btn-width: 132px;
-                            enabled: root.save-ack && root.save-available && !root.busy && !root.dirty;
-                            clicked => { root.save-to-device(); }
+                            btn-width: 152px;
+                            enabled: root.save-available && !root.busy && !root.dirty;
+                            clicked => { root.save-confirm-open = true; }
                         }
                         GameButton {
                             label: "UNDO";
@@ -3019,6 +3281,53 @@ export component AppWindow inherits Window {
                             clicked => { root.apply(); }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // ── save-to-flash confirmation ────────────────────────────────────────
+    // One small popover above the action bar, not a second save button. The
+    // translucent scrim makes it modal: click away or Esc cancels, and the
+    // only way to write flash is the explicit confirm below.
+    if root.save-confirm-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: transparent;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.save-confirm-open = false; }
+        }
+
+        SaveToMouseConfirm {
+            x: max(root.width - self.width - 18px, 18px);
+            // 67px is the pinned bar (1px seam + 66px bar) at the window edge.
+            y: max(root.height - 67px - self.height - 10px, 10px);
+            ready: root.save-available && !root.busy;
+            cancel => { root.save-confirm-open = false; }
+            confirm => {
+                root.save-confirm-open = false;
+                // Confirming IS the acknowledgement: set the exact state the
+                // Rust gate reads, then let it queue the one flash write.
+                root.save-ack = true;
+                root.save-to-device();
+            }
+        }
+
+        save-confirm-focus := FocusScope {
+            width: 1px;
+            height: 1px;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.save-confirm-open = false;
+                    accept
+                } else {
+                    reject
                 }
             }
         }
