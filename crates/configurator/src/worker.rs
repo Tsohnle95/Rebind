@@ -657,13 +657,19 @@ impl BrightnessSignal {
 struct BrightnessRuntime {
     controller: BrightnessController,
     candidates: ScanCandidates,
+    /// The control collection the colour write went to. Kept so a dropped or
+    /// refused transport can be reopened for a brightness re-send instead of
+    /// ending the lighting session (the G-key remap holds its own control
+    /// transport to the same collection).
+    control_path: String,
 }
 
 impl BrightnessRuntime {
-    fn new(color: Rgb, candidates: ScanCandidates) -> Self {
+    fn new(color: Rgb, candidates: ScanCandidates, control_path: String) -> Self {
         Self {
             controller: BrightnessController::new(color),
             candidates,
+            control_path,
         }
     }
 }
@@ -807,39 +813,136 @@ fn ensure_key_listener(
     ));
 }
 
-/// While software lighting is active the worker polls this often, so a press
-/// observed by the reader becomes a re-send within one interval.
+/// The worker polls this often, whether or not a lighting session exists. A
+/// press observed by a reader must become a re-send (or an honest "not
+/// driving" report) within one interval, never sit in the signal.
 const BRIGHTNESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Upper bound on the listener setup handshake.
 const LISTENER_READY_TIMEOUT: Duration = Duration::from_secs(2);
+/// At most one brightness-press log line per this interval. Human presses are
+/// slower than this; a bouncy or repeating device cannot flood the log.
+const BRIGHTNESS_LOG_MIN_GAP: Duration = Duration::from_millis(100);
+
+/// Rate limiter for the brightness-press log lines. It counts what it
+/// suppressed so the next written line can say how many lines were folded in.
+#[derive(Default)]
+struct BrightnessPressLog {
+    last: Option<Instant>,
+    suppressed: u64,
+}
+
+impl BrightnessPressLog {
+    fn allow(&mut self) -> Option<u64> {
+        let now = Instant::now();
+        if let Some(last) = self.last
+            && now.duration_since(last) < BRIGHTNESS_LOG_MIN_GAP
+        {
+            self.suppressed += 1;
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.suppressed))
+    }
+}
+
+fn log_brightness_press(log: &mut BrightnessPressLog, message: &str) {
+    if let Some(suppressed) = log.allow() {
+        if suppressed == 0 {
+            log_scan(message);
+        } else {
+            log_scan(&format!(
+                "{message} (+{suppressed} more press lines suppressed)"
+            ));
+        }
+    }
+}
+
+/// Send the scaled colour through the worker's control transport.
+///
+/// The G-key remap holds its own control transport to the same collection, so
+/// the worker's handle can be gone or refused. Reopen the collection once
+/// (from the path the colour command carried) rather than ending the lighting
+/// session: the session is still valid, only the handle is not.
+fn write_brightness(
+    runtime: &BrightnessRuntime,
+    k95_transport: &mut Option<Box<dyn Transport>>,
+    factory: &TransportFactory,
+    color: Rgb,
+) -> Result<(), String> {
+    let packets = k95::encode_static_color(color);
+    if let Some(transport) = k95_transport.as_mut() {
+        match write_packets(transport.as_mut(), &packets, k95::COMMAND_GAP) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                log_scan(&format!(
+                    "brightness write: the worker's control transport was refused \
+                     ({error}); reopening the control collection once"
+                ));
+                *k95_transport = None;
+            }
+        }
+    }
+    let transport = factory(&runtime.control_path).map_err(|error| {
+        format!(
+            "could not reopen the control collection {}: {error}",
+            runtime.control_path
+        )
+    })?;
+    log_scan("brightness write: reopened the control collection for the brightness key");
+    *k95_transport = Some(transport);
+    let transport = k95_transport.as_mut().expect("transport just reopened");
+    write_packets(transport.as_mut(), &packets, k95::COMMAND_GAP)
+}
 
 /// Turn observed presses into one re-send of the remembered colour at the new
 /// level. Off is black while the software lighting session stays active.
+///
+/// The press is taken even when there is no session, so it is never stranded;
+/// the drop is then logged and reported instead of vanishing. A failed write
+/// never nulls the runtime: the next press retries the reopened transport.
 fn consume_brightness_presses(
     brightness: &mut Option<BrightnessRuntime>,
     k95_transport: &mut Option<Box<dyn Transport>>,
+    factory: &TransportFactory,
     tx: &Sender<Event>,
     signal: &BrightnessSignal,
+    log: &mut BrightnessPressLog,
 ) {
-    let Some(runtime) = brightness.as_mut() else {
-        return;
-    };
     let presses = signal.take();
     if presses == 0 {
         return;
     }
-    let sent = runtime.controller.advance_by(presses);
-    let level = runtime.controller.level();
-    let Some(transport) = k95_transport.as_mut() else {
-        *brightness = None;
+    let Some(runtime) = brightness.as_mut() else {
+        log_brightness_press(
+            log,
+            "brightness press dropped: no software-lighting session",
+        );
+        let _ = tx.send(Event {
+            model: Model::K95Platinum,
+            ok: false,
+            message: "The brightness key was pressed, but this app is not driving the \
+                      keyboard LEDs. Apply a static colour first."
+                .into(),
+            applied: None,
+            k95_active: Some(false),
+            k95_color: None,
+            gkey: None,
+            readback: None,
+        });
         return;
     };
-    match write_packets(
-        transport.as_mut(),
-        &k95::encode_static_color(sent),
-        k95::COMMAND_GAP,
-    ) {
+    let sent = runtime.controller.advance_by(presses);
+    let level = runtime.controller.level();
+    match write_brightness(runtime, k95_transport, factory, sent) {
         Ok(()) => {
+            log_brightness_press(
+                log,
+                &format!(
+                    "brightness press consumed (level {}; colour {}; {presses} press(es))",
+                    level.status(),
+                    sent.to_hex()
+                ),
+            );
             let _ = tx.send(Event {
                 model: Model::K95Platinum,
                 ok: true,
@@ -852,12 +955,18 @@ fn consume_brightness_presses(
             });
         }
         Err(error) => {
-            *k95_transport = None;
-            *brightness = None;
+            log_brightness_press(
+                log,
+                &format!("brightness press dropped: write failed: {error}"),
+            );
+            // Keep the runtime: the session is alive, only this write failed.
+            // The next press reopens the control collection and tries again.
             let _ = tx.send(Event {
                 model: Model::K95Platinum,
                 ok: false,
-                message: format!("keyboard brightness write failed: {error}"),
+                message: format!(
+                    "keyboard brightness write failed: {error}; press the key to retry."
+                ),
                 applied: None,
                 k95_active: Some(false),
                 k95_color: None,
@@ -907,9 +1016,11 @@ pub fn spawn_worker_with(
 ) -> Result<(WorkerHandle, Receiver<Event>), String> {
     let (tx, rx) = sync_channel(8);
     let (event_tx, event_rx) = std::sync::mpsc::channel();
+    let signal = Arc::new(BrightnessSignal::default());
+    let thread_signal = Arc::clone(&signal);
     let join = std::thread::Builder::new()
         .name("device-worker".into())
-        .spawn(move || run(rx, event_tx, factory))
+        .spawn(move || run(rx, event_tx, factory, thread_signal))
         .map_err(|error| format!("could not start the device worker: {error}"))?;
     Ok((
         WorkerHandle {
@@ -917,6 +1028,30 @@ pub fn spawn_worker_with(
             join: Some(join),
         },
         event_rx,
+    ))
+}
+
+/// The test entry point: the same worker, plus the signal readers press. Lets a
+/// test deliver a press without a hardware listener or a lighting session.
+#[cfg(test)]
+fn spawn_worker_with_signal(
+    factory: TransportFactory,
+) -> Result<(WorkerHandle, Receiver<Event>, Arc<BrightnessSignal>), String> {
+    let (tx, rx) = sync_channel(8);
+    let (event_tx, event_rx) = std::sync::mpsc::channel();
+    let signal = Arc::new(BrightnessSignal::default());
+    let thread_signal = Arc::clone(&signal);
+    let join = std::thread::Builder::new()
+        .name("device-worker".into())
+        .spawn(move || run(rx, event_tx, factory, thread_signal))
+        .map_err(|error| format!("could not start the device worker: {error}"))?;
+    Ok((
+        WorkerHandle {
+            tx,
+            join: Some(join),
+        },
+        event_rx,
+        signal,
     ))
 }
 
@@ -939,7 +1074,12 @@ impl Drop for WorkerHandle {
     }
 }
 
-fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
+fn run(
+    rx: Receiver<Command>,
+    tx: Sender<Event>,
+    factory: TransportFactory,
+    signal: Arc<BrightnessSignal>,
+) {
     let mut k95_transport: Option<Box<dyn Transport>> = None;
     let mut scan_stop: Option<Arc<AtomicBool>> = None;
     let mut scan_join: Option<std::thread::JoinHandle<()>> = None;
@@ -954,25 +1094,26 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
     let mut brightness: Option<BrightnessRuntime> = None;
     let mut key_listener: Option<KeyListener> = None;
     let mut listener_paused = false;
-    let signal = Arc::new(BrightnessSignal::default());
+    let mut brightness_log = BrightnessPressLog::default();
 
     loop {
-        // While lighting is host-owned, poll so a brightness press observed by
-        // the reader thread becomes a re-send promptly.
-        let command = if brightness.is_some() {
-            match rx.recv_timeout(BRIGHTNESS_POLL_INTERVAL) {
-                Ok(command) => Some(command),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        } else {
-            match rx.recv() {
-                Ok(command) => Some(command),
-                Err(_) => break,
-            }
+        // Always poll, with or without a lighting session: a press observed by
+        // a reader must be consumed promptly, and the no-session case must be
+        // reported instead of leaving the press stranded in the signal.
+        let command = match rx.recv_timeout(BRIGHTNESS_POLL_INTERVAL) {
+            Ok(command) => Some(command),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let Some(command) = command else {
-            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx, &signal);
+            consume_brightness_presses(
+                &mut brightness,
+                &mut k95_transport,
+                &factory,
+                &tx,
+                &signal,
+                &mut brightness_log,
+            );
             if brightness.is_none() {
                 stop_key_listener(&mut key_listener);
             } else {
@@ -1196,12 +1337,14 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
                     }
                 }
                 let fresh = brightness.is_none();
-                let runtime = brightness
-                    .get_or_insert_with(|| BrightnessRuntime::new(color, candidates.clone()));
+                let runtime = brightness.get_or_insert_with(|| {
+                    BrightnessRuntime::new(color, candidates.clone(), path.clone())
+                });
                 if !fresh {
                     // Apply keeps the owner's brightness step; only the colour
                     // it will be scaled from changes.
                     runtime.controller.set_base(color);
+                    runtime.control_path = path;
                 }
                 runtime.candidates = candidates;
                 if fresh {
@@ -1334,22 +1477,26 @@ fn run(rx: Receiver<Command>, tx: Sender<Event>, factory: TransportFactory) {
         }
         // A colour or a scan may just have started/stopped: settle which thread
         // reads the keyboard, then honour any brightness press it observed.
-        if brightness.is_some() {
-            consume_brightness_presses(&mut brightness, &mut k95_transport, &tx, &signal);
-            if brightness.is_none() {
-                stop_key_listener(&mut key_listener);
-            }
-            ensure_key_listener(
-                &mut key_listener,
-                &brightness,
-                scan_thread_running(&scan_join),
-                listener_paused,
-                &factory,
-                &signal,
-            );
-        } else {
+        // This runs without a session too, so a press is never left behind.
+        consume_brightness_presses(
+            &mut brightness,
+            &mut k95_transport,
+            &factory,
+            &tx,
+            &signal,
+            &mut brightness_log,
+        );
+        if brightness.is_none() {
             stop_key_listener(&mut key_listener);
         }
+        ensure_key_listener(
+            &mut key_listener,
+            &brightness,
+            scan_thread_running(&scan_join),
+            listener_paused,
+            &factory,
+            &signal,
+        );
     }
 
     // The command channel closed without an explicit Shutdown: never leave the
@@ -4186,6 +4333,172 @@ mod tests {
             assert!(writes[24].payload[4..].iter().all(|byte| *byte == 79));
             assert!(writes[28].payload[4..].iter().all(|byte| *byte == 168));
         }
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_press_with_no_lighting_session_is_reported_not_silently_dropped() {
+        // No K95Color was ever applied, so there is no runtime and nothing to
+        // scale. The press must still be consumed and reported, not swallowed.
+        let (mut worker, events, signal) =
+            spawn_worker_with_signal(factory(Recorder::default())).unwrap();
+        signal.press();
+
+        let event = next_event(&events);
+        assert!(!event.ok, "{}", event.message);
+        assert!(
+            event.message.contains("not driving the keyboard LEDs"),
+            "the status line must say the app is not driving the LEDs: {}",
+            event.message
+        );
+        assert_eq!(
+            signal.take(),
+            0,
+            "the press must be consumed, not left stranded in the signal"
+        );
+
+        // The worker is still healthy: an ordinary command still answers.
+        worker.sender().send(Command::K95LightingStatus).unwrap();
+        let status = next_event(&events);
+        assert!(
+            status.message.contains("not running"),
+            "the no-session worker must still serve commands: {}",
+            status.message
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_press_resends_the_colour_even_when_the_control_transport_was_dropped() {
+        let colour = Rgb::new(200, 120, 255);
+        let mut brightness = Some(BrightnessRuntime::new(
+            colour,
+            scan_candidates(),
+            "control".into(),
+        ));
+        let mut transport: Option<Box<dyn Transport>> = None;
+        let recorder = Recorder::default();
+        let fresh = recorder.clone();
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let opened_by_factory = Arc::clone(&opened);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            opened_by_factory.lock().unwrap().push(path.to_string());
+            Ok(Box::new(fresh.clone()) as Box<dyn Transport>)
+        });
+        let signal = BrightnessSignal::default();
+        let (tx, events) = std::sync::mpsc::channel();
+        let mut log = BrightnessPressLog::default();
+
+        // The worker's handle is gone (the remap holds its own): one retry must
+        // reopen the control collection and write the scaled colour once.
+        signal.press();
+        consume_brightness_presses(
+            &mut brightness,
+            &mut transport,
+            &factory,
+            &tx,
+            &signal,
+            &mut log,
+        );
+        let opened_paths = opened.lock().unwrap().clone();
+        assert_eq!(
+            opened_paths,
+            vec!["control".to_string()],
+            "the retry must reopen the control path the colour command carried"
+        );
+        assert!(
+            brightness.is_some(),
+            "a dropped transport must not end the lighting session"
+        );
+        assert!(
+            transport.is_some(),
+            "the reopened transport must be installed for the next press"
+        );
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        assert!(
+            event.message.contains("Keyboard lighting 66%"),
+            "{}",
+            event.message
+        );
+        assert_eq!(signal.take(), 0);
+        {
+            let writes = recorder.writes.lock().unwrap();
+            assert_eq!(writes.len(), 12, "one scaled colour plan, written once");
+            // 66% of (200, 120, 255) is (132, 79, 168).
+            assert!(writes[0].payload[4..].iter().all(|byte| *byte == 132));
+            assert!(writes[4].payload[4..].iter().all(|byte| *byte == 79));
+            assert!(writes[8].payload[4..].iter().all(|byte| *byte == 168));
+        }
+
+        // The same session with a handle that is still installed but refuses
+        // writes (the stale-handle case): the write is retried on a fresh
+        // transport instead of nulling the runtime.
+        let mut stale = FakeTransport::new();
+        stale.disconnect();
+        transport = Some(Box::new(stale));
+        recorder.writes.lock().unwrap().clear();
+        opened.lock().unwrap().clear();
+        signal.press();
+        consume_brightness_presses(
+            &mut brightness,
+            &mut transport,
+            &factory,
+            &tx,
+            &signal,
+            &mut log,
+        );
+        let opened_paths = opened.lock().unwrap().clone();
+        assert_eq!(
+            opened_paths,
+            vec!["control".to_string()],
+            "a refused write must reopen the control collection exactly once"
+        );
+        assert!(brightness.is_some());
+        let event = next_event(&events);
+        assert!(event.ok, "{}", event.message);
+        assert!(
+            event.message.contains("Keyboard lighting 33%"),
+            "{}",
+            event.message
+        );
+        assert_eq!(signal.take(), 0);
+        assert_eq!(
+            recorder.writes.lock().unwrap().len(),
+            12,
+            "the retried write must be the scaled colour only"
+        );
+    }
+
+    #[test]
+    fn a_press_while_idle_still_consumes_the_signal() {
+        // No session, no command: only the idle poll can notice the press.
+        let (mut worker, events, signal) =
+            spawn_worker_with_signal(factory(Recorder::default())).unwrap();
+        let pressed_at = Instant::now();
+        signal.press();
+        let event = next_event(&events);
+        assert!(
+            pressed_at.elapsed() < Duration::from_secs(1),
+            "the idle poll must wake promptly, not block on the command channel"
+        );
+        assert!(!event.ok, "{}", event.message);
+        assert!(
+            event.message.contains("not driving the keyboard LEDs"),
+            "{}",
+            event.message
+        );
+        assert_eq!(signal.take(), 0, "the idle press must be cleared");
+
+        // The loop keeps polling: a second idle press is consumed as well.
+        signal.press();
+        let second = next_event(&events);
+        assert!(
+            second.message.contains("not driving the keyboard LEDs"),
+            "{}",
+            second.message
+        );
+        assert_eq!(signal.take(), 0);
         worker.shutdown();
     }
 
