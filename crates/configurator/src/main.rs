@@ -36,6 +36,9 @@ use worker::{Command, Event, ScanCandidate, ScanCandidates, spawn_worker};
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 const POLL_BACKSTOP: Duration = Duration::from_secs(4);
+/// How long the profile-button toast stays fully visible before it clears and
+/// Slint fades it. Every press re-arms this one-shot.
+const PROFILE_TOAST_DURATION: Duration = Duration::from_millis(1200);
 
 #[derive(Clone)]
 enum Applied {
@@ -407,6 +410,47 @@ impl PublishedModels {
     }
 }
 
+/// What one profile-button press did, for the status toast.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProfileCycle {
+    /// The name the toast shows: the newly adopted profile, or the current one
+    /// when there was nothing to cycle to.
+    name: String,
+    /// True when the press changed the active profile, so its colour must be
+    /// sent to the keyboard.
+    switched: bool,
+}
+
+/// One-shot lifetime of the profile-button toast.
+///
+/// The window tick arms this and starts a `slint::Timer`; when it expires the
+/// string is cleared, which begins Slint's opacity fade. Every press re-arms
+/// the deadline, so two presses inside the window restart the one shot instead
+/// of stacking two expiries. `now` is a parameter so the tests can drive it
+/// with a synthetic clock.
+#[derive(Default)]
+struct ProfileToast {
+    deadline: Option<Instant>,
+}
+
+impl ProfileToast {
+    /// Show the toast from `now`, restarting any existing toast.
+    fn show(&mut self, now: Instant) {
+        self.deadline = Some(now + PROFILE_TOAST_DURATION);
+    }
+
+    /// Clear the toast when its duration elapsed. Returns whether it cleared.
+    fn expire(&mut self, now: Instant) -> bool {
+        match self.deadline {
+            Some(deadline) if now >= deadline => {
+                self.deadline = None;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 struct AppState {
     inventory: Inventory,
     selected: Option<usize>,
@@ -477,6 +521,11 @@ struct AppState {
     device_applied: BTreeMap<Model, Applied>,
     k95_active: bool,
     profile_name: String,
+    /// The K95 profile the hardware profile button last selected. It anchors
+    /// the cycle while the window is showing the other device, where
+    /// `profile_name` belongs to that device. When the K95 is selected,
+    /// `profile_name` is authoritative and this is only a fallback.
+    k95_cycle_name: Option<String>,
     profile_warning: String,
     first_inventory_at: Option<Instant>,
     /// Last model contents published to Slint. A steady-state sync compares
@@ -664,6 +713,7 @@ impl AppState {
             device_applied: BTreeMap::new(),
             k95_active: false,
             profile_name: "Default".to_string(),
+            k95_cycle_name: None,
             profile_warning: warnings.join(" "),
             first_inventory_at: None,
             published: PublishedModels::default(),
@@ -920,6 +970,66 @@ impl AppState {
         // longer describes what the window presents.
         self.device_applied.remove(&model);
         Ok(())
+    }
+
+    /// Cycle the K95's saved profiles for a profile-button press.
+    ///
+    /// Names keep the store's order. The current one is the window's active
+    /// profile name when it names one of the keyboard's saved profiles; if it
+    /// names none, the first saved one is treated as current (the owner's
+    /// rule). One press adopts the next name and wraps. With fewer than two
+    /// saved names nothing is adopted and the resolved current name is
+    /// reported, so the toast can still say what is active.
+    fn cycle_k95_profile(&mut self) -> ProfileCycle {
+        let names = self.profiles.names_for(Model::K95Platinum);
+        let current = names
+            .iter()
+            .position(|name| name.trim().eq_ignore_ascii_case(self.profile_name.trim()))
+            .or_else(|| {
+                self.k95_cycle_name.as_deref().and_then(|last| {
+                    names
+                        .iter()
+                        .position(|name| name.trim().eq_ignore_ascii_case(last.trim()))
+                })
+            });
+        let current_name = current
+            .map(|index| names[index].clone())
+            .or_else(|| names.first().cloned())
+            .unwrap_or_else(|| self.profile_name.clone());
+        if names.len() < 2 {
+            return ProfileCycle {
+                name: current_name,
+                switched: false,
+            };
+        }
+        let next = names[(current.unwrap_or(0) + 1) % names.len()].clone();
+        let Some(profile) = self.profiles.find_named(Model::K95Platinum, &next).cloned() else {
+            // `names_for` is the store's own list, so this cannot happen; if it
+            // ever does, changing nothing is safer than inventing a profile.
+            return ProfileCycle {
+                name: current_name,
+                switched: false,
+            };
+        };
+        self.k95_cycle_name = Some(next.clone());
+        if self.selected_model() == Some(Model::K95Platinum) {
+            self.adopt_profile(&profile);
+        } else {
+            // The window is showing the other device, so its profile name and
+            // clean/dirty state belong to that device. Adopt only the K95's
+            // staged colour; the keyboard command below still follows it.
+            if let Settings::K95Platinum(settings) = &profile.settings {
+                self.keyboard = settings.static_color;
+            }
+        }
+        // The panel now stages a different colour, so the old "sent in this
+        // session" claim no longer describes what is on screen. The queued
+        // colour event re-establishes it once the write lands.
+        self.device_applied.remove(&Model::K95Platinum);
+        ProfileCycle {
+            name: next,
+            switched: true,
+        }
     }
 
     /// Delete `name` from the selected model's saved profiles, persist the
@@ -1594,6 +1704,40 @@ fn k95_apply_command(path: String, color: Rgb, candidates: ScanCandidates) -> Co
     }
 }
 
+/// Handle one profile-button press without a window.
+///
+/// Adopts the next saved K95 profile and, on a real switch, queues that
+/// profile's static colour through the same `K95Color` path APPLY uses. It
+/// never writes flash and never creates or changes a profile. Returns the name
+/// the toast must show. The window tick and the tests both call this, so the
+/// cycling rule and the command path are exercised exactly as they run.
+fn press_k95_profile(
+    state: &Mutex<AppState>,
+    commands: &SyncSender<Command>,
+    worker_commands: &AtomicU64,
+) -> String {
+    let mut guard = state.lock().unwrap();
+    let cycle = guard.cycle_k95_profile();
+    if !cycle.switched {
+        return cycle.name;
+    }
+    let Some(path) = guard.control_path_for(Model::K95Platinum) else {
+        // The profile is adopted so the panel and the toast agree, but there
+        // is no writable collection to send to: stay silent, write nothing.
+        return cycle.name;
+    };
+    let color = guard.keyboard;
+    let command = k95_apply_command(path, color, guard.k95_scan_candidates());
+    drop(guard);
+    // A profile press is not an Apply: no pending snapshot is recorded, so the
+    // completion event can never auto-save a profile. It only updates the
+    // applied record from the colour that actually reached the keyboard.
+    if commands.try_send(command).is_ok() {
+        worker_commands.fetch_add(1, Ordering::Relaxed);
+    }
+    cycle.name
+}
+
 /// Build the apply command for a saved profile. The launch step deliberately
 /// passes `buttons: None`: it may light the device, but it must not write a
 /// button map the user never staged.
@@ -2036,6 +2180,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let timer_state = Arc::clone(&state);
     let timer_remap_tx = command_tx.clone();
     let timer_worker_commands = Arc::clone(&worker_commands);
+    // The worker consumed any profile-button press; this handle lets the tick
+    // see it without moving the worker away from its explicit shutdown.
+    let timer_profile_presses = worker.profile_presses();
+    let profile_toast = Arc::new(Mutex::new(ProfileToast::default()));
+    // One re-armable one-shot per toast. Starting an already-running Slint
+    // timer restarts it, so a second press never queues a second expiry.
+    let toast_timer = slint::Timer::default();
     let mut changed_at: Option<Instant> = None;
     // Wall clock, not `Instant`: macOS suspends the monotonic clock during
     // sleep, so only the wall-clock gap can see a wake.
@@ -2058,6 +2209,37 @@ fn main() -> Result<(), slint::PlatformError> {
             // a quiet desk is not re-evaluated every tick.
             if handled_event {
                 request_launch_apply(&ui, &timer_state, &timer_remap_tx, &timer_worker_commands);
+            }
+
+            // The keyboard's own profile button. One press cycles one saved
+            // profile, adopts its colour and queues it; every press in this
+            // tick re-arms the one-shot toast instead of stacking timers.
+            let presses = timer_profile_presses.take();
+            if presses > 0 {
+                let mut shown = String::new();
+                for _ in 0..presses {
+                    shown =
+                        press_k95_profile(&timer_state, &timer_remap_tx, &timer_worker_commands);
+                    profile_toast.lock().unwrap().show(Instant::now());
+                }
+                ui.set_profile_toast(shown.into());
+                // Put the adopted name and colour in the panel and the sliders
+                // immediately, so the window agrees with the keyboard without
+                // waiting for the worker's event.
+                sync_ui(&ui, &timer_state);
+                let toast_state = Arc::clone(&profile_toast);
+                let toast_ui = ui.as_weak();
+                toast_timer.start(
+                    slint::TimerMode::SingleShot,
+                    PROFILE_TOAST_DURATION,
+                    move || {
+                        if toast_state.lock().unwrap().expire(Instant::now())
+                            && let Some(ui) = toast_ui.upgrade()
+                        {
+                            ui.set_profile_toast("".into());
+                        }
+                    },
+                );
             }
 
             match watcher.drain() {
@@ -8298,5 +8480,222 @@ mod tests {
         assert_eq!(grey.h, 0.0);
         assert_eq!(grey.s, 0.0);
         assert!((grey.v - 128.0 / 255.0).abs() < 1e-6);
+    }
+
+    // ── profile button ────────────────────────────────────────────────────
+
+    /// Save three K95 profiles in order A, B, C with distinct colours.
+    fn three_k95_profiles(app: &mut AppState) -> [Rgb; 3] {
+        let colours = [
+            Rgb::new(10, 20, 30),
+            Rgb::new(40, 50, 60),
+            Rgb::new(70, 80, 90),
+        ];
+        select_device(app, Model::K95Platinum);
+        for (name, colour) in [("A", colours[0]), ("B", colours[1]), ("C", colours[2])] {
+            app.profile_name = name.to_string();
+            app.keyboard = colour;
+            app.save_profile_for(Model::K95Platinum).unwrap();
+        }
+        colours
+    }
+
+    #[test]
+    fn the_profile_button_cycles_through_saved_names_in_order() {
+        let dir = temp_dir("profile-button-order");
+        let mut app = AppState::new_at(dir.clone());
+        let colours = three_k95_profiles(&mut app);
+        // The keyboard's active profile is B, so one press moves to C.
+        app.load_profile_named("B").unwrap();
+        assert_eq!(app.profile_name, "B");
+
+        let state = Mutex::new(app);
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let queued = AtomicU64::new(0);
+
+        // [A, B, C] from B: C, then wrap to A, then A -> B.
+        for (expected, colour) in [("C", colours[2]), ("A", colours[0]), ("B", colours[1])] {
+            assert_eq!(press_k95_profile(&state, &tx, &queued), expected);
+            assert_eq!(
+                state.lock().unwrap().profile_name,
+                expected,
+                "the window name must follow the cycle"
+            );
+            match rx.try_recv() {
+                Ok(Command::K95Color {
+                    color,
+                    candidates,
+                    path,
+                }) => {
+                    assert_eq!(color, colour, "press to {expected} must send its colour");
+                    assert_eq!(path, "test-k95-platinum-control");
+                    assert!(
+                        !candidates.is_empty(),
+                        "the colour session must keep its listener candidates"
+                    );
+                }
+                Ok(_) => panic!("the profile button queued a non-colour command"),
+                Err(error) => panic!("a real switch must queue its colour: {error}"),
+            }
+        }
+        assert_eq!(queued.load(Ordering::Relaxed), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_single_profile_shows_its_name_and_changes_nothing() {
+        let dir = temp_dir("profile-button-single");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let colour = Rgb::new(34, 230, 255);
+        app.profile_name = "Ty".to_string();
+        app.keyboard = colour;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.load_profile_named("Ty").unwrap();
+
+        let state = Mutex::new(app);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let queued = AtomicU64::new(0);
+
+        assert_eq!(press_k95_profile(&state, &tx, &queued), "Ty");
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.profile_name, "Ty", "there is nowhere to cycle to");
+        assert_eq!(guard.keyboard, colour, "the staged colour must not change");
+        drop(guard);
+        assert!(
+            rx.try_recv().is_err(),
+            "a single profile must not queue a colour"
+        );
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+
+        // No saved profiles at all: name what is active, still send nothing.
+        let empty_dir = temp_dir("profile-button-none");
+        let state = Mutex::new(AppState::new_at(empty_dir.clone()));
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let queued = AtomicU64::new(0);
+        assert_eq!(press_k95_profile(&state, &tx, &queued), "Default");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(empty_dir).unwrap();
+    }
+
+    #[test]
+    fn switching_a_profile_queues_its_colour() {
+        let dir = temp_dir("profile-button-colour");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let first = Rgb::new(255, 45, 149);
+        let second = Rgb::new(56, 245, 165);
+        app.profile_name = "Daily".to_string();
+        app.keyboard = first;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.profile_name = "Ty".to_string();
+        app.keyboard = second;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.load_profile_named("Daily").unwrap();
+
+        let state = Mutex::new(app);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let queued = AtomicU64::new(0);
+
+        assert_eq!(press_k95_profile(&state, &tx, &queued), "Ty");
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.profile_name, "Ty", "the window name must follow");
+        assert_eq!(
+            guard.keyboard, second,
+            "the panel must stage the adopted profile's colour"
+        );
+        drop(guard);
+        match rx.try_recv() {
+            Ok(Command::K95Color { color, .. }) => {
+                assert_eq!(color, second, "the queued colour must be the new profile's")
+            }
+            Ok(_) => panic!("the profile button queued a non-colour command"),
+            Err(error) => panic!("a real switch must queue its colour: {error}"),
+        }
+        assert_eq!(queued.load(Ordering::Relaxed), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_keyboard_profile_press_does_not_disturb_the_other_device() {
+        let dir = temp_dir("profile-button-cross-device");
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        push_test_device(&mut app, Model::K95Platinum);
+        app.selected = Some(0);
+        let colours = [
+            Rgb::new(10, 20, 30),
+            Rgb::new(40, 50, 60),
+            Rgb::new(70, 80, 90),
+        ];
+        for (name, colour) in [("A", colours[0]), ("B", colours[1]), ("C", colours[2])] {
+            app.profile_name = name.to_string();
+            app.keyboard = colour;
+            app.save_profile_for(Model::K95Platinum).unwrap();
+        }
+        // The window is configuring the mouse, with unrelated staged state.
+        let mouse_logo = Rgb::new(200, 20, 10);
+        app.profile_name = "Aim".to_string();
+        app.logo = mouse_logo;
+        app.dirty = true;
+
+        let state = Mutex::new(app);
+        let (tx, _rx) = std::sync::mpsc::sync_channel(8);
+        let queued = AtomicU64::new(0);
+
+        // `profile_name` names no K95 profile, so A is current, then B, C, A.
+        for expected in ["B", "C", "A"] {
+            assert_eq!(press_k95_profile(&state, &tx, &queued), expected);
+        }
+        let guard = state.lock().unwrap();
+        assert_eq!(
+            guard.profile_name, "Aim",
+            "a keyboard press must not rename the mouse's profile"
+        );
+        assert_eq!(
+            guard.logo, mouse_logo,
+            "the mouse's staged colour is untouched"
+        );
+        assert!(guard.dirty, "the mouse's unsaved edit must stay dirty");
+        assert_eq!(
+            guard.keyboard, colours[0],
+            "only the keyboard colour follows"
+        );
+        drop(guard);
+        assert_eq!(queued.load(Ordering::Relaxed), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_toast_clears_after_its_duration() {
+        let start = Instant::now();
+        let mut toast = ProfileToast::default();
+
+        toast.show(start);
+        assert!(
+            !toast.expire(start + PROFILE_TOAST_DURATION - Duration::from_millis(1)),
+            "the toast must stay up for its full duration"
+        );
+        assert!(
+            toast.expire(start + PROFILE_TOAST_DURATION),
+            "the toast must clear once its duration elapsed"
+        );
+
+        // A second press restarts the one-shot from its own time. A queued
+        // timer would still fire at the first deadline and cut the second toast
+        // short; this one must not.
+        toast.show(start);
+        toast.show(start + Duration::from_millis(500));
+        assert!(
+            !toast.expire(start + PROFILE_TOAST_DURATION),
+            "the first press must no longer be armed"
+        );
+        assert!(
+            !toast.expire(start + Duration::from_millis(1699)),
+            "the second toast must still be up"
+        );
+        assert!(toast.expire(start + Duration::from_millis(1700)));
     }
 }

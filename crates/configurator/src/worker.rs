@@ -296,6 +296,43 @@ fn brightness_candidate(identity: BrightnessIdentity) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
+/// Identity of the K95's own profile-cycle key.
+///
+/// **Insertion point:** adding the next profile key is one line in this table.
+/// The two tables are disjoint by contract: a `0x03` bit belongs to either
+/// [`BRIGHTNESS_KEYS`] or this one, never both. Resolution order is explicit in
+/// [`KeyEvent::role`], and brightness wins if a future edit ever adds the same
+/// identity to both, so the owner's lighting key (bit 71) can never be stolen.
+///
+/// Evidence: the owner's key log (`/tmp/periferal-k95-keys.log`) shows two
+/// isolated `0x03` bit 107 press/release pairs, at `2026-12-07T22:54:14.815Z`
+/// and `2026-12-08T00:43:59.187Z`, each with no accompanying `0x01` usage line.
+/// That is the same firmware-bit signature as the lighting key (bit 71): a
+/// function key, not a normal HID key, so it is safe to claim.
+pub const PROFILE_KEYS: &[(BrightnessIdentity, &str)] = &[
+    // The K95's own profile button, captured while the owner described it.
+    (BrightnessIdentity::VendorBit(107), "Profile key"),
+];
+
+/// Human label for a listed profile-key identity, or `None` when unknown.
+fn profile_candidate(identity: BrightnessIdentity) -> Option<&'static str> {
+    PROFILE_KEYS
+        .iter()
+        .find(|(candidate, _)| *candidate == identity)
+        .map(|(_, label)| *label)
+}
+
+/// What one changed key does in this app.
+///
+/// Resolved in one place so the two identity tables can never both act on the
+/// same press. Brightness is consulted first and wins a hypothetical overlap;
+/// bit 71 is therefore always brightness and bit 107 always the profile button.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum KeyRole {
+    Brightness,
+    Profile,
+}
+
 /// The four steps, in the order the keyboard's own key cycles them.
 ///
 /// Corsair ships three brightness levels; this app adds "off". The exact
@@ -411,33 +448,67 @@ impl KeyEvent {
         match self {
             Self::VendorBit { bit, pressed } => {
                 let state = if *pressed { "pressed" } else { "released" };
-                match brightness_candidate(BrightnessIdentity::VendorBit(*bit)) {
-                    Some(label) => {
+                let identity = BrightnessIdentity::VendorBit(*bit);
+                match (brightness_candidate(identity), profile_candidate(identity)) {
+                    (Some(label), _) => {
                         format!("0x03 bit {bit} {state} (brightness candidate: {label})")
                     }
-                    None => format!("0x03 bit {bit} {state}"),
+                    (_, Some(label)) => {
+                        format!("0x03 bit {bit} {state} (profile candidate: {label})")
+                    }
+                    (None, None) => format!("0x03 bit {bit} {state}"),
                 }
             }
             Self::Usage { usage, name } => {
-                match brightness_candidate(BrightnessIdentity::Usage(*usage)) {
-                    Some(label) => format!(
+                let identity = BrightnessIdentity::Usage(*usage);
+                match (brightness_candidate(identity), profile_candidate(identity)) {
+                    (Some(label), _) => format!(
                         "0x01 usage {usage:#04x} (gkey name: {name}; brightness candidate: {label})"
                     ),
-                    None => format!("0x01 usage {usage:#04x} (gkey name: {name})"),
+                    (_, Some(label)) => format!(
+                        "0x01 usage {usage:#04x} (gkey name: {name}; profile candidate: {label})"
+                    ),
+                    (None, None) => format!("0x01 usage {usage:#04x} (gkey name: {name})"),
                 }
             }
         }
     }
 
-    /// The identity to act on, only when this event is a press of a *listed*
-    /// candidate. Unknown keys return `None` and are never acted on.
+    /// The identity to act on, only when this event is a press of a listed key.
+    /// Releases and unknown keys return `None` and are never acted on.
+    fn press_identity(&self) -> Option<BrightnessIdentity> {
+        match self {
+            Self::VendorBit { bit, pressed: true } => Some(BrightnessIdentity::VendorBit(*bit)),
+            Self::Usage { usage, .. } => Some(BrightnessIdentity::Usage(*usage)),
+            Self::VendorBit { pressed: false, .. } => None,
+        }
+    }
+
+    /// The brightness key only. A profile identity never answers here.
     fn brightness_press(&self) -> Option<BrightnessIdentity> {
-        let identity = match self {
-            Self::VendorBit { bit, pressed: true } => BrightnessIdentity::VendorBit(*bit),
-            Self::Usage { usage, .. } => BrightnessIdentity::Usage(*usage),
-            Self::VendorBit { pressed: false, .. } => return None,
-        };
+        let identity = self.press_identity()?;
         brightness_candidate(identity).map(|_| identity)
+    }
+
+    /// The profile button only. A brightness identity never answers here.
+    fn profile_press(&self) -> Option<BrightnessIdentity> {
+        let identity = self.press_identity()?;
+        profile_candidate(identity).map(|_| identity)
+    }
+
+    /// What this changed key does, if it is a listed press.
+    ///
+    /// The lookup order is the contract: brightness first, then profile. The
+    /// tables are disjoint, so this only decides a hypothetical overlap, but
+    /// it makes sure the lighting key can never be claimed by a profile entry.
+    fn role(&self) -> Option<KeyRole> {
+        if self.brightness_press().is_some() {
+            Some(KeyRole::Brightness)
+        } else if self.profile_press().is_some() {
+            Some(KeyRole::Profile)
+        } else {
+            None
+        }
     }
 
     /// Rate-limit key: one line per distinct change, not per report.
@@ -653,6 +724,49 @@ impl BrightnessSignal {
     }
 }
 
+/// Profile-button presses seen by whichever thread is reading the keyboard.
+///
+/// Exactly one reader exists at a time (the colour-session listener or the
+/// G-key scan/remap thread), so this mirrors [`BrightnessSignal`] instead of
+/// introducing a second reader. The worker drains `observed` in its poll loop
+/// and moves the count to `pending`, which the window drains from its own tick.
+/// Keeping the two stages apart is what lets the worker be the only consumer of
+/// what the reader counted, while the window still learns about every press.
+#[derive(Default)]
+struct ProfileSignal {
+    observed: AtomicU64,
+    pending: AtomicU64,
+}
+
+impl ProfileSignal {
+    fn press(&self) {
+        self.observed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn take_observed(&self) -> u64 {
+        self.observed.swap(0, Ordering::SeqCst)
+    }
+
+    fn take_pending(&self) -> u64 {
+        self.pending.swap(0, Ordering::SeqCst)
+    }
+}
+
+/// Window-side handle to the profile-button presses the worker has consumed.
+/// Cheap to clone; the window drains it once per tick and cycles one profile
+/// per press. The worker handle keeps ownership of shutdown.
+#[derive(Clone)]
+pub struct ProfilePresses {
+    signal: Arc<ProfileSignal>,
+}
+
+impl ProfilePresses {
+    /// Presses consumed by the worker since the previous call.
+    pub fn take(&self) -> u64 {
+        self.signal.take_pending()
+    }
+}
+
 /// Software-lighting state the worker owns while a colour is active.
 struct BrightnessRuntime {
     controller: BrightnessController,
@@ -719,6 +833,7 @@ fn spawn_key_listener(
     factory: TransportFactory,
     candidates: ScanCandidates,
     signal: Arc<BrightnessSignal>,
+    profile_signal: Arc<ProfileSignal>,
 ) -> KeyListener {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
@@ -748,7 +863,9 @@ fn spawn_key_listener(
             let reading = transport.is_some();
             let _ = ready_tx.send(reading);
             let Some(mut transport) = transport else {
-                log_scan("K95 keys: no readable collection; the brightness key cannot be seen");
+                log_scan(
+                    "K95 keys: no readable collection; the brightness and profile keys cannot be seen",
+                );
                 return;
             };
             let mut harness = KeyHarness::default();
@@ -763,9 +880,16 @@ fn spawn_key_listener(
                         let count = count.min(buffer.len());
                         for event in harness.observe(&buffer[..count]) {
                             log_key_event(&event);
-                            if event.brightness_press().is_some() {
-                                log_scan(&format!("K95 keys: {}", event.describe()));
-                                signal.press();
+                            match event.role() {
+                                Some(KeyRole::Brightness) => {
+                                    log_scan(&format!("K95 keys: {}", event.describe()));
+                                    signal.press();
+                                }
+                                Some(KeyRole::Profile) => {
+                                    log_scan(&format!("K95 keys: {}", event.describe()));
+                                    profile_signal.press();
+                                }
+                                None => {}
                             }
                         }
                     }
@@ -796,6 +920,7 @@ fn ensure_key_listener(
     paused: bool,
     factory: &TransportFactory,
     signal: &Arc<BrightnessSignal>,
+    profile_signal: &Arc<ProfileSignal>,
 ) {
     if listener.is_some() || scan_active || paused {
         return;
@@ -810,6 +935,7 @@ fn ensure_key_listener(
         Arc::clone(factory),
         runtime.candidates.clone(),
         Arc::clone(signal),
+        Arc::clone(profile_signal),
     ));
 }
 
@@ -977,6 +1103,19 @@ fn consume_brightness_presses(
     }
 }
 
+/// Hand the profile-button presses the reader counted to the window.
+///
+/// The worker is the only consumer of `observed`, so a press can never be
+/// counted twice or left behind; the window only ever sees `pending`. It runs
+/// on every poll, including when a command just executed, exactly like the
+/// brightness consume above.
+fn consume_profile_presses(signal: &ProfileSignal) {
+    let presses = signal.take_observed();
+    if presses > 0 {
+        signal.pending.fetch_add(presses, Ordering::SeqCst);
+    }
+}
+
 /// What the Sensei's `0x92` readback reports after a query or write.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Readback {
@@ -1003,6 +1142,9 @@ fn default_factory() -> TransportFactory {
 pub struct WorkerHandle {
     tx: SyncSender<Command>,
     join: Option<JoinHandle<()>>,
+    /// The worker-side counter of profile-button presses already consumed. The
+    /// window gets a cheap clone through [`WorkerHandle::profile_presses`].
+    profile_signal: Arc<ProfileSignal>,
 }
 
 /// Start the worker and return the command sender plus the event receiver.
@@ -1014,20 +1156,41 @@ pub fn spawn_worker() -> Result<(WorkerHandle, Receiver<Event>), String> {
 pub fn spawn_worker_with(
     factory: TransportFactory,
 ) -> Result<(WorkerHandle, Receiver<Event>), String> {
+    let (worker, events, _brightness, _profile) = spawn_worker_full(factory)?;
+    Ok((worker, events))
+}
+
+/// Everything one worker instance hands its callers: the command handle, the
+/// event receiver, and the two press counters the test hooks drive directly.
+type WorkerSpawn = (
+    WorkerHandle,
+    Receiver<Event>,
+    Arc<BrightnessSignal>,
+    Arc<ProfileSignal>,
+);
+
+/// One constructor for every entry point: production and the brightness test
+/// hook differ only in which signals they keep.
+fn spawn_worker_full(factory: TransportFactory) -> Result<WorkerSpawn, String> {
     let (tx, rx) = sync_channel(8);
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let signal = Arc::new(BrightnessSignal::default());
+    let profile_signal = Arc::new(ProfileSignal::default());
     let thread_signal = Arc::clone(&signal);
+    let thread_profile_signal = Arc::clone(&profile_signal);
     let join = std::thread::Builder::new()
         .name("device-worker".into())
-        .spawn(move || run(rx, event_tx, factory, thread_signal))
+        .spawn(move || run(rx, event_tx, factory, thread_signal, thread_profile_signal))
         .map_err(|error| format!("could not start the device worker: {error}"))?;
     Ok((
         WorkerHandle {
             tx,
             join: Some(join),
+            profile_signal: Arc::clone(&profile_signal),
         },
         event_rx,
+        signal,
+        profile_signal,
     ))
 }
 
@@ -1037,27 +1200,21 @@ pub fn spawn_worker_with(
 fn spawn_worker_with_signal(
     factory: TransportFactory,
 ) -> Result<(WorkerHandle, Receiver<Event>, Arc<BrightnessSignal>), String> {
-    let (tx, rx) = sync_channel(8);
-    let (event_tx, event_rx) = std::sync::mpsc::channel();
-    let signal = Arc::new(BrightnessSignal::default());
-    let thread_signal = Arc::clone(&signal);
-    let join = std::thread::Builder::new()
-        .name("device-worker".into())
-        .spawn(move || run(rx, event_tx, factory, thread_signal))
-        .map_err(|error| format!("could not start the device worker: {error}"))?;
-    Ok((
-        WorkerHandle {
-            tx,
-            join: Some(join),
-        },
-        event_rx,
-        signal,
-    ))
+    let (worker, events, signal, _profile) = spawn_worker_full(factory)?;
+    Ok((worker, events, signal))
 }
 
 impl WorkerHandle {
     pub fn sender(&self) -> SyncSender<Command> {
         self.tx.clone()
+    }
+
+    /// A cloneable handle the window drains from its tick. The worker has
+    /// already consumed the reader's count by the time a press appears here.
+    pub fn profile_presses(&self) -> ProfilePresses {
+        ProfilePresses {
+            signal: Arc::clone(&self.profile_signal),
+        }
     }
 
     pub fn shutdown(&mut self) {
@@ -1079,6 +1236,7 @@ fn run(
     tx: Sender<Event>,
     factory: TransportFactory,
     signal: Arc<BrightnessSignal>,
+    profile_signal: Arc<ProfileSignal>,
 ) {
     let mut k95_transport: Option<Box<dyn Transport>> = None;
     let mut scan_stop: Option<Arc<AtomicBool>> = None;
@@ -1114,6 +1272,10 @@ fn run(
                 &signal,
                 &mut brightness_log,
             );
+            // The profile button is observed by the same single reader, so its
+            // press is consumed on the same poll. It is never stranded: the
+            // window drains the forwarded count on its own tick.
+            consume_profile_presses(&profile_signal);
             if brightness.is_none() {
                 stop_key_listener(&mut key_listener);
             } else {
@@ -1124,6 +1286,7 @@ fn run(
                     listener_paused,
                     &factory,
                     &signal,
+                    &profile_signal,
                 );
             }
             continue;
@@ -1211,6 +1374,7 @@ fn run(
                         candidates,
                         stop,
                         signal: Arc::clone(&signal),
+                        profile_signal: Arc::clone(&profile_signal),
                         actions: None,
                         heartbeat,
                     },
@@ -1295,6 +1459,7 @@ fn run(
                         candidates,
                         stop,
                         signal: Arc::clone(&signal),
+                        profile_signal: Arc::clone(&profile_signal),
                         actions: Some(actions),
                         heartbeat,
                     },
@@ -1486,6 +1651,7 @@ fn run(
             &signal,
             &mut brightness_log,
         );
+        consume_profile_presses(&profile_signal);
         if brightness.is_none() {
             stop_key_listener(&mut key_listener);
         }
@@ -1496,6 +1662,7 @@ fn run(
             listener_paused,
             &factory,
             &signal,
+            &profile_signal,
         );
     }
 
@@ -1885,6 +2052,9 @@ struct ScanLaunch {
     candidates: ScanCandidates,
     stop: Arc<AtomicBool>,
     signal: Arc<BrightnessSignal>,
+    /// The same single reader also sees the profile button; its presses go to
+    /// the worker's pending counter, never to a second reader.
+    profile_signal: Arc<ProfileSignal>,
     actions: Option<[GAction; 6]>,
     heartbeat: Arc<RemapHeartbeat>,
 }
@@ -1899,6 +2069,7 @@ fn spawn_scan(
         candidates,
         stop,
         signal,
+        profile_signal,
         actions,
         heartbeat,
     } = launch;
@@ -1917,6 +2088,7 @@ fn spawn_scan(
                     tx: &tx,
                     stop: &stop,
                     signal: Some(&signal),
+                    profile_signal: Some(&profile_signal),
                     actions,
                     sink: &mut sink,
                     heartbeat: &heartbeat,
@@ -2337,6 +2509,9 @@ struct ScanSession<'a> {
     stop: &'a AtomicBool,
     /// The worker this scan belongs to. A direct test session passes `None`.
     signal: Option<&'a Arc<BrightnessSignal>>,
+    /// The profile-button counter of the same worker. `None` in a direct test
+    /// session, exactly like `signal`.
+    profile_signal: Option<&'a Arc<ProfileSignal>>,
     actions: Option<[GAction; 6]>,
     sink: &'a mut dyn KeySink,
     heartbeat: &'a RemapHeartbeat,
@@ -2350,6 +2525,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
         tx,
         stop,
         signal,
+        profile_signal,
         actions,
         sink,
         heartbeat,
@@ -2571,11 +2747,20 @@ fn scan_gkeys(session: ScanSession<'_>) {
                 // brightness key without hardware guesswork.
                 for event in key_harness.observe(&buffer[..count]) {
                     log_key_event(&event);
-                    if event.brightness_press().is_some() {
-                        log_scan(&format!("G-key {label}: {}", event.describe()));
-                        if let Some(signal) = signal {
-                            signal.press();
+                    match event.role() {
+                        Some(KeyRole::Brightness) => {
+                            log_scan(&format!("G-key {label}: {}", event.describe()));
+                            if let Some(signal) = signal {
+                                signal.press();
+                            }
                         }
+                        Some(KeyRole::Profile) => {
+                            log_scan(&format!("G-key {label}: {}", event.describe()));
+                            if let Some(profile_signal) = profile_signal {
+                                profile_signal.press();
+                            }
+                        }
+                        None => {}
                     }
                 }
                 if command != crate::gkey::GKEY_REPORT_ID {
@@ -3090,6 +3275,7 @@ mod tests {
                 tx: &tx,
                 stop: &thread_stop,
                 signal: None,
+                profile_signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -3164,6 +3350,7 @@ mod tests {
                 tx: &tx,
                 stop: &thread_stop,
                 signal: None,
+                profile_signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -3208,6 +3395,7 @@ mod tests {
                 candidates: Vec::new(),
                 stop: Arc::new(AtomicBool::new(false)),
                 signal: Arc::new(BrightnessSignal::default()),
+                profile_signal: Arc::new(ProfileSignal::default()),
                 actions: Some(actions),
                 heartbeat: Arc::clone(&heartbeat),
             },
@@ -3447,6 +3635,7 @@ mod tests {
                 tx: &tx,
                 stop: &thread_stop,
                 signal: None,
+                profile_signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -3840,6 +4029,7 @@ mod tests {
                 tx: &tx,
                 stop: &thread_stop,
                 signal: None,
+                profile_signal: None,
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
@@ -4681,6 +4871,89 @@ mod tests {
             Some([true; crate::gkey::GKEY_COUNT]),
             "bit 71 does not collide with the G-key bits 120-125"
         );
+    }
+
+    #[test]
+    fn the_profile_key_and_the_lighting_key_never_share_a_role() {
+        const LIGHTING_BIT: usize = 71;
+        const PROFILE_BIT: usize = 107;
+
+        // Each table only answers for its own key: the capture bound 107 to the
+        // profile button, and the brightness table still claims no more than
+        // its own candidates.
+        assert!(brightness_candidate(BrightnessIdentity::VendorBit(LIGHTING_BIT)).is_some());
+        assert!(brightness_candidate(BrightnessIdentity::VendorBit(PROFILE_BIT)).is_none());
+        assert!(profile_candidate(BrightnessIdentity::VendorBit(PROFILE_BIT)).is_some());
+        assert!(profile_candidate(BrightnessIdentity::VendorBit(LIGHTING_BIT)).is_none());
+
+        let press = |bit: usize| KeyEvent::VendorBit { bit, pressed: true };
+
+        // Bit 71 advances brightness and does not cycle profiles.
+        let lighting = press(LIGHTING_BIT);
+        assert_eq!(lighting.role(), Some(KeyRole::Brightness));
+        assert_eq!(
+            lighting.brightness_press(),
+            Some(BrightnessIdentity::VendorBit(LIGHTING_BIT))
+        );
+        assert_eq!(
+            lighting.profile_press(),
+            None,
+            "the lighting key must not cycle profiles"
+        );
+
+        // Bit 107 cycles profiles and does not touch brightness.
+        let profile = press(PROFILE_BIT);
+        assert_eq!(profile.role(), Some(KeyRole::Profile));
+        assert_eq!(
+            profile.profile_press(),
+            Some(BrightnessIdentity::VendorBit(PROFILE_BIT))
+        );
+        assert_eq!(
+            profile.brightness_press(),
+            None,
+            "the profile key must not advance brightness"
+        );
+        assert!(
+            profile.describe().contains("Profile key"),
+            "the identification log must name the profile candidate: {}",
+            profile.describe()
+        );
+
+        // A release and an unlisted bit stay silent for both roles.
+        let release = KeyEvent::VendorBit {
+            bit: PROFILE_BIT,
+            pressed: false,
+        };
+        assert_eq!(release.role(), None);
+        assert_eq!(release.profile_press(), None);
+        assert_eq!(release.brightness_press(), None);
+        let unknown = press(200);
+        assert_eq!(unknown.role(), None);
+        assert_eq!(unknown.profile_press(), None);
+        assert_eq!(unknown.brightness_press(), None);
+    }
+
+    #[test]
+    fn a_profile_press_is_consumed_once_by_the_worker() {
+        let signal = ProfileSignal::default();
+        signal.press();
+        signal.press();
+
+        // The reader only counts observed presses; the window cannot see one
+        // until the worker's poll forwards it.
+        assert_eq!(signal.take_pending(), 0);
+        consume_profile_presses(&signal);
+        assert_eq!(
+            signal.take_observed(),
+            0,
+            "the worker must consume the reader's count"
+        );
+        assert_eq!(signal.take_pending(), 2, "the window sees exactly two");
+        assert_eq!(signal.take_pending(), 0, "a drain must not repeat a press");
+
+        // A quiet poll forwards nothing, so no phantom cycle can happen.
+        consume_profile_presses(&signal);
+        assert_eq!(signal.take_pending(), 0);
     }
 
     #[test]

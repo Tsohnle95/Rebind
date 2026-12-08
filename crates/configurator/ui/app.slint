@@ -1877,6 +1877,18 @@ export component AppWindow inherits Window {
     in-out property <bool> save-ack: false;
     in-out property <bool> save-available: false;
     in-out property <string> profile-name: "";
+    // Name flashed by the keyboard's own profile button. Rust sets it on a
+    // press and clears it after ~1.2 s; the overlay's opacity animation is the
+    // fade, so an empty string fades the card instead of popping it away.
+    in-out property <string> profile-toast;
+    // The last non-empty toast text. Latching it here is what keeps the name
+    // on screen while `profile-toast` clears and the fade runs.
+    property <string> profile-toast-label;
+    changed profile-toast => {
+        if root.profile-toast != "" {
+            root.profile-toast-label = root.profile-toast;
+        }
+    }
     // Names saved for the selected device; the panel lists them so a save is
     // visible and a profile can be loaded without retyping its name.
     in-out property <[string]> saved-profiles;
@@ -3021,6 +3033,57 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    // ── profile-button toast ──────────────────────────────────────────────
+    // A profile-button press flashes the resulting profile name near the top
+    // of the work area, like iCUE's status toast. The card lives here (outside
+    // the page layout) so no page can move it. It is centred over the content
+    // area, not the whole window: the 300px device sidebar is on the left.
+    // `opacity` follows the string, so clearing it fades the card out; the
+    // latched label keeps the name readable during that fade and `visible`
+    // retires the card once the animation reaches zero. The card is
+    // presentation only: it has no pointer handlers, so it takes no input.
+    Rectangle {
+        x: 300px + (root.width - 300px - 220px) / 2;
+        y: 24px;
+        width: 220px;
+        height: 42px;
+        border-radius: Theme.radius-control;
+        background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.accent-line;
+        opacity: root.profile-toast == "" ? 0.0 : 1.0;
+        visible: root.profile-toast != "" || self.opacity > 0.0;
+        animate opacity { duration: 220ms; }
+        Rectangle {
+            x: 12px;
+            y: 1px;
+            width: max(parent.width - 24px, 0px);
+            height: 1px;
+            background: Theme.edge-highlight;
+        }
+        Rectangle {
+            x: 1px;
+            y: 12px;
+            width: 3px;
+            height: parent.height - 24px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+        Text {
+            x: 16px;
+            y: 0;
+            width: parent.width - 28px;
+            height: parent.height;
+            text: root.profile-toast-label;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
 
