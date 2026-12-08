@@ -145,4 +145,8 @@ echo "System Settings > Privacy & Security > Accessibility."
 echo
 echo "installed $DEST_BIN (mtime $MTIME, cdhash ${CDHASH:-unknown})"
 echo
-open "$DEST"
+if [[ "${PLACE_ON_AOC:-0}" == "1" ]]; then
+  open -n "$DEST" --args --place-on-aoc
+else
+  open "$DEST"
+fi
