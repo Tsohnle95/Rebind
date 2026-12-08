@@ -63,6 +63,34 @@ export global Theme {
     out property <brush> surface-primary-press: @linear-gradient(180deg, #e0b04b 0%, #c99938 55%, #b8872f 100%);
 }
 
+// One geometry contract for every Sensei page. All three tabs draw the mouse
+// through `SenseiStage`, which owns the stage size and the board offset, so a
+// page cannot move the artwork. Only the per-page column after the stage
+// changes. Numbers are deliberately lengths, not magic constants in the pages.
+export global SenseiLayout {
+    // 480px is the widest page's need (the button callouts sit left and right
+    // of the board); every page reserves exactly this stage.
+    out property <length> stage-width: 480px;
+    out property <length> stage-height: 338px;
+    // The board is 250x330 and always starts at 120,0 inside the stage.
+    out property <length> board-width: 250px;
+    out property <length> board-height: 330px;
+    out property <length> board-x: 120px;
+    out property <length> board-y: 0px;
+    // This is the x of the right-hand callouts on both annotated pages.
+    out property <length> callout-x: 340px;
+    // Page rhythm: the section label is 14px, the page header/row gap is
+    // 16px, and the stage row's gutter is 20px on every page.
+    out property <length> header-height: 14px;
+    out property <length> page-spacing: 16px;
+    out property <length> column-gap: 20px;
+    // The per-page column's flex basis. A row needs 480 + 20 + 320 = 820px of
+    // page content, so the column wraps under the stage on narrower windows
+    // without the stage moving.
+    out property <length> column-width: 320px;
+    out property <length> column-max-width: 380px;
+}
+
 // Every card in the app is a Panel: gradient body, 1px rim, and a 1px inner
 // top highlight inset by the corner radius so the edge reads as a machined
 // bevel rather than a flat rectangle.
@@ -104,27 +132,13 @@ component Well inherits Rectangle {
     }
 }
 
-// Uppercase section title with a 3x10 accent tick: the signature that makes a
-// panel header recognisable before the words are read. Panels that should read
-// as a quiet form turn the tick off with `show-tick: false`.
+// Uppercase section title. It is type only: no tick, no rail, no ornament.
 component SectionLabel inherits HorizontalBox {
     in property <string> label;
-    in property <bool> show-tick: true;
-    spacing: 8px;
     height: 14px;
     padding: 0px;
     alignment: start;
 
-    if root.show-tick : VerticalBox {
-        padding: 0px;
-        alignment: center;
-        Rectangle {
-            width: 3px;
-            height: 10px;
-            border-radius: 2px;
-            background: Theme.accent;
-        }
-    }
     Text {
         text: root.label;
         font-size: 11px;
@@ -137,50 +151,39 @@ component SectionLabel inherits HorizontalBox {
     }
 }
 
-// Four-state G-key remap readout. One component so the KEYBOARD footer, the
-// KEY BINDING card and the MACROS panel can never disagree. `state` is the
-// Rust-owned contract: 0 = inactive, 1 = active, 2 = permission needed
-// (Accessibility), 3 = input monitoring needed (TCC ListenEvent).
-component RemapStatus inherits VerticalBox {
+// Compact four-state G-key remap readout: one dot plus the state word. It is
+// shown only beside the controls that act on it (the KEY BINDINGS card), so
+// the long explanatory detail line is gone. `state` is the Rust-owned
+// contract: 0 = inactive, 1 = active, 2 = permission needed (Accessibility),
+// 3 = input monitoring needed (TCC ListenEvent).
+component RemapStatus inherits HorizontalBox {
     in property <int> state: 0;
-    in property <string> detail: "";
-    spacing: 2px;
-    padding: 0px;
+    height: 16px;
+    spacing: 6px;
     alignment: start;
 
-    HorizontalBox {
-        height: 16px;
-        spacing: 6px;
-        alignment: start;
-        Rectangle {
-            width: 7px;
-            height: 7px;
-            border-radius: 4px;
-            background: root.state == 1 ? Theme.success
-                : root.state == 3 ? Theme.danger
-                : root.state == 2 ? Theme.warning
-                : Theme.dim;
-        }
-        Text {
-            text: root.state == 1 ? "ACTIVE"
-                : root.state == 2 ? "PERMISSION NEEDED"
-                : root.state == 3 ? "INPUT MONITORING NEEDED"
-                : "INACTIVE";
-            color: root.state == 1 ? Theme.success
-                : root.state == 3 ? Theme.danger
-                : root.state == 2 ? Theme.warning
-                : Theme.muted;
-            font-size: 10px;
-            font-weight: 800;
-            letter-spacing: 1.2px;
-            vertical-alignment: center;
-        }
+    Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 4px;
+        background: root.state == 1 ? Theme.success
+            : root.state == 3 ? Theme.danger
+            : root.state == 2 ? Theme.warning
+            : Theme.dim;
     }
     Text {
-        text: root.detail;
-        color: root.state >= 2 ? Theme.muted : Theme.dim;
+        text: root.state == 1 ? "ACTIVE"
+            : root.state == 2 ? "PERMISSION NEEDED"
+            : root.state == 3 ? "INPUT MONITORING NEEDED"
+            : "INACTIVE";
+        color: root.state == 1 ? Theme.success
+            : root.state == 3 ? Theme.danger
+            : root.state == 2 ? Theme.warning
+            : Theme.muted;
         font-size: 10px;
-        wrap: word-wrap;
+        font-weight: 800;
+        letter-spacing: 1.2px;
+        vertical-alignment: center;
     }
 }
 
@@ -947,16 +950,6 @@ component ColorCard inherits Panel {
             height: 44px;
             spacing: 8px;
             VerticalBox {
-                padding: 0px;
-                alignment: center;
-                Rectangle {
-                    width: 3px;
-                    height: 10px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                }
-            }
-            VerticalBox {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 spacing: 1px;
@@ -1043,16 +1036,6 @@ component MouseLightingCard inherits Panel {
         HorizontalBox {
             height: 44px;
             spacing: 8px;
-            VerticalBox {
-                padding: 0px;
-                alignment: center;
-                Rectangle {
-                    width: 3px;
-                    height: 10px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                }
-            }
             VerticalBox {
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -1141,16 +1124,10 @@ component DpiCard inherits Panel {
     callback changed;
     callback apply-preset(int);
 
-    background: root.active ? Theme.surface-accent : Theme.surface-card;
+    // Every preset is the same card surface; only the 1px rim and the ACTIVE
+    // word mark which preset is live.
+    background: Theme.surface-card;
     border-color: root.active ? Theme.accent-line : Theme.border;
-    if root.active : Rectangle {
-        x: 1px;
-        y: 15px;
-        width: 3px;
-        height: parent.height - 30px;
-        border-radius: 2px;
-        background: Theme.accent;
-    }
 
     VerticalBox {
         padding: 14px;
@@ -1161,26 +1138,13 @@ component DpiCard inherits Panel {
             SectionLabel { label: root.title; height: 24px; }
             Rectangle { horizontal-stretch: 1; }
             GameButton { label: "USE"; ghost: true; btn-width: 58px; btn-height: 24px; clicked => { root.apply-preset(root.value); } }
-            if root.active : Rectangle {
-                width: 68px;
-                height: 22px;
-                border-radius: Theme.radius-well;
-                background: @linear-gradient(90deg, #f0c24a2e 0%, #f0c24a12 100%);
-                border-width: 1px;
-                border-color: Theme.accent-line;
-                HorizontalBox {
-                    padding: 0px;
-                    alignment: center;
-                    spacing: 5px;
-                    Rectangle { width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
-                    Text {
-                        text: "ACTIVE";
-                        color: Theme.accent;
-                        font-size: 9px;
-                        font-weight: 800;
-                        vertical-alignment: center;
-                    }
-                }
+            if root.active : Text {
+                text: "ACTIVE";
+                color: Theme.accent;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1px;
+                vertical-alignment: center;
             }
         }
         HorizontalBox {
@@ -1217,37 +1181,6 @@ component DpiCard inherits Panel {
                 root.changed();
             }
         }
-    }
-}
-
-component ButtonCell inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected;
-    callback clicked;
-
-    height: 48px;
-    border-radius: Theme.radius-control;
-    background: root.selected ? Theme.surface-accent : Theme.surface-raised;
-    border-width: 1px;
-    border-color: root.selected ? Theme.accent-line : Theme.border;
-    Rectangle {
-        x: 10px;
-        y: 1px;
-        width: max(parent.width - 20px, 0px);
-        height: 1px;
-        background: root.selected ? #f0c24a40 : #ffffff0f;
-    }
-    Text {
-        text: root.label;
-        color: root.selected ? Theme.accent : Theme.text;
-        font-size: 10px;
-        font-weight: 800;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -1302,15 +1235,7 @@ component TabButton inherits Rectangle {
         height: 1px;
         background: root.active ? #f0c24a40 : #ffffff0f;
     }
-    // Active tabs get a short accent rail along the bottom edge.
-    if root.active : Rectangle {
-        x: 12px;
-        y: parent.height - 3px;
-        width: max(parent.width - 24px, 0px);
-        height: 2px;
-        border-radius: 1px;
-        background: Theme.accent;
-    }
+    // Active tabs are marked by the rim and the label only; no underline rail.
     Text {
         text: root.label;
         color: root.active ? Theme.accent-light : (tab-ta.has-hover ? Theme.text : Theme.muted);
@@ -1321,55 +1246,6 @@ component TabButton inherits Rectangle {
         overflow: elide;
     }
     tab-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-}
-
-component KeyCap inherits Rectangle {
-    in property <string> label;
-    in property <length> key-width: 30px;
-    in property <bool> selected;
-    in property <bool> available: true;
-    callback clicked;
-
-    width: root.key-width;
-    height: 30px;
-    clip: true;
-    border-radius: 6px;
-    background: root.selected ? Theme.accent-soft
-        : !root.available ? Theme.panel
-        : key-ta.has-hover ? #2f343c
-        : root.key-width > 40px ? Theme.panel-3
-        : Theme.panel-2;
-    border-width: 1px;
-    border-color: root.selected ? Theme.accent : (key-ta.has-hover ? #f0c24a99 : Theme.border-hot);
-    animate background { duration: 110ms; }
-    animate border-color { duration: 110ms; }
-    Rectangle {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px;
-        height: 1px;
-        background: key-ta.has-hover ? #ffffff26 : transparent;
-    }
-    Rectangle {
-        y: parent.height - 4px;
-        height: 4px;
-        border-radius: 3px;
-        background: #00000055;
-    }
-    Text {
-        text: root.label;
-        color: root.selected ? Theme.accent : key-ta.has-hover ? #ffffff : (root.available ? Theme.text : Theme.dim);
-        font-size: 8px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    key-ta := TouchArea {
-        enabled: root.available;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 struct KeyHit {
@@ -1412,10 +1288,10 @@ component MouseBoard inherits Rectangle {
     property <[MousePart]> parts: [
         { id: 8, label: "Left click", left: 55px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-left.png"), light-tag: "" },
         { id: 9, label: "Right click", left: 124px, top: 33px, width: 70px, height: 114px, highlight: @image-url("mouse/focus-primary-right.png"), light-tag: "" },
-        { id: 3, label: "Left side button 1", left: 52px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-left-1.png"), light-tag: "" },
-        { id: 4, label: "Left side button 2", left: 48px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-left-2.png"), light-tag: "" },
-        { id: 5, label: "Right side button 1", left: 174px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-right-1.png"), light-tag: "" },
-        { id: 6, label: "Right side button 2", left: 178px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-right-2.png"), light-tag: "" },
+        { id: 3, label: "Left button 1", left: 52px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-left-1.png"), light-tag: "" },
+        { id: 4, label: "Left button 2", left: 48px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-left-2.png"), light-tag: "" },
+        { id: 5, label: "Right button 1", left: 174px, top: 128px, width: 24px, height: 44px, highlight: @image-url("mouse/focus-right-1.png"), light-tag: "" },
+        { id: 6, label: "Right button 2", left: 178px, top: 164px, width: 24px, height: 42px, highlight: @image-url("mouse/focus-right-2.png"), light-tag: "" },
         { id: 7, label: "CPI button", left: 108px, top: 118px, width: 34px, height: 24px, highlight: @image-url("mouse/focus-cpi.png"), light-tag: "" },
         { id: 2, label: "Scroll wheel", left: 108px, top: 56px, width: 34px, height: 58px, highlight: @image-url("mouse/focus-wheel.png"), light-tag: "WHEEL" },
         { id: 1, label: "Logo", left: 100px, top: 242px, width: 50px, height: 32px, highlight: @image-url("mouse/focus-logo.png"), light-tag: "LOGO" },
@@ -1512,20 +1388,19 @@ component MouseCallout inherits Rectangle {
     in property <string> badge;
     in property <string> label;
     in property <bool> selected;
-    // Both boards use the same 140px chip: the side-button callouts sit in
-    // their margins, and the lighting callouts fill the right-hand gutter of
-    // the mouse stage.
+    // Every callout uses the same 140px chip: the button callouts sit in
+    // the stage margins, and the lighting callouts fill the right-hand gutter.
     in property <length> chip-width: 140px;
     // The lighting callouts are the only way to select a part, so their
     // hover feedback is an accent tint rather than the quieter rim the
-    // side-button callouts use.
+    // button callouts use.
     in property <bool> accent-hover: false;
     // Optional trailing detail. The lighting callouts put the part's live
-    // hex here; the side-button page leaves it empty and the label keeps the
+    // hex here; the button page leaves it empty and the label keeps the
     // room it always had.
     in property <string> detail: "";
     // Optional leading colour swatch, gated by `show-swatch` so a real black
-    // swatch is distinguishable from the side-button page's "no swatch".
+    // swatch is distinguishable from the button page's "no swatch".
     in property <color> swatch;
     in property <bool> show-swatch: false;
     callback clicked;
@@ -1560,14 +1435,14 @@ component MouseCallout inherits Rectangle {
             border-width: 1px;
             border-color: #ffffff66;
         }
-        if root.badge != "" : Rectangle {
+        if root.badge != "" : Text {
             width: 20px;
-            height: 20px;
-            border-radius: 10px;
-            background: root.selected ? @linear-gradient(180deg, #f8d97e 0%, #d9a441 100%) : #22262d;
-            border-width: 1px;
-            border-color: root.selected ? #ffe9b0 : root.hot ? Theme.accent : Theme.border-hot;
-            Text { text: root.badge; color: root.selected ? #14100a : root.hot ? Theme.accent-light : Theme.text; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+            text: root.badge;
+            color: root.selected ? Theme.accent : root.hot ? Theme.accent-light : Theme.text;
+            font-size: 9px;
+            font-weight: 800;
+            vertical-alignment: center;
+            horizontal-alignment: center;
         }
         Text {
             text: root.label;
@@ -1592,72 +1467,75 @@ component MouseCallout inherits Rectangle {
 }
 
 
-// The side-button diagram is a fixed-coordinate 500x360 drawing. Extracting it
-// lets the page place it above the binding card on narrow windows and next to
-// it on wide ones without duplicating any interaction code.
-component SenseiButtonBoard inherits Rectangle {
-    in-out property <int> button-index: 1;
-    in-out property <int> mouse-zone: 1;
+// The one mouse stage all three Sensei pages use. It owns the stage size and
+// the board offset, and pages inject only their callouts/leaders as children.
+// MouseBoard is instantiated here and nowhere else, so LIGHTING, DPI and MOUSE
+// BUTTONS necessarily compute the same board origin.
+component SenseiStage inherits Rectangle {
+    in-out property <int> selected-zone: 1;
     in property <color> logo-color: #00ff00;
     in property <color> wheel-color: #00ff00;
-    in property <bool> centered: true;
+    // Only the lighting page sets this. It turns the two lightable areas into
+    // visible targets and draws their leaders under the artwork.
+    in property <bool> show-light-cues: false;
+    callback zone(int);
 
-    min-width: 480px;
-    height: 338px;
+    preferred-width: SenseiLayout.stage-width;
+    min-width: SenseiLayout.stage-width;
+    max-width: SenseiLayout.stage-width;
+    preferred-height: SenseiLayout.stage-height;
+    min-height: SenseiLayout.stage-height;
+    max-height: SenseiLayout.stage-height;
     background: transparent;
 
-    // A fixed 480px drawing block. The explicit root height keeps the
-    // component a layout participant, while the block's x position centres it
-    // in a wide side-by-side column and pins it to the left edge when stacked.
-    Rectangle {
-        x: root.centered ? (parent.width - 480px) / 2 : 0px;
-        width: 480px;
-        height: 338px;
-        Rectangle {
-            height: 330px;
-            MouseBoard {
-                x: 120px;
-                y: 0;
-                selected-zone <=> root.mouse-zone;
-                logo-color: root.logo-color;
-                wheel-color: root.wheel-color;
-                zone(z) => {
-                    root.mouse-zone = z;
-                    if z == 2 { root.button-index = 3; }
-                    if z == 3 { root.button-index = 4; }
-                    if z == 4 { root.button-index = 5; }
-                    if z == 5 { root.button-index = 6; }
-                    if z == 6 { root.button-index = 7; }
-                    if z == 7 { root.button-index = 8; }
-                    if z == 8 { root.button-index = 1; }
-                    if z == 9 { root.button-index = 2; }
-                }
-            }
-            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 140 L 183 150"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 138 196 L 180 185"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 140 L 306 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-            Path { x: 0; y: 0; width: 500px; height: 360px; viewbox-width: 500.0; viewbox-height: 360.0; commands: "M 352 196 L 309 185"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
-            Rectangle { x: 179px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.muted; }
-            Rectangle { x: 176px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.accent : Theme.muted; }
-            Rectangle { x: 302px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.muted; }
-            Rectangle { x: 305px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.accent : Theme.muted; }
-            MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
-            MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
-            MouseCallout { x: 340px; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
-            MouseCallout { x: 340px; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
-        }
+    // Lighting leaders are painted before the board so the opaque artwork
+    // hides the run across the silhouette; only the gutter segment is visible.
+    // Ring edge (board-x + 147) -> callout edge (callout-x), at each light's
+    // vertical centre (wheel y=85, logo y=258).
+    if root.show-light-cues : Path {
+        x: 0;
+        y: 0;
+        width: SenseiLayout.stage-width;
+        height: SenseiLayout.stage-height;
+        viewbox-width: 480.0;
+        viewbox-height: 338.0;
+        commands: "M 267 85 L 340 85";
+        stroke: root.selected-zone == 2 ? Theme.accent : Theme.accent-line;
+        stroke-width: 2px;
     }
+    if root.show-light-cues : Path {
+        x: 0;
+        y: 0;
+        width: SenseiLayout.stage-width;
+        height: SenseiLayout.stage-height;
+        viewbox-width: 480.0;
+        viewbox-height: 338.0;
+        commands: "M 275 258 L 340 258";
+        stroke: root.selected-zone == 1 ? Theme.accent : Theme.accent-line;
+        stroke-width: 2px;
+    }
+
+    MouseBoard {
+        x: SenseiLayout.board-x;
+        y: SenseiLayout.board-y;
+        width: SenseiLayout.board-width;
+        height: SenseiLayout.board-height;
+        selected-zone <=> root.selected-zone;
+        logo-color: root.logo-color;
+        wheel-color: root.wheel-color;
+        show-light-cues: root.show-light-cues;
+        zone(z) => { root.zone(z); }
+    }
+    // Per-page annotation (button leaders, callouts) drawn above the board.
+    @children
 }
 
-// Extraction of the binding card keeps the narrow/wide page variants identical:
-// every callback is forwarded to AppWindow, which owns the state.
+// The mouse-button binding card. Every callback is forwarded to AppWindow,
+// which owns the state.
 component BindingCard inherits Panel {
     in property <string> badge-label;
     in property <string> binding-label;
     in property <bool> busy: false;
-    // The wide stacked card has room for a single action row; the narrow
-    // side-by-side card stacks the two buttons instead.
-    in property <bool> inline-actions: false;
     callback close;
     callback set-new;
     callback clear;
@@ -1687,41 +1565,17 @@ component BindingCard inherits Panel {
             }
         }
 
-        // Which mouse button is being edited: its own line, so the badge text
-        // can never fight the header for space.
-        Rectangle {
-            height: 34px;
-            border-radius: Theme.radius-well;
-            background: @linear-gradient(90deg, #f0c24a26 0%, #f0c24a0f 100%);
-            border-width: 1px;
-            border-color: Theme.accent-line;
-            Rectangle {
-                x: 10px;
-                y: 1px;
-                width: max(parent.width - 20px, 0px);
-                height: 1px;
-                background: #f0c24a33;
-            }
-            HorizontalBox {
-                padding-left: 11px;
-                padding-right: 11px;
-                spacing: 8px;
-                Rectangle {
-                    width: 6px;
-                    height: 6px;
-                    border-radius: 3px;
-                    background: Theme.accent;
-                }
-                Text {
-                    text: root.badge-label;
-                    color: Theme.accent;
-                    font-size: 12px;
-                    font-weight: 800;
-                    letter-spacing: 0.4px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-            }
+        // Which mouse button is being edited: plain accent type on the card
+        // surface, with no tinted plate behind it.
+        Text {
+            height: 30px;
+            text: root.badge-label;
+            color: Theme.accent;
+            font-size: 12px;
+            font-weight: 800;
+            letter-spacing: 0.4px;
+            vertical-alignment: center;
+            overflow: elide;
         }
 
         Rectangle { height: 1px; background: Theme.border-soft; }
@@ -1756,7 +1610,7 @@ component BindingCard inherits Panel {
         }
 
 
-        if root.inline-actions : HorizontalBox {
+        HorizontalBox {
             spacing: 8px;
             GameButton {
                 label: "SET NEW BINDING";
@@ -1777,68 +1631,12 @@ component BindingCard inherits Panel {
                 clicked => { root.clear(); }
             }
         }
-        if !root.inline-actions : VerticalBox {
-            spacing: 8px;
-            // The HorizontalBox supplies the full width; the button's stretch
-            // fills it.
-            HorizontalBox {
-                GameButton {
-                    label: "SET NEW BINDING";
-                    primary: true;
-                    stretch: true;
-                    btn-width: 0px;
-                    btn-height: 38px;
-                    enabled: !root.busy;
-                    clicked => { root.set-new(); }
-                }
-            }
-            HorizontalBox {
-                GameButton {
-                    label: "CLEAR BINDING";
-                    ghost: true;
-                    stretch: true;
-                    btn-width: 0px;
-                    btn-height: 34px;
-                    enabled: !root.busy;
-                    clicked => { root.clear(); }
-                }
-            }
-        }
         Text {
             text: "Click any button on the mouse, then press a key to bind it.";
             color: Theme.muted;
             font-size: 10px;
             wrap: word-wrap;
         }
-    }
-}
-
-// One G-key: the caption sits directly above its field so the two always read
-// as one unit. Columns are equalised by the parent row, not by the label's text
-// width, so the six fields stay on a single even grid.
-component GKeyField inherits VerticalBox {
-    in property <string> label;
-    in property <string> hint;
-    in-out property <string> text;
-    callback edited;
-
-    alignment: start;
-    spacing: 6px;
-
-    Text {
-        text: root.label;
-        color: Theme.muted;
-        font-size: 10px;
-        font-weight: 800;
-        letter-spacing: 1.2px;
-        height: 14px;
-        vertical-alignment: center;
-    }
-    LineEdit {
-        text <=> root.text;
-        placeholder-text: root.hint;
-        height: 34px;
-        edited => { root.edited(); }
     }
 }
 
@@ -1931,21 +1729,12 @@ component ColorPickerModal inherits Rectangle {
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.accent-line;
-    // Static accent rail: the same machined marker as the other panels.
-    Rectangle {
-        x: 1px;
-        y: 16px;
-        width: 3px;
-        height: parent.height - 32px;
-        border-radius: 2px;
-        background: Theme.accent;
-    }
     Rectangle {
         x: 16px;
         y: 1px;
         width: max(parent.width - 32px, 0px);
         height: 1px;
-        background: #f0c24a40;
+        background: Theme.edge-highlight;
     }
 
     VerticalBox {
@@ -1958,26 +1747,13 @@ component ColorPickerModal inherits Rectangle {
             spacing: 8px;
             SectionLabel { label: "COLOUR PICKER"; height: 26px; }
             Rectangle { horizontal-stretch: 1; }
-            Rectangle {
-                height: 22px;
-                border-radius: Theme.radius-well;
-                background: @linear-gradient(90deg, #f0c24a2e 0%, #f0c24a12 100%);
-                border-width: 1px;
-                border-color: Theme.accent-line;
-                HorizontalBox {
-                    padding-left: 9px;
-                    padding-right: 9px;
-                    spacing: 5px;
-                    Rectangle { width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
-                    Text {
-                        text: root.target-label;
-                        color: Theme.accent;
-                        font-size: 9px;
-                        font-weight: 800;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                }
+            Text {
+                text: root.target-label;
+                color: Theme.accent;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1px;
+                vertical-alignment: center;
             }
             GameButton {
                 label: "×";
@@ -2169,15 +1945,7 @@ component SaveToMouseConfirm inherits Rectangle {
         y: 1px;
         width: max(parent.width - 32px, 0px);
         height: 1px;
-        background: #f0c24a40;
-    }
-    Rectangle {
-        x: 1px;
-        y: 16px;
-        width: 3px;
-        height: parent.height - 32px;
-        border-radius: 2px;
-        background: Theme.accent;
+        background: Theme.edge-highlight;
     }
     VerticalBox {
         padding: 16px;
@@ -2231,9 +1999,9 @@ export component AppWindow inherits Window {
     title: "Peripheral Configurator";
     preferred-width: 1180px;
     preferred-height: 880px;
-    // The side-button page stacks below 1160px, so 980px is enough for the
-    // 300px sidebar, the page padding and the centred 480px diagram. Every
-    // page adapts above this floor; this is not a fixed-size window.
+    // Every Sensei page reserves the same fixed 480px stage and wraps its
+    // per-page column under the stage when the window is narrow, so 980px is
+    // still a usable floor. This is not a fixed-size window.
     min-width: 980px;
     min-height: 620px;
     background: @linear-gradient(180deg, #0c0e11 0%, #090a0c 42%, #07080a 100%);
@@ -2365,12 +2133,6 @@ export component AppWindow inherits Window {
     in-out property <bool> dirty: false;
     in-out property <bool> g-scan-active: false;
     in-out property <string> g-scan-text: "No G-key scan yet.";
-    in-out property <string> g1-macro: "a";
-    in-out property <string> g2-macro: "a";
-    in-out property <string> g3-macro: "a";
-    in-out property <string> g4-macro: "a";
-    in-out property <string> g5-macro: "a";
-    in-out property <string> g6-macro: "a";
     in-out property <int> sensei-page: 0;
     in-out property <int> k95-page: 0;
     in-out property <string> selected-key-label: "A";
@@ -2714,7 +2476,7 @@ export component AppWindow inherits Window {
                             HorizontalBox {
                                 height: 22px;
                                 spacing: 8px;
-                                SectionLabel { label: "PROFILE"; show-tick: false; height: 22px; }
+                                SectionLabel { label: "PROFILE"; height: 22px; }
                                 Rectangle { horizontal-stretch: 1; }
                                 ProfileMenu {
                                     can-delete: root.can-delete-profile && !root.busy;
@@ -2754,79 +2516,40 @@ export component AppWindow inherits Window {
                     // always be scrolled clear of the viewport edge.
                     padding-bottom: 28px;
                     spacing: 13px;
-                    // Pack content from the top, except on the mouse pages:
-                    // there the one child is stretched to the viewport height so
-                    // the LIGHTING row can be centred instead of floating at
-                    // the top. The default (stretch) on every other page spread
-                    // leftover vertical space between children, which produced
-                    // the huge, accidental gaps on short pages.
+                    // Pack content from the top. The mouse pages stretch their
+                    // one child to the viewport height, but the page frame
+                    // itself aligns start on every tab; that shared top edge is
+                    // what keeps the board in the same place when tabs change.
                     alignment: root.is-sensei ? LayoutAlignment.stretch : LayoutAlignment.start;
 
                     if root.is-sensei : VerticalBox {
-                        // Fills the viewport so the page below can centre its
-                        // content; the tabs keep their own height.
+                        // Fills the viewport so every page starts at the same
+                        // y; the tabs keep their own height.
                         vertical-stretch: 1;
-                        spacing: 16px;
-                        alignment: root.sensei-page == 0 ? LayoutAlignment.stretch : LayoutAlignment.start;
+                        spacing: SenseiLayout.page-spacing;
+                        alignment: start;
                         HorizontalBox {
                             vertical-stretch: 0;
                             spacing: 6px;
                             alignment: start;
                             TabButton { label: "LIGHTING"; active: root.sensei-page == 0; clicked => { root.sensei-page = 0; } }
                             TabButton { label: "DPI"; active: root.sensei-page == 1; clicked => { root.sensei-page = 1; } }
-                            TabButton { label: "SIDE BUTTONS"; active: root.sensei-page == 2; clicked => { root.sensei-page = 2; } }
+                            TabButton { label: "MOUSE BUTTONS"; active: root.sensei-page == 2; clicked => { root.sensei-page = 2; } }
                         }
+                        // The three pages below share one frame: a 14px section
+                        // label, 16px page spacing, then a row whose first item
+                        // is always the same 480px SenseiStage. Only the
+                        // per-page column after the stage differs. That is why
+                        // the mouse occupies identical pixels on every tab.
                         if root.sensei-page == 0 : VerticalBox {
-                            // Fills the space under the tabs and centres the
-                            // label + row as one group, so the page never ends
-                            // halfway down the window.
-                            vertical-stretch: 1;
-                            spacing: 16px;
-                            alignment: center;
-                        SectionLabel { label: "LIGHTING"; }
-                        HorizontalBox {
-                            spacing: 20px;
-                            // The mouse is pinned to the left of a 400px
-                            // stage, so the artwork starts at the page's left
-                            // edge. The two light callouts fill the 260..400
-                            // gutter on its right. Each leader is a 2px
-                            // vector from the light's ring to the callout;
-                            // it is painted under the board, so only the run
-                            // outside the silhouette is visible and the
-                            // annotation never crosses the artwork.
-                            Rectangle {
-                                width: 400px;
-                                height: 330px;
-                                background: transparent;
-                                // Ring edge -> callout edge, at each light's
-                                // vertical centre (wheel y=85, logo y=258).
-                                Path {
-                                    x: 0;
-                                    y: 0;
-                                    width: 400px;
-                                    height: 330px;
-                                    viewbox-width: 400.0;
-                                    viewbox-height: 330.0;
-                                    commands: "M 147 85 L 260 85";
-                                    stroke: root.palette-target == 2 ? Theme.accent : Theme.accent-line;
-                                    stroke-width: 2px;
-                                }
-                                Path {
-                                    x: 0;
-                                    y: 0;
-                                    width: 400px;
-                                    height: 330px;
-                                    viewbox-width: 400.0;
-                                    viewbox-height: 330.0;
-                                    commands: "M 155 258 L 260 258";
-                                    stroke: root.palette-target == 1 ? Theme.accent : Theme.accent-line;
-                                    stroke-width: 2px;
-                                }
-                                MouseBoard {
-                                    x: 0;
-                                    y: 0;
-                                    width: 250px;
-                                    height: 330px;
+                            spacing: SenseiLayout.page-spacing;
+                            alignment: start;
+                            SectionLabel { label: "LIGHTING"; height: SenseiLayout.header-height; }
+                            FlexboxLayout {
+                                spacing: SenseiLayout.column-gap;
+                                alignment: start;
+                                cross-axis-alignment: start;
+                                SenseiStage {
                                     selected-zone <=> root.palette-target;
                                     show-light-cues: true;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
@@ -2837,170 +2560,208 @@ export component AppWindow inherits Window {
                                             root.select-mouse-light(z);
                                         }
                                     }
+                                    // Each chip names the light and shows the
+                                    // staged colour twice: the swatch and the
+                                    // live hex. Clicking it is the only
+                                    // selection step; the card follows
+                                    // palette-target. The leaders live in
+                                    // SenseiStage so they stay under the board.
+                                    MouseCallout {
+                                        x: SenseiLayout.callout-x;
+                                        y: 65px;
+                                        chip-width: 140px;
+                                        accent-hover: true;
+                                        badge: "";
+                                        label: "WHEEL";
+                                        detail: root.wheel-hex;
+                                        swatch: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                        show-swatch: true;
+                                        selected: root.palette-target == 2;
+                                        clicked => { root.palette-target = 2; root.select-mouse-light(2); }
+                                    }
+                                    MouseCallout {
+                                        x: SenseiLayout.callout-x;
+                                        y: 238px;
+                                        chip-width: 140px;
+                                        accent-hover: true;
+                                        badge: "";
+                                        label: "LOGO";
+                                        detail: root.logo-hex;
+                                        swatch: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                        show-swatch: true;
+                                        selected: root.palette-target == 1;
+                                        clicked => { root.palette-target = 1; root.select-mouse-light(1); }
+                                    }
                                 }
-                                // Each chip names the light and shows the
-                                // staged colour twice: the swatch and the
-                                // live hex. Clicking it is the only selection
-                                // step; the card below follows palette-target.
-                                MouseCallout {
-                                    x: 260px;
-                                    y: 65px;
-                                    chip-width: 140px;
-                                    accent-hover: true;
-                                    badge: "";
-                                    label: "WHEEL";
-                                    detail: root.wheel-hex;
-                                    swatch: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                    show-swatch: true;
-                                    selected: root.palette-target == 2;
-                                    clicked => { root.palette-target = 2; root.select-mouse-light(2); }
-                                }
-                                MouseCallout {
-                                    x: 260px;
-                                    y: 238px;
-                                    chip-width: 140px;
-                                    accent-hover: true;
-                                    badge: "";
-                                    label: "LOGO";
-                                    detail: root.logo-hex;
-                                    swatch: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                    show-swatch: true;
-                                    selected: root.palette-target == 1;
-                                    clicked => { root.palette-target = 1; root.select-mouse-light(1); }
-                                }
-                            }
-                            // One card in the space the two used to take: title,
-                            // lens, RGB readout, sliders and the saved palette all
-                            // belong to whichever part is selected on the mouse.
-                            VerticalBox {
-                                alignment: start;
-                                horizontal-stretch: 1;
-                                MouseLightingCard {
+                                // One card in the space the two used to take:
+                                // title, lens, RGB readout, sliders and the
+                                // saved palette all belong to whichever part is
+                                // selected on the mouse.
+                                VerticalBox {
+                                    preferred-width: SenseiLayout.column-width;
                                     min-width: 0px;
-                                    vertical-stretch: 0;
-                                    part: root.palette-target;
-                                    logo-red <=> root.logo-red;
-                                    logo-green <=> root.logo-green;
-                                    logo-blue <=> root.logo-blue;
-                                    wheel-red <=> root.wheel-red;
-                                    wheel-green <=> root.wheel-green;
-                                    wheel-blue <=> root.wheel-blue;
-                                    saved-colors: root.saved-colors;
-                                    changed => { root.dirty = true; root.edit-changed(); }
-                                    open-picker => { root.open-picker(root.palette-target); }
-                                    pick-saved(c) => { root.pick-saved-color(c, root.palette-target); }
-                                    save-saved => { root.save-saved-color(root.palette-target); }
-                                    forget-saved(c) => { root.forget-saved-color(c); }
+                                    max-width: SenseiLayout.column-max-width;
+                                    alignment: start;
+                                    MouseLightingCard {
+                                        min-width: 0px;
+                                        vertical-stretch: 0;
+                                        part: root.palette-target;
+                                        logo-red <=> root.logo-red;
+                                        logo-green <=> root.logo-green;
+                                        logo-blue <=> root.logo-blue;
+                                        wheel-red <=> root.wheel-red;
+                                        wheel-green <=> root.wheel-green;
+                                        wheel-blue <=> root.wheel-blue;
+                                        saved-colors: root.saved-colors;
+                                        changed => { root.dirty = true; root.edit-changed(); }
+                                        open-picker => { root.open-picker(root.palette-target); }
+                                        pick-saved(c) => { root.pick-saved-color(c, root.palette-target); }
+                                        save-saved => { root.save-saved-color(root.palette-target); }
+                                        forget-saved(c) => { root.forget-saved-color(c); }
+                                    }
                                 }
                             }
-                        }
-
                         }
                         if root.sensei-page == 1 : VerticalBox {
-                            spacing: 16px;
+                            spacing: SenseiLayout.page-spacing;
                             alignment: start;
-                        SectionLabel { label: "SENSITIVITY"; }
-                        HorizontalBox {
-                            spacing: 10px;
-                            VerticalBox {
-                                spacing: 2px;
-                                Text { text: "CURRENT DPI"; color: Theme.muted; font-size: 9px; font-weight: 800; }
-                                // Same recessed socket as the preset cards so the
-                                // current value reads as a device readout.
-                                Well {
-                                    width: 132px;
-                                    height: 52px;
-                                    DpiInput {
-                                        x: 7px;
-                                        y: 8px;
-                                        value: root.current-dpi;
-                                        input-width: 118px;
-                                        changed(v) => { root.current-dpi = v; }
-                                    }
+                            SectionLabel { label: "SENSITIVITY"; height: SenseiLayout.header-height; }
+                            FlexboxLayout {
+                                spacing: SenseiLayout.column-gap;
+                                alignment: start;
+                                cross-axis-alignment: start;
+                                SenseiStage {
+                                    selected-zone <=> root.mouse-zone;
+                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    zone(z) => { root.mouse-zone = z; }
                                 }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            GameButton { label: "READ"; ghost: true; btn-width: 82px; btn-height: 30px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
-                            GameButton { label: "SET CURRENT"; primary: true; btn-width: 116px; btn-height: 30px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
-                        }
-                        HorizontalBox {
-                            spacing: 20px;
-                            MouseBoard {
-                                selected-zone <=> root.mouse-zone;
-                                logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                zone(z) => { root.mouse-zone = z; }
-                            }
-                            VerticalBox {
-                                spacing: 14px;
-                                DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                if root.preset-count >= 3 : DpiCard { title: "PRESET 3"; value <=> root.dpi3; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                if root.preset-count >= 4 : DpiCard { title: "PRESET 4"; value <=> root.dpi4; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    GameButton {
-                                        label: "+ ADD PRESET";
-                                        ghost: true;
-                                        btn-width: 138px;
-                                        btn-height: 32px;
-                                        enabled: root.preset-count < 4;
-                                        clicked => {
-                                            if root.preset-count == 2 { root.dpi3 = 2400; }
-                                            if root.preset-count == 3 { root.dpi4 = 3200; }
-                                            root.preset-count = root.preset-count + 1;
-                                            root.dirty = true;
-                                            root.edit-changed();
+                                // The current-value readout sits with the
+                                // presets it writes, so the stage row above
+                                // cannot be pushed down by page extras.
+                                VerticalBox {
+                                    preferred-width: SenseiLayout.column-width;
+                                    min-width: 0px;
+                                    max-width: SenseiLayout.column-max-width;
+                                    spacing: 14px;
+                                    alignment: start;
+                                    VerticalBox {
+                                        spacing: 2px;
+                                        HorizontalBox {
+                                            height: 16px;
+                                            Text { text: "CURRENT DPI"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Text { text: "100–12000"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            // Same recessed socket as the preset
+                                            // cards so the current value reads
+                                            // as a device readout.
+                                            Well {
+                                                width: 132px;
+                                                height: 46px;
+                                                DpiInput {
+                                                    x: 7px;
+                                                    y: 5px;
+                                                    value: root.current-dpi;
+                                                    input-width: 118px;
+                                                    changed(v) => { root.current-dpi = v; }
+                                                }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            VerticalBox {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                GameButton { label: "READ"; ghost: true; btn-width: 116px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                                                GameButton { label: "SET CURRENT"; primary: true; btn-width: 116px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                                            }
                                         }
                                     }
-                                    GameButton {
-                                        label: "REMOVE LAST";
-                                        ghost: true;
-                                        btn-width: 132px;
-                                        btn-height: 32px;
-                                        enabled: root.preset-count > 2;
-                                        clicked => {
-                                            root.preset-count = root.preset-count - 1;
-                                            root.dirty = true;
-                                            root.edit-changed();
+                                    DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                    DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                    if root.preset-count >= 3 : DpiCard { title: "PRESET 3"; value <=> root.dpi3; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                    if root.preset-count >= 4 : DpiCard { title: "PRESET 4"; value <=> root.dpi4; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                    HorizontalBox {
+                                        spacing: 8px;
+                                        GameButton {
+                                            label: "+ ADD PRESET";
+                                            ghost: true;
+                                            btn-width: 138px;
+                                            btn-height: 32px;
+                                            enabled: root.preset-count < 4;
+                                            clicked => {
+                                                if root.preset-count == 2 { root.dpi3 = 2400; }
+                                                if root.preset-count == 3 { root.dpi4 = 3200; }
+                                                root.preset-count = root.preset-count + 1;
+                                                root.dirty = true;
+                                                root.edit-changed();
+                                            }
+                                        }
+                                        GameButton {
+                                            label: "REMOVE LAST";
+                                            ghost: true;
+                                            btn-width: 132px;
+                                            btn-height: 32px;
+                                            enabled: root.preset-count > 2;
+                                            clicked => {
+                                                root.preset-count = root.preset-count - 1;
+                                                root.dirty = true;
+                                                root.edit-changed();
+                                            }
                                         }
                                     }
-                                }
-                                Text {
-                                    text: "USE applies a preset to the mouse. Presets 3–4 are app-side; the mouse CPI button only cycles its two onboard presets.";
-                                    color: Theme.dim;
-                                    font-size: 9px;
-                                    wrap: word-wrap;
+                                    Text {
+                                        text: "USE applies a preset to the mouse. Presets 3–4 are app-side; the mouse CPI button only cycles its two onboard presets.";
+                                        color: Theme.dim;
+                                        font-size: 9px;
+                                        wrap: word-wrap;
+                                    }
                                 }
                             }
-                        }
                         }
                         if root.sensei-page == 2 : VerticalBox {
-                            spacing: 12px;
+                            spacing: SenseiLayout.page-spacing;
                             alignment: start;
-                            SectionLabel { label: "BUTTONS"; }
-                            // Two real layouts rather than a dead fixed width.
-                            // 1160px is the last width at which the 480px
-                            // diagram + 16px gap + 300px card + sidebar and page
-                            // padding stop fitting side by side; below it the
-                            // diagram and card stack as one centred 480px column.
-                            if root.width < 1160px : HorizontalBox {
-                                alignment: center;
-                                VerticalBox {
-                                    width: 480px;
-                                    spacing: 8px;
-                                    alignment: start;
-                                    SenseiButtonBoard {
-                                        width: 100%;
-                                        centered: false;
-                                        button-index <=> root.button-index;
-                                        mouse-zone <=> root.mouse-zone;
-                                        logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                        wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                            SectionLabel { label: "BUTTONS"; height: SenseiLayout.header-height; }
+                            FlexboxLayout {
+                                spacing: SenseiLayout.column-gap;
+                                alignment: start;
+                                cross-axis-alignment: start;
+                                SenseiStage {
+                                    selected-zone <=> root.mouse-zone;
+                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                    zone(z) => {
+                                        root.mouse-zone = z;
+                                        if z == 2 { root.button-index = 3; }
+                                        if z == 3 { root.button-index = 4; }
+                                        if z == 4 { root.button-index = 5; }
+                                        if z == 5 { root.button-index = 6; }
+                                        if z == 6 { root.button-index = 7; }
+                                        if z == 7 { root.button-index = 8; }
+                                        if z == 8 { root.button-index = 1; }
+                                        if z == 9 { root.button-index = 2; }
                                     }
-                                    if root.button-card-open : BindingCard {
-                                        max-width: 420px;
-                                        inline-actions: true;
+                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 140 L 183 150"; stroke: root.button-index == 4 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 196 L 180 185"; stroke: root.button-index == 5 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 140 L 306 150"; stroke: root.button-index == 6 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 196 L 309 185"; stroke: root.button-index == 7 ? Theme.accent : Theme.border-hot; stroke-width: 2px; }
+                                    Rectangle { x: 179px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.accent : Theme.muted; }
+                                    Rectangle { x: 176px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.accent : Theme.muted; }
+                                    Rectangle { x: 302px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.accent : Theme.muted; }
+                                    Rectangle { x: 305px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.accent : Theme.muted; }
+                                    MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
+                                    MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
+                                    MouseCallout { x: SenseiLayout.callout-x; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
+                                    MouseCallout { x: SenseiLayout.callout-x; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
+                                }
+                                if root.button-card-open : VerticalBox {
+                                    preferred-width: SenseiLayout.column-width;
+                                    min-width: 0px;
+                                    max-width: SenseiLayout.column-max-width;
+                                    alignment: start;
+                                    BindingCard {
                                         badge-label: root.button-label(root.button-index);
                                         binding-label: root.button-binding;
                                         busy: root.busy;
@@ -3008,31 +2769,6 @@ export component AppWindow inherits Window {
                                         set-new => { root.begin-button-capture(); }
                                         clear => { root.clear-button(); }
                                     }
-                                }
-                            }
-                            if root.width >= 1160px : HorizontalBox {
-                                spacing: 16px;
-                                SenseiButtonBoard {
-                                    centered: true;
-                                    horizontal-stretch: 1;
-                                    button-index <=> root.button-index;
-                                    mouse-zone <=> root.mouse-zone;
-                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                }
-                                if root.button-card-open : BindingCard {
-                                    // The card keeps a comfortable reading width
-                                    // and the board column absorbs the rest.
-                                    horizontal-stretch: 1;
-                                    preferred-width: 320px;
-                                    min-width: 300px;
-                                    max-width: 380px;
-                                    badge-label: root.button-label(root.button-index);
-                                    binding-label: root.button-binding;
-                                    busy: root.busy;
-                                    close => { root.button-card-open = false; }
-                                    set-new => { root.begin-button-capture(); }
-                                    clear => { root.clear-button(); }
                                 }
                             }
                         }
@@ -3044,352 +2780,252 @@ export component AppWindow inherits Window {
                         HorizontalBox {
                             spacing: 6px;
                             alignment: start;
-                            TabButton { label: "KEYBOARD"; active: root.k95-page == 0; clicked => { root.k95-page = 0; } }
+                            TabButton { label: "KEY BINDINGS"; active: root.k95-page == 0; clicked => { root.k95-page = 0; } }
                             TabButton { label: "LIGHTING"; active: root.k95-page == 1; clicked => { root.cancel-capture(); root.k95-page = 1; } }
-                            TabButton { label: "MACROS"; active: root.k95-page == 2; clicked => { root.cancel-capture(); root.k95-page = 2; } }
-                        }
-                        if root.k95-page == 2 : VerticalBox {
-                            spacing: 16px;
-                            alignment: start;
-                            SectionLabel { label: "G-KEY BINDINGS"; }
-                            Panel {
-                                VerticalBox {
-                                    padding: 16px;
-                                    spacing: 16px;
-                                    alignment: start;
-
-                                    // Two short readings instead of one long
-                                    // sentence: the examples keep their own line
-                                    // and the instructions never split "APPLY
-                                    // LIGHTING" across a wrap.
-                                    VerticalBox {
-                                        spacing: 3px;
-                                        Text {
-                                            text: "Each G-key holds a macro: a key (b), a chord (cmd+shift+4), text (text:hello), or a step list (cmd+c, cmd+v).";
-                                            color: Theme.muted;
-                                            font-size: 11px;
-                                            wrap: word-wrap;
-                                        }
-                                        Text {
-                                            text: "Edit a field, then press SET G-KEYS. The remap stays active until STOP. APPLY LIGHTING is separate.";
-                                            color: Theme.muted;
-                                            font-size: 11px;
-                                            wrap: word-wrap;
-                                        }
-                                    }
-
-                                    // 3 x 2 grid. Every unit stretches by the same
-                                    // amount and carries no preferred width of its
-                                    // own, so all six columns are identical and the
-                                    // gutters stay even at any window width.
-                                    VerticalBox {
-                                        spacing: 16px;
-                                        HorizontalBox {
-                                            spacing: 16px;
-                                            GKeyField {
-                                                label: "G1";
-                                                hint: "cmd+shift+4";
-                                                text <=> root.g1-macro;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                preferred-width: 0px;
-                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
-                                            }
-                                            GKeyField {
-                                                label: "G2";
-                                                hint: "cmd+c";
-                                                text <=> root.g2-macro;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                preferred-width: 0px;
-                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
-                                            }
-                                            GKeyField {
-                                                label: "G3";
-                                                hint: "text:hello";
-                                                text <=> root.g3-macro;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                preferred-width: 0px;
-                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
-                                            }
-                                        }
-                                        HorizontalBox {
-                                            spacing: 16px;
-                                            GKeyField {
-                                                label: "G4";
-                                                hint: "cmd+c, cmd+v";
-                                                text <=> root.g4-macro;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                preferred-width: 0px;
-                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
-                                            }
-                                            GKeyField {
-                                                label: "G5";
-                                                hint: "shift+tab";
-                                                text <=> root.g5-macro;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                preferred-width: 0px;
-                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
-                                            }
-                                            GKeyField {
-                                                label: "G6";
-                                                hint: "b";
-                                                text <=> root.g6-macro;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                preferred-width: 0px;
-                                                edited => { root.g-remap-text = root.g-remap-active ? "Macros changed; press UPDATE G-KEYS." : "Macros changed; press SET G-KEYS."; }
-                                            }
-                                        }
-                                    }
-
-                                    Rectangle { height: 1px; background: Theme.border-soft; }
-
-                                    RemapStatus {
-                                        state: root.g-remap-state;
-                                        detail: root.g-remap-text;
-                                    }
-
-                                    HorizontalBox {
-                                        spacing: 12px;
-                                        GameButton {
-                                            label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS";
-                                            primary: root.g-remap-state != 2 && root.g-remap-state != 3;
-                                            ghost: root.g-remap-state == 2 || root.g-remap-state == 3;
-                                            btn-width: 142px;
-                                            btn-height: 30px;
-                                            enabled: !root.busy;
-                                            clicked => { root.start-g-remap(); }
-                                        }
-                                        GameButton {
-                                            label: "STOP";
-                                            ghost: true;
-                                            btn-width: 80px;
-                                            btn-height: 30px;
-                                            enabled: root.g-remap-active;
-                                            clicked => { root.stop-g-remap(); }
-                                        }
-                                        GameButton {
-                                            label: "OPEN ACCESSIBILITY";
-                                            primary: root.g-remap-state == 2;
-                                            ghost: root.g-remap-state != 2;
-                                            btn-width: 148px;
-                                            btn-height: 30px;
-                                            clicked => { root.open-accessibility(); }
-                                        }
-                                        if root.g-remap-state == 3 : GameButton {
-                                            label: "OPEN INPUT MONITORING";
-                                            primary: true;
-                                            btn-width: 178px;
-                                            btn-height: 30px;
-                                            clicked => { root.open-input-monitoring(); }
-                                        }
-                                    }
-
-                                    Text {
-                                        text: root.g-remap-state == 3
-                                            ? "macOS will not let this app read the G-key collection until it is enabled in System Settings > Privacy & Security > Input Monitoring. Quit and reopen this build after granting. Binding is host-side only; it does not write firmware."
-                                            : "macOS will not let this app inject keys until it is enabled in System Settings > Privacy & Security > Accessibility. Binding is host-side only; it does not write firmware.";
-                                        color: Theme.dim;
-                                        font-size: 10px;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
                         }
                         if root.k95-page == 0 : VerticalBox {
                             spacing: 16px;
                             alignment: start;
-                        if root.inspector-open : Panel {
+                            // Page purpose first: the board is the control, so
+                            // the heading says what a click will do before the
+                            // diagram is shown.
                             VerticalBox {
-                                padding: 12px;
-                                spacing: 6px;
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    SectionLabel { label: "KEY BINDING"; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Text { text: root.selected-key-label; color: Theme.accent; font-size: 16px; font-weight: 800; vertical-alignment: center; }
-                                    GameButton { label: "×"; ghost: true; btn-width: 30px; btn-height: 26px; clicked => { root.inspector-open = false; } }
+                                spacing: 4px;
+                                Text {
+                                    text: "KEY BINDINGS";
+                                    color: Theme.text;
+                                    font-size: 18px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
                                 }
-                                Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                Text { text: root.binding-current; color: Theme.text; font-size: 13px; font-weight: 700; }
-                                if root.selected-key-g > 0 : RemapStatus {
-                                    state: root.g-remap-state;
-                                    detail: root.g-remap-text;
-                                }
-                                if root.selected-key-g > 0 && root.g-remap-state != 1 : HorizontalBox {
-                                    spacing: 8px;
-                                    GameButton {
-                                        label: root.g-remap-state == 3 ? "OPEN INPUT MONITORING"
-                                            : root.g-remap-state == 2 ? "OPEN ACCESSIBILITY"
-                                            : "SET G-KEYS";
-                                        primary: true;
-                                        btn-width: 168px;
-                                        btn-height: 26px;
-                                        text-size: 10px;
-                                        enabled: !root.busy;
-                                        clicked => {
-                                            if root.g-remap-state == 3 {
-                                                root.open-input-monitoring();
-                                            } else if root.g-remap-state == 2 {
-                                                root.open-accessibility();
-                                            } else {
-                                                root.start-g-remap();
-                                            }
-                                        }
-                                    }
-                                }
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    GameButton { label: "SET NEW KEYBIND"; primary: true; btn-width: 156px; btn-height: 32px; enabled: !root.busy; clicked => { root.bind-result = ""; root.capture-label = root.selected-key-label; root.capture-active = true; root.begin-capture(); } }
-                                    GameButton { label: "CLEAR KEYBIND"; ghost: true; btn-width: 132px; btn-height: 32px; enabled: !root.busy; clicked => { root.clear-keybind(); } }
-                                    Text { text: "Esc cancels a new binding."; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                Text {
+                                    text: "Click a key on the keyboard, then press SET NEW KEYBIND and press the key it should send.";
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
                                 }
                             }
-                        }
-                        // The bind result lives in a reserved, fixed-height
-                        // region. Showing the message only paints inside it, so
-                        // the keyboard diagram and the cards below never move.
-                        if root.inspector-open : Rectangle {
-                            height: 42px;
-                            clip: true;
-                            border-radius: Theme.radius-well;
-                            background: root.bind-result != "" ? @linear-gradient(90deg, #7bd88f1f 0%, #7bd88f0a 100%) : transparent;
-                            border-width: root.bind-result != "" ? 1px : 0px;
-                            border-color: #7bd88f99;
+                            SectionLabel { label: "KEYBOARD"; }
                             Rectangle {
-                                visible: root.bind-result != "";
-                                x: 12px;
-                                y: 1px;
-                                width: max(parent.width - 24px, 0px);
-                                height: 1px;
-                                background: #7bd88f40;
-                            }
-                            Text {
-                                visible: root.bind-result != "";
-                                text: root.bind-result;
-                                color: Theme.success;
-                                font-size: 12px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                                horizontal-alignment: center;
-                            }
-                        }
-                        SectionLabel { label: "KEYBOARD"; }
-                        Rectangle {
-                            background: transparent;
-                            vertical-stretch: 0;
-                            VerticalBox {
-                                padding: 0px;
-                                spacing: 6px;
-                                // Fixed-coordinate diagram: at narrow widths it
-                                // gets a horizontal scroll instead of clipping
-                                // the right-hand keys.
-                                ScrollView {
-                                    height: 314px;
-                                    horizontal-stretch: 1;
-                                    Rectangle {
-                                        width: 740px;
-                                        height: 300px;
-                                        Image {
-                                            x: 0;
-                                            y: 0;
-                                            width: parent.width;
-                                            height: parent.height;
-                                            source: @image-url("keyboard/corsair-k95-top.png");
-                                            image-fit: fill;
-                                            image-rendering: smooth;
-                                        }
-                                        for key in root.key-hits : Rectangle {
-                                            x: key.x;
-                                            y: key.y;
-                                            width: key.w;
-                                            height: key.h;
-                                            border-radius: 4px;
-                                            background: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? Theme.accent-soft : (key-hit.has-hover ? #ffffff12 : transparent);
-                                            border-width: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? 1px : 0px;
-                                            border-color: Theme.accent;
-                                            key-hit := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => {
-                                                    if root.capture-active {
-                                                        root.bind-target(key.usage, key.g);
-                                                    } else {
-                                                        root.bind-result = "";
-                                                        root.selected-key-label = key.label;
-                                                        root.selected-key-usage = key.usage;
-                                                        root.selected-key-g = key.g;
-                                                        root.remap-source = key.usage;
-                                                        root.remap-source-label = key.label;
-                                                        root.refresh-binding(key.usage, key.g);
-                                                        root.inspector-open = true;
+                                background: transparent;
+                                vertical-stretch: 0;
+                                VerticalBox {
+                                    padding: 0px;
+                                    spacing: 6px;
+                                    // Fixed-coordinate diagram: at narrow widths it
+                                    // gets a horizontal scroll instead of clipping
+                                    // the right-hand keys. The selected-key fill is
+                                    // the clickable cue.
+                                    ScrollView {
+                                        height: 314px;
+                                        horizontal-stretch: 1;
+                                        Rectangle {
+                                            width: 740px;
+                                            height: 300px;
+                                            Image {
+                                                x: 0;
+                                                y: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                source: @image-url("keyboard/corsair-k95-top.png");
+                                                image-fit: fill;
+                                                image-rendering: smooth;
+                                            }
+                                            for key in root.key-hits : Rectangle {
+                                                x: key.x;
+                                                y: key.y;
+                                                width: key.w;
+                                                height: key.h;
+                                                border-radius: 4px;
+                                                background: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? Theme.accent-soft : (key-hit.has-hover ? #ffffff12 : transparent);
+                                                border-width: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? 1px : 0px;
+                                                border-color: Theme.accent;
+                                                key-hit := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        if root.capture-active {
+                                                            root.bind-target(key.usage, key.g);
+                                                        } else {
+                                                            root.bind-result = "";
+                                                            root.selected-key-label = key.label;
+                                                            root.selected-key-usage = key.usage;
+                                                            root.selected-key-g = key.g;
+                                                            root.remap-source = key.usage;
+                                                            root.remap-source-label = key.label;
+                                                            root.refresh-binding(key.usage, key.g);
+                                                            root.inspector-open = true;
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                    Text { text: "Click a key on the board to inspect or rebind it."; color: Theme.muted; font-size: 10px; }
                                 }
-                                Text { text: "Click any key to bind it."; color: Theme.dim; font-size: 9px; }
-                                RemapStatus {
-                                    state: root.g-remap-state;
-                                    detail: root.g-remap-text;
+                            }
+                            // Selected key, then its current binding, then the
+                            // primary action: the card reads in the order the
+                            // user works.
+                            if root.inspector-open : Panel {
+                                VerticalBox {
+                                    padding: 14px;
+                                    spacing: 10px;
+                                    HorizontalBox {
+                                        spacing: 8px;
+                                        SectionLabel { label: "KEY BINDING"; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Text { text: root.selected-key-label; color: Theme.accent; font-size: 16px; font-weight: 800; vertical-alignment: center; }
+                                        GameButton { label: "×"; ghost: true; btn-width: 30px; btn-height: 26px; clicked => { root.inspector-open = false; } }
+                                    }
+                                    VerticalBox {
+                                        spacing: 3px;
+                                        Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
+                                        Text { text: root.binding-current; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                    }
+                                    HorizontalBox {
+                                        spacing: 8px;
+                                        GameButton { label: "SET NEW KEYBIND"; primary: true; btn-width: 156px; btn-height: 32px; enabled: !root.busy; clicked => { root.bind-result = ""; root.capture-label = root.selected-key-label; root.capture-active = true; root.begin-capture(); } }
+                                        GameButton { label: "CLEAR KEYBIND"; ghost: true; btn-width: 132px; btn-height: 32px; enabled: !root.busy; clicked => { root.clear-keybind(); } }
+                                        Text { text: "Esc cancels a new binding."; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                    }
+                                    Rectangle { height: 1px; background: Theme.border-soft; }
+                                    // The G-key remap is the one global action
+                                    // on this page. It lives with the binding
+                                    // card, beside the selected-key state it
+                                    // acts on, instead of on a separate tab.
+                                    VerticalBox {
+                                        spacing: 8px;
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            SectionLabel { label: "G-KEY REMAP"; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            RemapStatus { state: root.g-remap-state; }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            GameButton {
+                                                label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS";
+                                                ghost: true;
+                                                btn-width: 142px;
+                                                btn-height: 30px;
+                                                enabled: !root.busy;
+                                                clicked => { root.start-g-remap(); }
+                                            }
+                                            GameButton {
+                                                label: "STOP";
+                                                ghost: true;
+                                                btn-width: 80px;
+                                                btn-height: 30px;
+                                                enabled: root.g-remap-active;
+                                                clicked => { root.stop-g-remap(); }
+                                            }
+                                            if root.g-remap-state == 2 : GameButton {
+                                                label: "OPEN ACCESSIBILITY";
+                                                primary: true;
+                                                btn-width: 148px;
+                                                btn-height: 30px;
+                                                clicked => { root.open-accessibility(); }
+                                            }
+                                            if root.g-remap-state == 3 : GameButton {
+                                                label: "OPEN INPUT MONITORING";
+                                                primary: true;
+                                                btn-width: 178px;
+                                                btn-height: 30px;
+                                                clicked => { root.open-input-monitoring(); }
+                                            }
+                                        }
+                                        if root.g-remap-state == 2 : Text {
+                                            text: "macOS needs Accessibility permission before this app can send the bound keys.";
+                                            color: Theme.dim;
+                                            font-size: 10px;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.g-remap-state == 3 : Text {
+                                            text: "macOS needs Input Monitoring permission before this app can read the G keys.";
+                                            color: Theme.dim;
+                                            font-size: 10px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                            // The bind result lives in a reserved, fixed-height
+                            // region so the keyboard diagram above never moves.
+                            if root.inspector-open : Rectangle {
+                                height: 42px;
+                                clip: true;
+                                border-radius: Theme.radius-well;
+                                background: root.bind-result != "" ? @linear-gradient(90deg, #7bd88f1f 0%, #7bd88f0a 100%) : transparent;
+                                border-width: root.bind-result != "" ? 1px : 0px;
+                                border-color: #7bd88f99;
+                                Rectangle {
+                                    visible: root.bind-result != "";
+                                    x: 12px;
+                                    y: 1px;
+                                    width: max(parent.width - 24px, 0px);
+                                    height: 1px;
+                                    background: #7bd88f40;
+                                }
+                                Text {
+                                    visible: root.bind-result != "";
+                                    text: root.bind-result;
+                                    color: Theme.success;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
                                 }
                             }
                         }
-                    }
-
                         if root.k95-page == 1 : VerticalBox {
                             spacing: 16px;
                             alignment: start;
-                        SectionLabel { label: "KEYBOARD LIGHTING"; }
-                        HorizontalBox {
-                            spacing: 16px;
-                            ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } open-picker => { root.open-picker(3); } }
-                            Panel {
-                                width: 240px;
-                                VerticalBox {
-                                    padding: 16px;
-                                    spacing: 10px;
-                                    SectionLabel { label: "QUICK PALETTE"; }
-                                    HorizontalBox {
-                                        spacing: 8px;
-                                        Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
-                                        Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; root.edit-changed(); } }
-                                        Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; root.edit-changed(); } }
-                                        Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; root.edit-changed(); } }
-                                        Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
-                                    }
-                                    Rectangle { height: 1px; background: Theme.border-soft; }
-                                    SavedPalette {
-                                        saved-colors: root.saved-colors;
-                                        pick(c) => { root.pick-saved-color(c, 3); }
-                                        save => { root.save-saved-color(3); }
-                                        forget(c) => { root.forget-saved-color(c); }
-                                    }
-                                    Text {
-                                        text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
-                                        color: root.k95-lighting-active ? Theme.success : Theme.dim;
-                                        font-size: 10px;
-                                    }
-                                    GameButton {
-                                        label: "EXIT SOFTWARE LIGHTING";
-                                        ghost: true;
-                                        btn-width: 200px;
-                                        enabled: !root.busy;
-                                        clicked => { root.stop-k95-lighting(); }
+                            SectionLabel { label: "KEYBOARD LIGHTING"; }
+                            HorizontalBox {
+                                spacing: 16px;
+                                ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } open-picker => { root.open-picker(3); } }
+                                Panel {
+                                    width: 240px;
+                                    VerticalBox {
+                                        padding: 16px;
+                                        spacing: 10px;
+                                        SectionLabel { label: "QUICK PALETTE"; }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
+                                            Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; root.edit-changed(); } }
+                                            Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; root.edit-changed(); } }
+                                            Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; root.edit-changed(); } }
+                                            Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
+                                        }
+                                        Rectangle { height: 1px; background: Theme.border-soft; }
+                                        SavedPalette {
+                                            saved-colors: root.saved-colors;
+                                            pick(c) => { root.pick-saved-color(c, 3); }
+                                            save => { root.save-saved-color(3); }
+                                            forget(c) => { root.forget-saved-color(c); }
+                                        }
+                                        Text {
+                                            text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
+                                            color: root.k95-lighting-active ? Theme.success : Theme.dim;
+                                            font-size: 10px;
+                                        }
+                                        GameButton {
+                                            label: "EXIT SOFTWARE LIGHTING";
+                                            ghost: true;
+                                            btn-width: 200px;
+                                            enabled: !root.busy;
+                                            clicked => { root.stop-k95-lighting(); }
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Text {
-                            text: "Software lighting disappears when the app quits. Onboard save is not offered on this model; exiting is always safe, including after a crash.";
-                            color: Theme.dim;
-                            font-size: 10px;
-                            wrap: word-wrap;
-                        }
+                            Text {
+                                text: "Software lighting disappears when the app quits. Onboard save is not offered on this model; exiting is always safe, including after a crash.";
+                                color: Theme.dim;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
                         }
                     }
 
@@ -3538,14 +3174,6 @@ export component AppWindow inherits Window {
             height: 1px;
             background: Theme.edge-highlight;
         }
-        Rectangle {
-            x: 1px;
-            y: 12px;
-            width: 3px;
-            height: parent.height - 24px;
-            border-radius: 2px;
-            background: Theme.accent;
-        }
         Text {
             x: 16px;
             y: 0;
@@ -3575,15 +3203,7 @@ export component AppWindow inherits Window {
             y: 1px;
             width: max(parent.width - 28px, 0px);
             height: 1px;
-            background: #f0c24a40;
-        }
-        Rectangle {
-            x: 1px;
-            y: 14px;
-            width: 3px;
-            height: parent.height - 28px;
-            border-radius: 2px;
-            background: Theme.accent;
+            background: Theme.edge-highlight;
         }
         VerticalBox {
             padding: 18px;
@@ -3616,15 +3236,7 @@ export component AppWindow inherits Window {
             y: 1px;
             width: max(parent.width - 28px, 0px);
             height: 1px;
-            background: #f0c24a40;
-        }
-        Rectangle {
-            x: 1px;
-            y: 14px;
-            width: 3px;
-            height: parent.height - 28px;
-            border-radius: 2px;
-            background: Theme.accent;
+            background: Theme.edge-highlight;
         }
         VerticalBox {
             padding: 18px;
