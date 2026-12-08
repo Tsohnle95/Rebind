@@ -178,6 +178,9 @@ pub enum GAction {
 }
 
 impl GAction {
+    // Only the macro-editor tests still parse strings: the app's binding path
+    // stores structured actions, so this parser is not part of the runtime.
+    #[cfg(test)]
     pub fn parse(input: &str) -> Result<Self, String> {
         let input = input.trim();
         if input.is_empty() {
@@ -211,6 +214,7 @@ impl GAction {
         })
     }
 
+    #[cfg(test)]
     fn parse_step(input: &str) -> Result<Step, String> {
         let parts: Vec<&str> = input.split('+').map(str::trim).collect();
         let Some((key_name, modifier_names)) = parts.split_last() else {
@@ -304,6 +308,7 @@ impl GAction {
     }
 }
 
+#[cfg(test)]
 pub fn usage_for_name(name: &str) -> Option<u16> {
     let name = name.trim();
     TARGET_KEYS

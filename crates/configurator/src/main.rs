@@ -2064,7 +2064,6 @@ fn apply_captured_key(
                 return;
             }
         }
-        sync_gkey_fields(ui, state);
         ui.set_binding_current(format!("G{} → {name}", target.g).into());
         ui.set_bind_result(format!("G{} bound to {name}", target.g).into());
         ui.invoke_restart_remap();
@@ -2223,16 +2222,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // Publish the static target list and the empty device/profile sets through
     // the same cache `sync_ui` uses; later syncs then compare and skip them.
     publish_models(&ui, &mut state.lock().unwrap());
-    {
-        let initial = state.lock().unwrap();
-        let actions = &initial.gkey_actions;
-        ui.set_g1_macro(actions[0].expression().into());
-        ui.set_g2_macro(actions[1].expression().into());
-        ui.set_g3_macro(actions[2].expression().into());
-        ui.set_g4_macro(actions[3].expression().into());
-        ui.set_g5_macro(actions[4].expression().into());
-        ui.set_g6_macro(actions[5].expression().into());
-    }
     let capture_active = Arc::new(AtomicBool::new(false));
     let capture_target: Arc<Mutex<Option<CaptureTarget>>> = Arc::new(Mutex::new(None));
     let button_capture: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
@@ -2681,16 +2670,6 @@ fn apply_button_action(
         }
         Err(_) => ui.set_status("Worker busy; button not sent.".into()),
     }
-}
-
-fn sync_gkey_fields(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
-    let actions = state.lock().unwrap().gkey_actions.clone();
-    ui.set_g1_macro(actions[0].expression().into());
-    ui.set_g2_macro(actions[1].expression().into());
-    ui.set_g3_macro(actions[2].expression().into());
-    ui.set_g4_macro(actions[3].expression().into());
-    ui.set_g5_macro(actions[4].expression().into());
-    ui.set_g6_macro(actions[5].expression().into());
 }
 
 /// The four states the window must always expose near the G-key controls.
@@ -3326,7 +3305,7 @@ fn queue_remap_start(
             .unwrap()
             .remap
             .note_start_failed("no writable K95 control collection");
-        ui.set_status("G-key macros saved; no writable K95 control collection.".into());
+        ui.set_status("G-key bindings saved; no writable K95 control collection.".into());
         push_remap_state(ui, state);
         return;
     };
@@ -3336,7 +3315,7 @@ fn queue_remap_start(
             .unwrap()
             .remap
             .note_start_failed("the K95 has no readable collection to scan");
-        ui.set_status("G-key macros saved; the K95 has no readable collection to scan.".into());
+        ui.set_status("G-key bindings saved; the K95 has no readable collection to scan.".into());
         push_remap_state(ui, state);
         return;
     }
@@ -3351,9 +3330,9 @@ fn queue_remap_start(
             // here closes the window between "queued" and "thread alive".
             heartbeat.begin();
             let text = if replacing {
-                "Updating G-key macros..."
+                "Updating G-key bindings..."
             } else {
-                "Activating G-key macros..."
+                "Activating G-key bindings..."
             };
             // Keep the ACTIVE card's detail line unchanged during a rebind: the
             // worker's superseded stop is ignored, and rewriting the text here
@@ -3366,7 +3345,7 @@ fn queue_remap_start(
         }
         Err(TrySendError::Full(_)) => {
             state.lock().unwrap().remap.note_start_failed("worker busy");
-            ui.set_status("Worker busy; G-key macros saved but not started.".into());
+            ui.set_status("Worker busy; G-key bindings saved but not started.".into());
             push_remap_state(ui, state);
         }
         Err(TrySendError::Disconnected(_)) => {
@@ -3379,17 +3358,16 @@ fn queue_remap_start(
                 "G-key remap is not running: the device worker stopped. Press SET G-KEYS to retry."
                     .into(),
             );
-            ui.set_status("Device worker stopped; G-key macros saved.".into());
+            ui.set_status("Device worker stopped; G-key bindings saved.".into());
             push_remap_state(ui, state);
         }
     }
 }
 
 /// The G-key actions the live remap must inject. The bound state is the single
-/// source of truth: a binding made from the card or by clicking a key has
-/// already been persisted there, and re-parsing the macro text fields here used
-/// to clobber it with a stale value (the fields are only drawn on the MACROS
-/// tab, so a binding made elsewhere could be undone by text that never updated).
+/// source of truth: a binding made from the key-binding card or by clicking a
+/// key has already been persisted there. There is no freeform text editor any
+/// more, so nothing can clobber the bound state with a stale expression.
 fn remap_actions(state: &AppState) -> [gkey::GAction; 6] {
     state.gkey_actions.clone()
 }
@@ -4523,47 +4501,18 @@ fn install_callbacks(
         let Some(ui) = remap_ui.upgrade() else {
             return;
         };
-        let fields = [
-            ui.get_g1_macro(),
-            ui.get_g2_macro(),
-            ui.get_g3_macro(),
-            ui.get_g4_macro(),
-            ui.get_g5_macro(),
-            ui.get_g6_macro(),
-        ];
-        let mut parsed = Vec::with_capacity(6);
-        for (index, field) in fields.iter().enumerate() {
-            match gkey::GAction::parse(field.as_ref()) {
-                Ok(action) => parsed.push(action),
-                Err(error) => {
-                    ui.set_status(format!("G{} macro: {error}", index + 1).into());
-                    return;
-                }
-            }
-        }
-        let actions: [gkey::GAction; 6] = match parsed.try_into() {
-            Ok(actions) => actions,
-            Err(_) => {
-                ui.set_status("Could not read the six G-key macros.".into());
-                return;
-            }
-        };
-        // Persist first: binding a key must survive even if Accessibility is not
-        // granted yet or the keyboard is not currently attached.
+        // The bound G-key actions are already persisted by the click/keyboard
+        // binding path, so SET G-KEYS only has to re-request the supervisor.
         {
             let mut state = remap_state.lock().unwrap();
             // SET G-KEYS is the user asking for the remap to run again; it is
             // the only action that clears a deliberate Stop.
             state.remap_stopped_by_user = false;
-            if let Err(error) = state.save_gkey_actions(actions.clone()) {
-                ui.set_status(format!("G-key macros not saved: {error}").into());
-                return;
-            }
             // The supervisor emits the Start on the next 200 ms tick, so this
             // callback does not need its own copy of the start decision.
             state.remap.request_start();
         }
-        ui.set_status("Activating G-key macros...".into());
+        ui.set_status("Activating G-key bindings...".into());
     });
 
     // A binding or a clear writes the state directly, so the live remap must
@@ -4718,7 +4667,6 @@ fn install_callbacks(
                     return;
                 }
             }
-            sync_gkey_fields(&ui, &bind_state);
             ui.set_binding_current(format!("G{source_g} → {target_name}").into());
             ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
             ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
@@ -4802,7 +4750,6 @@ fn install_callbacks(
                     return;
                 }
             }
-            sync_gkey_fields(&ui, &clear_state);
             ui.set_binding_current("Not bound".into());
             ui.set_bind_result(format!("G{g} binding cleared").into());
             ui.invoke_restart_remap();
@@ -6761,6 +6708,53 @@ mod tests {
             assert!(
                 slint.contains(&format!("\"{label}\"")),
                 "app.slint is missing the {label} badge"
+            );
+        }
+    }
+
+    /// The mouse must not move when the Sensei tab changes. The position is
+    /// computed by Slint, so the contract is structural: every tab renders the
+    /// mouse through the one `SenseiStage`, and no page may instantiate a
+    /// `MouseBoard` of its own. The stage's board offset and stage width come
+    /// from `SenseiLayout`, not from per-page literals.
+    #[test]
+    fn sensei_pages_share_one_mouse_stage() {
+        let slint = include_str!("../ui/app.slint");
+        assert_eq!(
+            slint.matches("component SenseiStage").count(),
+            1,
+            "there must be exactly one shared stage component"
+        );
+        assert_eq!(
+            slint.matches("MouseBoard {").count(),
+            1,
+            "only SenseiStage may instantiate MouseBoard"
+        );
+        assert_eq!(
+            slint.matches("SenseiStage {").count(),
+            3,
+            "LIGHTING, DPI and MOUSE BUTTONS must each use the shared stage"
+        );
+        for binding in [
+            "x: SenseiLayout.board-x;",
+            "y: SenseiLayout.board-y;",
+            "width: SenseiLayout.board-width;",
+            "height: SenseiLayout.board-height;",
+        ] {
+            assert!(
+                slint.contains(binding),
+                "SenseiStage is missing the shared board binding {binding}"
+            );
+        }
+        for constant in [
+            "out property <length> stage-width: 480px;",
+            "out property <length> stage-height: 338px;",
+            "out property <length> board-x: 120px;",
+            "out property <length> board-y: 0px;",
+        ] {
+            assert!(
+                slint.contains(constant),
+                "SenseiLayout is missing {constant}"
             );
         }
     }
