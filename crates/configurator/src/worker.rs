@@ -7,7 +7,7 @@
 //! state) and always sends the exit sequence on stop or shutdown.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -222,6 +222,13 @@ pub struct Event {
     pub gkey: Option<GkeyState>,
 }
 
+/// What the command dispatch wants the worker loop to do next.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Dispatch {
+    Continue,
+    Break,
+}
+
 /// Lifecycle of the one G-key scan/remap slot the worker owns.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GkeyState {
@@ -268,25 +275,37 @@ pub enum BrightnessIdentity {
 
 /// Identity of the K95's own brightness/lighting key.
 ///
-/// Candidate HID usages are the ones keyboards commonly use for brightness.
-/// The K95's key is a firmware bit instead: the identification harness
-/// (`/tmp/periferal-k95-keys.log`) captured `0x03` bit 71 changing in three
-/// press/release pairs, with no `0x01` usage alongside it, so it is not a
-/// normal key and is safe to claim. Nothing outside this table is acted on.
-pub const BRIGHTNESS_KEYS: &[(BrightnessIdentity, &str)] = &[
-    (BrightnessIdentity::Usage(0x6f), "BrightnessUp"),
-    (BrightnessIdentity::Usage(0x70), "BrightnessDown"),
-    (BrightnessIdentity::Usage(0x74), "DisplayBrightnessUp"),
-    (BrightnessIdentity::Usage(0x75), "DisplayBrightnessDown"),
-    (BrightnessIdentity::Usage(0x79), "DisplayBrightnessToggle"),
-    (
-        BrightnessIdentity::Usage(0x7a),
-        "KeyboardIlluminationToggle",
-    ),
-    // The K95's own lighting key: a firmware bit, not a HID usage. The
-    // owner's key log named bit 71 in three press/release pairs.
-    (BrightnessIdentity::VendorBit(71), "Lighting key"),
-];
+/// Only evidence-backed identities are acted on. The K95's key is a firmware
+/// bit: the identification harness (`/tmp/periferal-k95-keys.log`) captured
+/// `0x03` bit 71 changing in three press/release pairs, with no `0x01` usage
+/// alongside it, so it is not a normal key and is safe to claim.
+pub const BRIGHTNESS_KEYS: &[(BrightnessIdentity, &str)] =
+    &[(BrightnessIdentity::VendorBit(71), "Lighting key")];
+
+/// Generic HID brightness usages that have **no** evidence on this keyboard.
+///
+/// These used to be live candidates, which meant an unrelated keyboard's
+/// brightness key could change this app's colour. Kept here, empty by default,
+/// so a future key log can promote one with a one-line move into
+/// [`BRIGHTNESS_KEYS`]. Generic usages: 0x6f BrightnessUp, 0x70
+/// BrightnessDown, 0x74 DisplayBrightnessUp, 0x75 DisplayBrightnessDown,
+/// 0x79 DisplayBrightnessToggle, 0x7a KeyboardIlluminationToggle.
+#[allow(dead_code)] // documented evidence backlog; promoted one line at a time
+pub const UNVERIFIED_USAGE_CANDIDATES: &[(BrightnessIdentity, &str)] = &[];
+
+/// Human-readable identity used in the press status line.
+fn identity_label(identity: BrightnessIdentity) -> String {
+    match identity {
+        BrightnessIdentity::VendorBit(bit) => match brightness_candidate(identity) {
+            Some(label) => format!("0x03 bit {bit} ({label})"),
+            None => format!("0x03 bit {bit}"),
+        },
+        BrightnessIdentity::Usage(usage) => match brightness_candidate(identity) {
+            Some(label) => format!("0x01 usage {usage:#04x} ({label})"),
+            None => format!("0x01 usage {usage:#04x}"),
+        },
+    }
+}
 
 /// Human label for a listed candidate identity, or `None` when it is unknown.
 fn brightness_candidate(identity: BrightnessIdentity) -> Option<&'static str> {
@@ -382,6 +401,17 @@ impl BrightnessLevel {
         }
     }
 
+    /// The visible intensity percentage this level represents.
+    pub const fn percent(self) -> u8 {
+        match self {
+            Self::Full => 100,
+            Self::ThreeQuarters => 75,
+            Self::Half => 50,
+            Self::Quarter => 25,
+            Self::Off => 0,
+        }
+    }
+
     /// `color` scaled by this level: rounded per channel, clamped to 0-255.
     ///
     /// Rounding is half away from zero (`f32::round`): 127.5 becomes 128 and
@@ -439,6 +469,16 @@ impl BrightnessController {
             self.advance();
         }
         self.sent_color()
+    }
+
+    /// What the level and colour would be after `presses` steps, without
+    /// mutating the controller. A failed write must not advance the level.
+    fn peek_by(&self, presses: u64) -> (BrightnessLevel, Rgb) {
+        let mut level = self.level;
+        for _ in 0..presses {
+            level = level.next();
+        }
+        (level, level.scale(self.base))
     }
 }
 
@@ -578,6 +618,12 @@ fn decode_usages(report: &[u8]) -> Option<Vec<u16>> {
 /// At most one harness line per identity this often. A held key only reports on
 /// change, so this is a bounce guard rather than the primary limit.
 const KEY_EVENT_MIN_GAP: Duration = Duration::from_millis(20);
+
+/// Whether per-key diagnostic lines are enabled. Release runs do no synchronous
+/// file I/O on the reader's hot path unless the owner asks for it.
+fn k95_debug_enabled() -> bool {
+    std::env::var_os("PERIFERAL_K95_DEBUG").is_some()
+}
 /// The identification log; truncated when it grows past this size.
 #[cfg(not(test))]
 const K95_KEYS_LOG_PATH: &str = "/tmp/periferal-k95-keys.log";
@@ -621,11 +667,12 @@ impl KeyHarness {
             }
             self.previous_usages = current;
         }
-        changed.retain(|event| self.allow(event));
         changed
     }
 
-    fn allow(&mut self, event: &KeyEvent) -> bool {
+    /// Whether the diagnostic line for this change may be written now. Only the
+    /// log is rate-limited; every rising edge still reaches the press signal.
+    fn allow_log(&mut self, event: &KeyEvent) -> bool {
         let key = event.log_key();
         let now = Instant::now();
         if let Some(previous) = self.last_logged.get(&key)
@@ -650,6 +697,9 @@ fn log_key_line(line: &str) {
     }
     #[cfg(not(test))]
     {
+        if !k95_debug_enabled() {
+            return;
+        }
         use std::io::Write;
         let path = std::path::Path::new(K95_KEYS_LOG_PATH);
         let oversized = std::fs::metadata(path).is_ok_and(|meta| meta.len() >= K95_KEYS_LOG_LIMIT);
@@ -720,7 +770,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[derive(Clone, Copy, Debug, Default)]
 struct BrightnessPressBatch {
     presses: u64,
+    /// When the reader counted the first press (the signal-side stamp).
     queued_at: Option<Instant>,
+    /// When the input report carrying the first press was decoded. This is the
+    /// reader latency the "report Nms" diagnostic exists to explain.
+    decoded_at: Option<Instant>,
+    /// Which identity fired, for the log and the status line.
+    identity: Option<BrightnessIdentity>,
 }
 
 /// Brightness presses seen by whichever thread is reading the keyboard. The
@@ -731,11 +787,16 @@ struct BrightnessSignal {
     /// with the count swap so a batch can never pair a count with a timestamp
     /// from a later press.
     queued_at: Mutex<Option<Instant>>,
-    /// Set by the worker for the whole LED burst. On macOS an in-flight read is
+    decoded_at: Mutex<Option<Instant>>,
+    identity: Mutex<Option<BrightnessIdentity>>,
+    /// Number of live LED-burst claims. On macOS an in-flight read is
     /// serialised with output writes on the same device, so a reader that keeps
     /// a blocking read parked makes every 64-byte report wait for it to drain.
-    /// Readers yield while this is set instead of starting another read.
-    led_write: AtomicBool,
+    /// Readers yield while this is non-zero instead of starting another read.
+    ///
+    /// A count, not a bool: a scan entry and a worker burst can legitimately
+    /// overlap, and the inner guard's drop must not release the outer claim.
+    led_write: AtomicUsize,
 }
 
 impl Default for BrightnessSignal {
@@ -743,19 +804,37 @@ impl Default for BrightnessSignal {
         Self {
             presses: AtomicU64::new(0),
             queued_at: Mutex::new(None),
-            led_write: AtomicBool::new(false),
+            decoded_at: Mutex::new(None),
+            identity: Mutex::new(None),
+            led_write: AtomicUsize::new(0),
         }
     }
 }
 
 impl BrightnessSignal {
+    #[cfg(test)]
     fn press(&self) {
+        self.press_at(Instant::now(), BrightnessIdentity::VendorBit(71));
+    }
+
+    /// Count a press decoded at `decoded_at`, stamping the signal side now.
+    fn press_at(&self, decoded_at: Instant, identity: BrightnessIdentity) {
         let mut queued_at = self
             .queued_at
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        let mut decoded = self
+            .decoded_at
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut stored_identity = self
+            .identity
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         if queued_at.is_none() {
             *queued_at = Some(Instant::now());
+            *decoded = Some(decoded_at);
+            *stored_identity = Some(identity);
         }
         self.presses.fetch_add(1, Ordering::SeqCst);
     }
@@ -773,6 +852,14 @@ impl BrightnessSignal {
             .queued_at
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        let mut decoded_at = self
+            .decoded_at
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut identity = self
+            .identity
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let presses = self.presses.swap(0, Ordering::SeqCst);
         BrightnessPressBatch {
             presses,
@@ -782,6 +869,12 @@ impl BrightnessSignal {
             } else {
                 queued_at.take()
             },
+            decoded_at: if presses == 0 {
+                None
+            } else {
+                decoded_at.take()
+            },
+            identity: if presses == 0 { None } else { identity.take() },
         }
     }
 
@@ -790,22 +883,42 @@ impl BrightnessSignal {
             .queued_at
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        let mut decoded_at = self
+            .decoded_at
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut identity = self
+            .identity
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         self.presses.store(0, Ordering::SeqCst);
         *queued_at = None;
+        *decoded_at = None;
+        *identity = None;
     }
 
-    /// Claim the device for one LED burst. Readers yield until [`Self::end_led_write`].
-    fn begin_led_write(&self) {
-        self.led_write.store(true, Ordering::SeqCst);
-    }
-
-    /// Hand the device back to the readers after the burst.
-    fn end_led_write(&self) {
-        self.led_write.store(false, Ordering::SeqCst);
+    /// Claim the device for a whole burst through an RAII guard.
+    ///
+    /// `Drop` clears the flag, so a panic inside the burst cannot leave both
+    /// readers yielding forever.
+    fn claim_led_write(&self) -> LedWriteClaim<'_> {
+        self.led_write.fetch_add(1, Ordering::SeqCst);
+        LedWriteClaim { signal: self }
     }
 
     fn led_write_in_progress(&self) -> bool {
-        self.led_write.load(Ordering::SeqCst)
+        self.led_write.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// RAII claim over one LED burst. Clears [`BrightnessSignal`]'s flag on drop.
+struct LedWriteClaim<'a> {
+    signal: &'a BrightnessSignal,
+}
+
+impl Drop for LedWriteClaim<'_> {
+    fn drop(&mut self) {
+        self.signal.led_write.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -886,10 +999,19 @@ struct KeyListener {
 }
 
 impl KeyListener {
+    /// Whether the reader thread is still running. A stored `ready_result` is
+    /// not liveness: the thread can exit after setup and leave a stale `true`.
+    fn alive(&self) -> bool {
+        self.join.as_ref().is_some_and(|join| !join.is_finished())
+    }
+
     /// Wait for the listener thread to finish setup. Returns `Some(true)` when
-    /// it is reading, `Some(false)` when no collection opened, and `None` if it
-    /// never reported.
+    /// it is reading, `Some(false)` when no collection opened or the thread has
+    /// ended, and `None` if it never reported.
     fn wait_ready(&mut self) -> Option<bool> {
+        if !self.alive() {
+            return Some(false);
+        }
         if let Some(result) = self.ready_result {
             return Some(result);
         }
@@ -971,16 +1093,29 @@ fn spawn_key_listener(
                     Ok(0) => std::thread::sleep(READER_YIELD),
                     Ok(count) => {
                         let count = count.min(buffer.len());
+                        let decoded_at = Instant::now();
                         for event in harness.observe(&buffer[..count]) {
-                            log_key_event(&event);
+                            // Count the press before any logging: a blocked
+                            // stderr pipe must never delay the signal.
                             match event.role() {
                                 Some(KeyRole::Brightness) => {
-                                    log_scan(&format!("K95 keys: {}", event.describe()));
-                                    signal.press();
+                                    signal.press_at(
+                                        decoded_at,
+                                        event
+                                            .press_identity()
+                                            .expect("a brightness event has an identity"),
+                                    );
+                                    if k95_debug_enabled() && harness.allow_log(&event) {
+                                        log_key_event(&event);
+                                        log_scan(&format!("K95 keys: {}", event.describe()));
+                                    }
                                 }
                                 Some(KeyRole::Profile) => {
-                                    log_scan(&format!("K95 keys: {}", event.describe()));
                                     profile_signal.press();
+                                    if k95_debug_enabled() && harness.allow_log(&event) {
+                                        log_key_event(&event);
+                                        log_scan(&format!("K95 keys: {}", event.describe()));
+                                    }
                                 }
                                 None => {}
                             }
@@ -1003,33 +1138,122 @@ fn spawn_key_listener(
     }
 }
 
+/// The read-only listener's collaborators, grouped so the worker's poll-loop
+/// call sites stay readable (and under clippy's argument limit).
+struct ListenerWiring<'a> {
+    factory: &'a TransportFactory,
+    signal: &'a Arc<BrightnessSignal>,
+    profile_signal: &'a Arc<ProfileSignal>,
+    tx: &'a Sender<Event>,
+}
+
 /// Start the read-only listener when a colour session exists, no scan/remap
 /// thread is already consuming input reports, and the listener was not paused
 /// by an explicit settle. Empty candidates mean "do not spawn a listener".
+///
+/// Candidates that point at the worker's own control collection are filtered
+/// out: the listener must never open the writer's handle behind its back.
 fn ensure_key_listener(
     listener: &mut Option<KeyListener>,
     brightness: &Option<BrightnessRuntime>,
     scan_active: bool,
     paused: bool,
-    factory: &TransportFactory,
-    signal: &Arc<BrightnessSignal>,
-    profile_signal: &Arc<ProfileSignal>,
-) {
-    if listener.is_some() || scan_active || paused {
-        return;
+    wiring: &ListenerWiring<'_>,
+    unreadable: bool,
+) -> bool {
+    if listener.is_some() || scan_active || paused || unreadable {
+        return unreadable;
     }
     let Some(runtime) = brightness.as_ref() else {
-        return;
+        return false;
     };
-    if runtime.candidates.is_empty() {
-        return;
+    let candidates: ScanCandidates = runtime
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.path != runtime.control_path)
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return false;
     }
-    *listener = Some(spawn_key_listener(
-        Arc::clone(factory),
-        runtime.candidates.clone(),
-        Arc::clone(signal),
-        Arc::clone(profile_signal),
-    ));
+    let mut spawned = spawn_key_listener(
+        Arc::clone(wiring.factory),
+        candidates,
+        Arc::clone(wiring.signal),
+        Arc::clone(wiring.profile_signal),
+    );
+    // One handshake: a listener that could not open a readable collection is
+    // the Input Monitoring case, and the window must say so instead of silently
+    // claiming the brightness key is readable.
+    let unreadable = spawned.wait_ready() == Some(false);
+    if unreadable {
+        log_scan(
+            "K95 keys: listener opened no readable collection; the brightness and profile keys              cannot be seen without Input Monitoring",
+        );
+        let _ = wiring.tx.send(Event {
+            model: Model::K95Platinum,
+            ok: false,
+            message: "K95 brightness key: no readable keyboard collection; grant Input \
+                      Monitoring to this app (System Settings > Privacy & Security > Input \
+                      Monitoring)."
+                .into(),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            gkey: Some(GkeyState::InputMonitoringRequired),
+            readback: None,
+        });
+    }
+    *listener = Some(spawned);
+    unreadable
+}
+
+/// Backoff before respawning a listener that exited on its own.
+const LISTENER_RESPAWN_BACKOFF: Duration = Duration::from_millis(20);
+
+/// Reap a listener thread that ended and, once, respawn it. A dead listener
+/// must be observable: the window's key-read claim and the status handshake
+/// both derive from liveness, not from a cached "ready" result.
+fn maintain_key_listener(
+    listener: &mut Option<KeyListener>,
+    brightness: &Option<BrightnessRuntime>,
+    scan_active: bool,
+    paused: bool,
+    wiring: &ListenerWiring<'_>,
+    unreadable: bool,
+) -> bool {
+    if let Some(listener_ref) = listener.as_ref()
+        && !listener_ref.alive()
+    {
+        // A listener that never opened a readable collection is a permission
+        // problem, not a crash: report it once and wait for a new colour
+        // command rather than respawning in a loop.
+        let permission_failure = listener_ref.ready_result == Some(false);
+        stop_key_listener(listener);
+        if permission_failure {
+            return true;
+        }
+        log_scan("K95 keys: listener exited; reaping and restarting it once");
+        let _ = wiring.tx.send(Event {
+            model: Model::K95Platinum,
+            ok: false,
+            message: "K95 brightness listener stopped; restarting it.".into(),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            gkey: None,
+            readback: None,
+        });
+        std::thread::sleep(LISTENER_RESPAWN_BACKOFF);
+    }
+    ensure_key_listener(
+        listener,
+        brightness,
+        scan_active,
+        paused,
+        wiring,
+        unreadable,
+    )
 }
 
 /// The worker polls this often, whether or not a lighting session exists. A
@@ -1150,19 +1374,22 @@ fn write_brightness_with(
     *k95_transport = Some(transport);
     let transport = k95_transport.as_mut().expect("transport just reopened");
     write_packets_with(transport.as_mut(), &packets, timing, sleep)
+        .map_err(|error| error.to_string())
 }
 
 /// The one diagnostic line that makes the next real press conclusive: how long
 /// the press waited in the signal, how long the burst took, and what each output
 /// report cost inside `hidapi` (which excludes the injected sleeps).
 fn brightness_write_log(
+    decoded_for: Option<Duration>,
     queued_for: Option<Duration>,
     write_for: Duration,
     writes: BurstWrites,
 ) -> String {
     format!(
-        "brightness write: queue {}ms, write {}ms (min {}, avg {}, max {} per report), \
+        "brightness write: report {}ms, signal {}ms, write {}ms (min {}, avg {}, max {} per report), \
          packets {}",
+        decoded_for.map_or(0, |duration| duration.as_millis()),
         queued_for.map_or(0, |duration| duration.as_millis()),
         write_for.as_millis(),
         writes.report_min.as_millis(),
@@ -1209,6 +1436,9 @@ impl BurstWrites {
 struct BurstTiming {
     gap: Duration,
     settle_after: Duration,
+    /// Indexes after which the slower [`k95::MODE_GAP`] applies instead of
+    /// `gap`. Empty for a uniform burst.
+    mode_gaps: &'static [usize],
 }
 
 impl BurstTiming {
@@ -1217,6 +1447,18 @@ impl BurstTiming {
         Self {
             gap,
             settle_after: Duration::ZERO,
+            mode_gaps: &[],
+        }
+    }
+
+    /// The 20-packet static-colour plan: the reference uses 30 ms after the
+    /// `07 04 02` transition and after the `07 05 02` lighting commit, and
+    /// 10 ms between the rest.
+    const fn apply_plan() -> Self {
+        Self {
+            gap: k95::COMMAND_GAP,
+            settle_after: Duration::ZERO,
+            mode_gaps: k95::STATIC_COLOR_MODE_GAP_AFTER,
         }
     }
 
@@ -1226,6 +1468,15 @@ impl BurstTiming {
         Self {
             gap: k95::BRIGHTNESS_RESEND_GAP,
             settle_after: k95::BRIGHTNESS_RESEND_SETTLE,
+            mode_gaps: &[],
+        }
+    }
+
+    fn gap_after(self, index: usize) -> Duration {
+        if self.mode_gaps.contains(&index) {
+            k95::MODE_GAP
+        } else {
+            self.gap
         }
     }
 
@@ -1236,9 +1487,11 @@ impl BurstTiming {
         if packets == 0 {
             return Duration::ZERO;
         }
-        self.gap
-            .saturating_mul((packets - 1) as u32)
-            .saturating_add(self.settle_after)
+        let mut budget = self.settle_after;
+        for index in 0..packets.saturating_sub(1) {
+            budget = budget.saturating_add(self.gap_after(index));
+        }
+        budget
     }
 }
 
@@ -1256,6 +1509,9 @@ fn consume_brightness_presses(
     signal: &BrightnessSignal,
     log: &mut BrightnessPressLog,
 ) {
+    // Arm the LED gate before draining the batch: a reader that starts a read
+    // mid-burst would stall every output report on macOS.
+    let _claim = signal.claim_led_write();
     let batch = signal.take_batch();
     let presses = batch.presses;
     if presses == 0 {
@@ -1280,28 +1536,37 @@ fn consume_brightness_presses(
         });
         return;
     };
-    let sent = runtime.controller.advance_by(presses);
-    let level = runtime.controller.level();
+    // Peek first: the level advances only after the write is accepted, so a
+    // failed write does not silently skip a brightness step.
+    let (level, sent) = runtime.controller.peek_by(presses);
     let write_started = Instant::now();
-    // The press is stamped by the reader, so this is the real queue time: from
-    // the physical key event to the first byte of the write. Whatever is left
-    // of the complaint after this line is hidapi write time, not pacing.
+    // The press is stamped when the report is decoded and again when the reader
+    // counts it; logging both separates reader latency from signal latency.
+    let decoded_for = batch
+        .decoded_at
+        .map(|at| write_started.saturating_duration_since(at));
     let queued_for = batch
         .queued_at
         .map(|at| write_started.saturating_duration_since(at));
-    // Claim the device for the burst. Both readers check this flag before every
-    // read, so no blocking read is in flight for the reports to serialise with.
-    signal.begin_led_write();
     let result = write_brightness(runtime, k95_transport, factory, sent);
-    signal.end_led_write();
     let write_for = write_started.elapsed();
     match result {
         Ok(writes) => {
-            log_scan(&brightness_write_log(queued_for, write_for, writes));
+            runtime.controller.advance_by(presses);
+            log_scan(&brightness_write_log(
+                decoded_for,
+                queued_for,
+                write_for,
+                writes,
+            ));
+            let identity = batch
+                .identity
+                .map(identity_label)
+                .unwrap_or_else(|| "unknown key".to_string());
             log_brightness_press(
                 log,
                 &format!(
-                    "brightness press consumed (level {}; colour {}; {presses} press(es))",
+                    "brightness press consumed ({identity}; level {}; colour {}; {presses} press(es))",
                     level.status(),
                     sent.to_hex()
                 ),
@@ -1309,21 +1574,21 @@ fn consume_brightness_presses(
             let _ = tx.send(Event {
                 model: Model::K95Platinum,
                 ok: true,
-                message: format!("{} ({}).", level.status(), sent.to_hex()),
+                message: format!("{} {} ({}).", level.status(), identity, sent.to_hex()),
                 applied: None,
-                k95_active: None,
+                k95_active: Some(true),
                 k95_color: None,
                 gkey: None,
                 readback: None,
             });
         }
         Err(error) => {
-            log_brightness_press(
-                log,
-                &format!("brightness press dropped: write failed: {error}"),
-            );
-            // Keep the runtime: the session is alive, only this write failed.
-            // The next press reopens the control collection and tries again.
+            // A failure line must never be suppressed by the press rate
+            // limiter: it is the evidence the owner needs.
+            log_scan(&format!("brightness write FAILED: {error}"));
+            // Keep the runtime and the lighting claim: the session is alive,
+            // only this write failed. The next press reopens the control
+            // collection and tries again.
             let _ = tx.send(Event {
                 model: Model::K95Platinum,
                 ok: false,
@@ -1331,7 +1596,7 @@ fn consume_brightness_presses(
                     "keyboard brightness write failed: {error}; press the key to retry."
                 ),
                 applied: None,
-                k95_active: Some(false),
+                k95_active: None,
                 k95_color: None,
                 gkey: None,
                 readback: None,
@@ -1455,10 +1720,28 @@ impl WorkerHandle {
     }
 
     pub fn shutdown(&mut self) {
+        let _ = self.shutdown_outcome();
+    }
+
+    /// Send Shutdown and join, returning the worker's panic message if its
+    /// thread unwound. The ordinary Drop path logs it so a panic is never
+    /// silent; the test hook lets a test assert the inspection happened.
+    fn shutdown_outcome(&mut self) -> Option<String> {
         let _ = self.tx.send(Command::Shutdown);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        let join = self.join.take()?;
+        match join.join() {
+            Ok(()) => None,
+            Err(payload) => {
+                let reason = panic_message(payload.as_ref());
+                log_scan(&format!("device worker: joined with a panic: {reason}"));
+                Some(reason)
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn shutdown_panic(&mut self) -> Option<String> {
+        self.shutdown_outcome()
     }
 }
 
@@ -1476,11 +1759,21 @@ fn run(
     profile_signal: Arc<ProfileSignal>,
 ) {
     let mut k95_transport: Option<Box<dyn Transport>> = None;
+    // The control path the open handle belongs to. A different path means a
+    // replug or a different collection: the old handle must not receive the
+    // next burst.
+    let mut k95_control_path: Option<String> = None;
+    // Set once the `07 05 02` commit of a successful apply has been written.
+    // This is the lighting *claim*, not handle liveness: it survives a lost
+    // transport so Stop/Shutdown can reopen the path and still send the exit.
+    // Cleared only when the exit sequence's last packet was accepted.
+    let mut lighting_owned: Option<String> = None;
     let mut scan_stop: Option<Arc<AtomicBool>> = None;
     let mut scan_join: Option<std::thread::JoinHandle<()>> = None;
-    // Set whenever a scan is joined, so the next one enters software mode only
-    // after the firmware has had time to finish the previous mode switch.
-    let mut scan_settle_until: Option<Instant> = None;
+    // A scan start waiting for the previous thread to finish and for the mode
+    // settle deadline. Serviced by the poll loop, so a rebind does not park the
+    // only writer in a sleep or a join.
+    let mut pending_scan: Option<PendingScan> = None;
     // Live while the host owns the LEDs: the remembered colour, the owner's
     // brightness step, and (when no scan thread is reading) the listener that
     // observes the brightness key. The signal is per worker: readers count
@@ -1489,6 +1782,9 @@ fn run(
     let mut brightness: Option<BrightnessRuntime> = None;
     let mut key_listener: Option<KeyListener> = None;
     let mut listener_paused = false;
+    // Set when the listener proved no readable collection exists; cleared by a
+    // new colour command so Input Monitoring can be fixed and retried.
+    let mut listener_unreadable = false;
     let mut brightness_log = BrightnessPressLog::default();
 
     loop {
@@ -1516,163 +1812,180 @@ fn run(
             if brightness.is_none() {
                 stop_key_listener(&mut key_listener);
             } else {
-                ensure_key_listener(
+                service_pending_scan(
+                    &mut pending_scan,
+                    &mut scan_stop,
+                    &mut scan_join,
+                    &factory,
+                    &tx,
+                );
+                listener_unreadable = maintain_key_listener(
                     &mut key_listener,
                     &brightness,
                     scan_thread_running(&scan_join),
                     listener_paused,
-                    &factory,
-                    &signal,
-                    &profile_signal,
+                    &ListenerWiring {
+                        factory: &factory,
+                        signal: &signal,
+                        profile_signal: &profile_signal,
+                        tx: &tx,
+                    },
+                    listener_unreadable,
                 );
             }
             continue;
         };
-        match command {
-            Command::SenseiApply { path, settings } => {
-                let event = sensei_apply(&path, settings, &factory);
-                let _ = tx.send(event);
-            }
-            Command::SenseiPreview { path, settings } => {
-                let event = sensei_preview(&path, settings, &factory);
-                let _ = tx.send(event);
-            }
-            Command::SenseiSave { path } => {
-                let event = sensei_save(&path, &factory);
-                let _ = tx.send(event);
-            }
-            Command::SenseiSetActiveDpi { path, dpi } => {
-                let event = sensei_set_active_dpi(&path, dpi, &factory);
-                let _ = tx.send(event);
-            }
-            Command::SenseiQuery { path } => {
-                let event = sensei_query(&path, &factory);
-                let _ = tx.send(event);
-            }
-            Command::SenseiButton { path, map } => {
-                let event = sensei_button(&path, map, &factory);
-                let _ = tx.send(event);
-            }
-            Command::SenseiButtonReset { path } => {
-                let event = sensei_button_reset(&path, &factory);
-                let _ = tx.send(event);
-            }
-            Command::K95Map { src, dst } => {
-                let event = k95_map(src, dst);
-                let _ = tx.send(event);
-            }
-            Command::K95MapReset => {
-                let event = k95_map_reset();
-                let _ = tx.send(event);
-            }
-            Command::K95Unmap { src } => {
-                let event = k95_unmap(src);
-                let _ = tx.send(event);
-            }
-            Command::K95ScanStart {
-                control_path,
-                candidates,
-                heartbeat,
-            } => {
-                // Only one thread may consume input reports: the scan takes
-                // over from the colour-session listener.
-                stop_key_listener(&mut key_listener);
-                listener_paused = false;
-                if scan_thread_running(&scan_join) {
-                    let _ = tx.send(Event {
-                        model: Model::K95Platinum,
-                        ok: false,
-                        message:
-                            "G-key scan: already running; press STOP before starting a new one."
-                                .into(),
-                        applied: None,
-                        k95_active: None,
-                        k95_color: None,
-                        // Nothing started or stopped here, so leave the window's
-                        // active state untouched (a remap may still be running).
-                        gkey: None,
-                        readback: None,
-                    });
-                    continue;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match command {
+                Command::SenseiApply { path, settings } => {
+                    let event = sensei_apply(&path, settings, &factory);
+                    let _ = tx.send(event);
                 }
-                // Reap a scan that failed and exited on its own; its handles
-                // must be joined and its mode switch given the settle time
-                // before this retry enters software mode.
-                if stop_scan(&mut scan_stop, &mut scan_join) {
-                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                Command::SenseiPreview { path, settings } => {
+                    let event = sensei_preview(&path, settings, &factory);
+                    let _ = tx.send(event);
                 }
-                settle_before_scan(&mut scan_settle_until);
-                let stop = Arc::new(AtomicBool::new(false));
-                scan_stop = Some(Arc::clone(&stop));
-                scan_join = Some(spawn_scan(
-                    Arc::clone(&factory),
-                    ScanLaunch {
-                        control_path,
-                        candidates,
-                        stop,
-                        signal: Arc::clone(&signal),
-                        profile_signal: Arc::clone(&profile_signal),
-                        actions: None,
-                        heartbeat,
-                    },
-                    tx.clone(),
-                ));
-            }
-            Command::K95ScanStop => {
-                listener_paused = false;
-                if stop_scan(&mut scan_stop, &mut scan_join) {
-                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                Command::SenseiSave { path } => {
+                    let event = sensei_save(&path, &factory);
+                    let _ = tx.send(event);
                 }
-            }
-            Command::K95RemapStart {
-                control_path,
-                candidates,
-                actions,
-                heartbeat,
-            } => {
-                // A new map replaces whatever is running. The scan thread takes
-                // over reading from the colour-session listener.
-                stop_key_listener(&mut key_listener);
-                listener_paused = false;
-                // A new map replaces whatever is running. Tear the old scan
-                // down completely (it leaves software mode and drops its HID
-                // handles inside the joined thread) before anything new can
-                // open the same collections. Doing this here, on the worker
-                // thread, is what keeps a rebind restart from racing the
-                // keyboard collection open. The settle time then lets the
-                // firmware finish the mode switch before the new scan enters
-                // software mode again.
-                if stop_scan(&mut scan_stop, &mut scan_join) {
-                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                Command::SenseiSetActiveDpi { path, dpi } => {
+                    let event = sensei_set_active_dpi(&path, dpi, &factory);
+                    let _ = tx.send(event);
                 }
-                if !peripheral_host::input::is_trusted() {
-                    let _ = tx.send(Event {
-                        model: Model::K95Platinum,
-                        ok: false,
-                        message: "G-key remap: needs Accessibility permission for this app \
-                                  (System Settings > Privacy & Security > Accessibility)."
-                            .into(),
-                        applied: None,
-                        k95_active: None,
-                        k95_color: None,
-                        gkey: Some(GkeyState::RemapFailed),
-                        readback: None,
-                    });
-                    continue;
+                Command::SenseiQuery { path } => {
+                    let event = sensei_query(&path, &factory);
+                    let _ = tx.send(event);
                 }
-                let mut unsupported = None;
-                for usage in actions.iter().flat_map(|action| match action {
-                    GAction::Key { usage } | GAction::Chord { usage, .. } => vec![*usage],
-                    GAction::Sequence { steps } => steps.iter().map(|step| step.usage).collect(),
-                    GAction::Text { .. } => Vec::new(),
-                }) {
-                    if peripheral_host::input::keycode_for_usage(usage).is_none() {
-                        unsupported = Some(usage);
-                        break;
+                Command::SenseiButton { path, map } => {
+                    let event = sensei_button(&path, map, &factory);
+                    let _ = tx.send(event);
+                }
+                Command::SenseiButtonReset { path } => {
+                    let event = sensei_button_reset(&path, &factory);
+                    let _ = tx.send(event);
+                }
+                Command::K95Map { src, dst } => {
+                    let event = k95_map(src, dst);
+                    let _ = tx.send(event);
+                }
+                Command::K95MapReset => {
+                    let event = k95_map_reset();
+                    let _ = tx.send(event);
+                }
+                Command::K95Unmap { src } => {
+                    let event = k95_unmap(src);
+                    let _ = tx.send(event);
+                }
+                Command::K95ScanStart {
+                    control_path,
+                    candidates,
+                    heartbeat,
+                } => {
+                    // Only one thread may consume input reports: the scan takes
+                    // over from the colour-session listener.
+                    stop_key_listener(&mut key_listener);
+                    listener_paused = false;
+                    if scan_thread_running(&scan_join) || pending_scan.is_some() {
+                        let _ = tx.send(Event {
+                            model: Model::K95Platinum,
+                            ok: false,
+                            message:
+                                "G-key scan: already running; press STOP before starting a new one."
+                                    .into(),
+                            applied: None,
+                            k95_active: None,
+                            k95_color: None,
+                            // Nothing started or stopped here, so leave the window's
+                            // active state untouched (a remap may still be running).
+                            gkey: None,
+                            readback: None,
+                        });
+                        return Dispatch::Continue;
                     }
+                    // Reap a scan that failed and exited on its own; its handles
+                    // must be joined and its mode switch given the settle time
+                    // before this retry enters software mode. The wait itself is
+                    // serviced by the poll loop, never slept here.
+                    let had_scan = reap_finished_scan(&mut scan_stop, &mut scan_join)
+                        || scan_stop.is_some()
+                        || scan_join.is_some();
+                    let not_before = if had_scan {
+                        Instant::now() + SCAN_SETTLE
+                    } else {
+                        Instant::now()
+                    };
+                    let stop = Arc::new(AtomicBool::new(false));
+                    pending_scan = Some(PendingScan {
+                        not_before,
+                        launch: ScanLaunch {
+                            control_path,
+                            candidates,
+                            stop,
+                            signal: Arc::clone(&signal),
+                            profile_signal: Arc::clone(&profile_signal),
+                            actions: None,
+                            heartbeat,
+                        },
+                    });
                 }
-                if let Some(usage) = unsupported {
-                    let _ = tx.send(Event {
+                Command::K95ScanStop => {
+                    listener_paused = false;
+                    // A newer stop command wins over a queued start.
+                    pending_scan = None;
+                    request_scan_stop(&mut scan_stop);
+                }
+                Command::K95RemapStart {
+                    control_path,
+                    candidates,
+                    actions,
+                    heartbeat,
+                } => {
+                    // A new map replaces whatever is running. The scan thread takes
+                    // over reading from the colour-session listener.
+                    stop_key_listener(&mut key_listener);
+                    listener_paused = false;
+                    // A new map replaces whatever is running. Ask the old scan to
+                    // stop and queue the replacement; the poll loop reaps the old
+                    // thread and waits out SCAN_SETTLE without parking the writer
+                    // in a sleep or a join.
+                    let had_old = scan_stop.is_some() || scan_join.is_some();
+                    request_scan_stop(&mut scan_stop);
+                    let not_before = if had_old {
+                        Instant::now() + SCAN_SETTLE
+                    } else {
+                        Instant::now()
+                    };
+                    if !peripheral_host::input::is_trusted() {
+                        let _ = tx.send(Event {
+                            model: Model::K95Platinum,
+                            ok: false,
+                            message: "G-key remap: needs Accessibility permission for this app \
+                                  (System Settings > Privacy & Security > Accessibility)."
+                                .into(),
+                            applied: None,
+                            k95_active: None,
+                            k95_color: None,
+                            gkey: Some(GkeyState::RemapFailed),
+                            readback: None,
+                        });
+                        return Dispatch::Continue;
+                    }
+                    let mut unsupported = None;
+                    for usage in actions.iter().flat_map(|action| match action {
+                        GAction::Key { usage } | GAction::Chord { usage, .. } => vec![*usage],
+                        GAction::Sequence { steps } => {
+                            steps.iter().map(|step| step.usage).collect()
+                        }
+                        GAction::Text { .. } => Vec::new(),
+                    }) {
+                        if peripheral_host::input::keycode_for_usage(usage).is_none() {
+                            unsupported = Some(usage);
+                            break;
+                        }
+                    }
+                    if let Some(usage) = unsupported {
+                        let _ = tx.send(Event {
                         model: Model::K95Platinum,
                         ok: false,
                         message: format!(
@@ -1684,196 +1997,291 @@ fn run(
                         gkey: Some(GkeyState::RemapFailed),
                         readback: None,
                     });
-                    continue;
+                        return Dispatch::Continue;
+                    }
+                    let stop = Arc::new(AtomicBool::new(false));
+                    pending_scan = Some(PendingScan {
+                        not_before,
+                        launch: ScanLaunch {
+                            control_path,
+                            candidates,
+                            stop,
+                            signal: Arc::clone(&signal),
+                            profile_signal: Arc::clone(&profile_signal),
+                            actions: Some(actions),
+                            heartbeat,
+                        },
+                    });
                 }
-                settle_before_scan(&mut scan_settle_until);
-                let stop = Arc::new(AtomicBool::new(false));
-                scan_stop = Some(Arc::clone(&stop));
-                scan_join = Some(spawn_scan(
-                    Arc::clone(&factory),
-                    ScanLaunch {
-                        control_path,
-                        candidates,
-                        stop,
-                        signal: Arc::clone(&signal),
-                        profile_signal: Arc::clone(&profile_signal),
-                        actions: Some(actions),
-                        heartbeat,
-                    },
-                    tx.clone(),
-                ));
-            }
-            Command::K95RemapStop => {
-                listener_paused = false;
-                if stop_scan(&mut scan_stop, &mut scan_join) {
-                    scan_settle_until = Some(Instant::now() + SCAN_SETTLE);
+                Command::K95RemapStop => {
+                    listener_paused = false;
+                    pending_scan = None;
+                    request_scan_stop(&mut scan_stop);
                 }
-            }
-            Command::K95Color {
-                path,
-                color,
-                candidates,
-            } => {
-                // A colour command is the explicit start of a lighting session,
-                // so it resumes a listener paused by K95LightingSettle.
-                listener_paused = false;
-                if k95_transport.is_none() {
-                    match factory(&path) {
-                        Ok(transport) => k95_transport = Some(transport),
-                        Err(error) => {
+                Command::K95Color {
+                    path,
+                    color,
+                    candidates,
+                } => {
+                    // A colour command is the explicit start of a lighting session,
+                    // so it resumes a listener paused by K95LightingSettle and
+                    // retries a listener that could not read.
+                    listener_paused = false;
+                    listener_unreadable = false;
+                    // A new path means a replug or a different collection. Reopen
+                    // and re-claim lighting: the old handle's claim cannot be
+                    // trusted, because the burst would otherwise go to a dead
+                    // handle and the session would look live.
+                    let mut reopened = false;
+                    if k95_transport.is_none() || k95_control_path.as_deref() != Some(path.as_str())
+                    {
+                        match factory(&path) {
+                            Ok(transport) => {
+                                k95_transport = Some(transport);
+                                k95_control_path = Some(path.clone());
+                                reopened = true;
+                            }
+                            Err(error) => {
+                                brightness = None;
+                                stop_key_listener(&mut key_listener);
+                                signal.clear();
+                                let claimed = lighting_owned.is_some();
+                                let message = if claimed {
+                                    format!(
+                                        "could not open the keyboard: {error}; the keyboard may \
+                                     still be in software lighting; replug it or run \
+                                     `periferal k95-leave --yes`."
+                                    )
+                                } else {
+                                    format!("could not open the keyboard: {error}")
+                                };
+                                let _ = tx.send(Event {
+                                    model: Model::K95Platinum,
+                                    ok: false,
+                                    message,
+                                    applied: None,
+                                    k95_active: Some(claimed),
+                                    k95_color: None,
+                                    gkey: None,
+                                    readback: None,
+                                });
+                                return Dispatch::Continue;
+                            }
+                        }
+                    }
+                    if reopened {
+                        // Ownership cannot survive a transport change; the next
+                        // successful apply re-claims it with the full plan.
+                        lighting_owned = None;
+                    }
+                    let fresh = brightness.is_none();
+                    let runtime = brightness.get_or_insert_with(|| {
+                        BrightnessRuntime::new(color, candidates.clone(), path.clone())
+                    });
+                    if !fresh {
+                        // Apply keeps the owner's brightness step; only the colour
+                        // it will be scaled from changes.
+                        runtime.controller.set_base(color);
+                        runtime.control_path = path.clone();
+                    }
+                    runtime.candidates = candidates;
+                    if fresh {
+                        // A fresh session starts at 100%, and no press from before
+                        // this session may advance it.
+                        signal.clear();
+                    }
+                    let sent = runtime.controller.sent_color();
+                    let level = runtime.controller.level();
+                    if runtime.candidates.is_empty() {
+                        log_scan(
+                            "K95 keys: no readable collection for the brightness key; \
+                         add one with Input Monitoring and re-apply the colour",
+                        );
+                    }
+                    // Only re-enter software mode when the session does not already
+                    // own the LEDs; a profile cycle must not rewrite the routing
+                    // table or pay the entry delay again.
+                    let mode = if lighting_owned.is_some() {
+                        ApplyMode::Recolor
+                    } else {
+                        ApplyMode::ClaimLighting
+                    };
+                    let outcome = {
+                        let transport = k95_transport.as_mut().expect("transport just ensured");
+                        let claim = signal.claim_led_write();
+                        let outcome = apply_k95(transport.as_mut(), sent, mode);
+                        drop(claim);
+                        outcome
+                    };
+                    let commit_written = outcome.commit_written(mode);
+                    let event = match outcome {
+                        ApplyOutcome::Applied => {
+                            lighting_owned = Some(path.clone());
+                            Event {
+                                model: Model::K95Platinum,
+                                ok: true,
+                                message: static_colour_status(color, sent, level),
+                                applied: None,
+                                k95_active: Some(true),
+                                k95_color: Some(color),
+                                gkey: None,
+                                readback: None,
+                            }
+                        }
+                        ApplyOutcome::Failed { failure, exit } => {
+                            let exit_ok = matches!(exit, Some(Ok(_)));
+                            if commit_written && !exit_ok {
+                                // The exit was not accepted: never clear the claim
+                                // on an unsent exit.
+                                lighting_owned = Some(path.clone());
+                            } else {
+                                lighting_owned = None;
+                            }
+                            k95_transport = None;
+                            k95_control_path = None;
                             brightness = None;
                             stop_key_listener(&mut key_listener);
                             signal.clear();
-                            let _ = tx.send(Event {
+                            let exit_text = match exit {
+                                None => "no exit was needed".to_string(),
+                                Some(Ok(_)) => "exit sent".to_string(),
+                                Some(Err(error)) => format!("exit FAILED ({error})"),
+                            };
+                            Event {
                                 model: Model::K95Platinum,
                                 ok: false,
-                                message: format!("could not open the keyboard: {error}"),
+                                message: format!(
+                                    "keyboard write failed at packet {}: {}; {exit_text}.",
+                                    failure.index, failure.message
+                                ),
                                 applied: None,
-                                k95_active: Some(false),
+                                k95_active: Some(lighting_owned.is_some()),
                                 k95_color: None,
                                 gkey: None,
                                 readback: None,
-                            });
-                            continue;
+                            }
                         }
+                    };
+                    let _ = tx.send(event);
+                }
+                Command::K95Stop => {
+                    // Stop the remap first: its heartbeat would otherwise keep the
+                    // badge ACTIVE while the lighting exit kills G-key input, and
+                    // its own exit sequence must not race the lighting exit.
+                    pending_scan = None;
+                    if scan_thread_running(&scan_join) || scan_stop.is_some() {
+                        let _ = stop_scan(&mut scan_stop, &mut scan_join);
                     }
-                }
-                let fresh = brightness.is_none();
-                let runtime = brightness.get_or_insert_with(|| {
-                    BrightnessRuntime::new(color, candidates.clone(), path.clone())
-                });
-                if !fresh {
-                    // Apply keeps the owner's brightness step; only the colour
-                    // it will be scaled from changes.
-                    runtime.controller.set_base(color);
-                    runtime.control_path = path;
-                }
-                runtime.candidates = candidates;
-                if fresh {
-                    // A fresh session starts at 100%, and no press from before
-                    // this session may advance it.
+                    brightness = None;
+                    stop_key_listener(&mut key_listener);
                     signal.clear();
-                }
-                let sent = runtime.controller.sent_color();
-                let level = runtime.controller.level();
-                if runtime.candidates.is_empty() {
-                    log_scan(
-                        "K95 keys: no readable collection for the brightness key; \
-                         add one with Input Monitoring and re-apply the colour",
+                    let exit = exit_owned_lighting(
+                        &mut k95_transport,
+                        &mut lighting_owned,
+                        &factory,
+                        &signal,
                     );
-                }
-                let transport = k95_transport.as_mut().expect("transport just ensured");
-                let event = match apply_k95(transport.as_mut(), sent) {
-                    Ok(()) => Event {
+                    k95_control_path = None;
+                    let _ = tx.send(Event {
                         model: Model::K95Platinum,
-                        ok: true,
-                        message: format!(
-                            "Static colour {} is active. It stays only while this app runs; \
-                             onboard save is not offered. {}.",
-                            color.to_hex(),
-                            level.status()
-                        ),
+                        ok: exit.ok,
+                        message: exit.message(),
                         applied: None,
-                        k95_active: Some(true),
-                        k95_color: Some(color),
+                        k95_active: Some(exit.claim_kept()),
+                        k95_color: None,
                         gkey: None,
                         readback: None,
-                    },
-                    Err(error) => {
-                        k95_transport = None;
-                        brightness = None;
-                        stop_key_listener(&mut key_listener);
-                        signal.clear();
-                        Event {
-                            model: Model::K95Platinum,
-                            ok: false,
-                            message: format!("keyboard write failed: {error}"),
-                            applied: None,
-                            k95_active: Some(false),
-                            k95_color: None,
-                            gkey: None,
-                            readback: None,
-                        }
-                    }
-                };
-                let _ = tx.send(event);
-            }
-            Command::K95Stop => {
-                brightness = None;
-                stop_key_listener(&mut key_listener);
-                signal.clear();
-                let mut message = "No software lighting session was active.".to_string();
-                let mut ok = true;
-                if let Some(mut transport) = k95_transport.take() {
-                    match leave_k95(transport.as_mut()) {
-                        Ok(()) => {
-                            message =
-                                "Sent the exit sequence; onboard lighting should be back.".into()
-                        }
-                        Err(error) => {
-                            ok = false;
-                            message = format!("exit sequence failed: {error}");
-                        }
-                    }
+                    });
                 }
+                Command::K95LightingStatus => {
+                    let (ok, message) =
+                        match key_listener.as_mut().and_then(KeyListener::wait_ready) {
+                            Some(true) => (true, "K95 brightness listener is reading".to_string()),
+                            Some(false) => (
+                                false,
+                                "K95 brightness listener could not open a readable collection"
+                                    .to_string(),
+                            ),
+                            None => (false, "K95 brightness listener is not running".to_string()),
+                        };
+                    let _ = tx.send(Event {
+                        model: Model::K95Platinum,
+                        ok,
+                        message,
+                        applied: None,
+                        k95_active: None,
+                        k95_color: None,
+                        gkey: None,
+                        readback: None,
+                    });
+                }
+                Command::K95LightingSettle => {
+                    let was_running = key_listener.is_some();
+                    stop_key_listener(&mut key_listener);
+                    // Do not let the post-command restart race the settle: the
+                    // listener stays down until the next colour or scan command.
+                    listener_paused = true;
+                    let _ = tx.send(Event {
+                        model: Model::K95Platinum,
+                        ok: true,
+                        message: if was_running {
+                            "K95 brightness listener joined".to_string()
+                        } else {
+                            "K95 brightness listener was not running".to_string()
+                        },
+                        applied: None,
+                        k95_active: None,
+                        k95_color: None,
+                        gkey: None,
+                        readback: None,
+                    });
+                }
+                Command::Shutdown => {
+                    // The remap must stop before the lighting exit, not after it.
+                    stop_key_listener(&mut key_listener);
+                    pending_scan = None;
+                    if scan_thread_running(&scan_join) || scan_stop.is_some() {
+                        stop_scan(&mut scan_stop, &mut scan_join);
+                    }
+                    let _ = exit_owned_lighting(
+                        &mut k95_transport,
+                        &mut lighting_owned,
+                        &factory,
+                        &signal,
+                    );
+                    return Dispatch::Break;
+                }
+            }
+            Dispatch::Continue
+        }));
+        match outcome {
+            Ok(Dispatch::Continue) => {}
+            Ok(Dispatch::Break) => break,
+            Err(payload) => {
+                // A panicking command must still hand the keyboard back. The
+                // worker is not reusable after this: report a terminal event
+                // and end the loop so Shutdown can join it.
+                let reason = panic_message(payload.as_ref());
+                log_scan(&format!("device worker: command panicked: {reason}"));
+                let exit =
+                    exit_owned_lighting(&mut k95_transport, &mut lighting_owned, &factory, &signal);
+                let message = if exit.claimed {
+                    format!("device worker command failed: {reason}; {}", exit.message())
+                } else {
+                    format!(
+                        "device worker command failed: {reason}; no lighting session was active"
+                    )
+                };
                 let _ = tx.send(Event {
                     model: Model::K95Platinum,
-                    ok,
+                    ok: false,
                     message,
                     applied: None,
-                    k95_active: Some(false),
+                    k95_active: Some(exit.claim_kept()),
                     k95_color: None,
                     gkey: None,
                     readback: None,
                 });
-            }
-            Command::K95LightingStatus => {
-                let (ok, message) = match key_listener.as_mut().and_then(KeyListener::wait_ready) {
-                    Some(true) => (true, "K95 brightness listener is reading".to_string()),
-                    Some(false) => (
-                        false,
-                        "K95 brightness listener could not open a readable collection".to_string(),
-                    ),
-                    None => (false, "K95 brightness listener is not running".to_string()),
-                };
-                let _ = tx.send(Event {
-                    model: Model::K95Platinum,
-                    ok,
-                    message,
-                    applied: None,
-                    k95_active: None,
-                    k95_color: None,
-                    gkey: None,
-                    readback: None,
-                });
-            }
-            Command::K95LightingSettle => {
-                let was_running = key_listener.is_some();
-                stop_key_listener(&mut key_listener);
-                // Do not let the post-command restart race the settle: the
-                // listener stays down until the next colour or scan command.
-                listener_paused = true;
-                let _ = tx.send(Event {
-                    model: Model::K95Platinum,
-                    ok: true,
-                    message: if was_running {
-                        "K95 brightness listener joined".to_string()
-                    } else {
-                        "K95 brightness listener was not running".to_string()
-                    },
-                    applied: None,
-                    k95_active: None,
-                    k95_color: None,
-                    gkey: None,
-                    readback: None,
-                });
-            }
-            Command::Shutdown => {
-                stop_key_listener(&mut key_listener);
-                stop_scan(&mut scan_stop, &mut scan_join);
-                if let Some(mut transport) = k95_transport.take() {
-                    let _ = leave_k95(transport.as_mut());
-                }
                 break;
             }
         }
@@ -1892,14 +2300,25 @@ fn run(
         if brightness.is_none() {
             stop_key_listener(&mut key_listener);
         }
-        ensure_key_listener(
+        service_pending_scan(
+            &mut pending_scan,
+            &mut scan_stop,
+            &mut scan_join,
+            &factory,
+            &tx,
+        );
+        listener_unreadable = maintain_key_listener(
             &mut key_listener,
             &brightness,
             scan_thread_running(&scan_join),
             listener_paused,
-            &factory,
-            &signal,
-            &profile_signal,
+            &ListenerWiring {
+                factory: &factory,
+                signal: &signal,
+                profile_signal: &profile_signal,
+                tx: &tx,
+            },
+            listener_unreadable,
         );
     }
 
@@ -1907,9 +2326,7 @@ fn run(
     // scan thread (and the keyboard in software mode) behind.
     stop_key_listener(&mut key_listener);
     stop_scan(&mut scan_stop, &mut scan_join);
-    if let Some(mut transport) = k95_transport.take() {
-        let _ = leave_k95(transport.as_mut());
-    }
+    let _ = exit_owned_lighting(&mut k95_transport, &mut lighting_owned, &factory, &signal);
 }
 
 /// True while the scan thread is still alive. A scan that failed on its own
@@ -1938,15 +2355,56 @@ fn stop_scan(
     stopped
 }
 
-/// Wait out the settle time left by a scan that was just joined. A no-op when
-/// enough time already passed (or no scan has run yet).
-fn settle_before_scan(scan_settle_until: &mut Option<Instant>) {
-    if let Some(deadline) = scan_settle_until.take() {
-        let now = Instant::now();
-        if deadline > now {
-            std::thread::sleep(deadline.duration_since(now));
+/// Ask the scan thread to stop without joining it on the worker thread.
+fn request_scan_stop(scan_stop: &mut Option<Arc<AtomicBool>>) -> bool {
+    match scan_stop.as_ref() {
+        Some(stop) => {
+            stop.store(true, Ordering::SeqCst);
+            true
         }
+        None => false,
     }
+}
+
+/// Reap a scan thread that has already finished. `join` on a finished thread is
+/// instantaneous, so this never parks the writer.
+fn reap_finished_scan(
+    scan_stop: &mut Option<Arc<AtomicBool>>,
+    scan_join: &mut Option<std::thread::JoinHandle<()>>,
+) -> bool {
+    if scan_join.as_ref().is_none_or(|join| !join.is_finished()) {
+        return false;
+    }
+    scan_stop.take();
+    if let Some(join) = scan_join.take() {
+        let _ = join.join();
+    }
+    true
+}
+
+/// Start a queued scan once the previous thread is reaped and the mode-settle
+/// deadline has passed. Called from the poll loop, so no sleep or join blocks
+/// the writer.
+fn service_pending_scan(
+    pending: &mut Option<PendingScan>,
+    scan_stop: &mut Option<Arc<AtomicBool>>,
+    scan_join: &mut Option<std::thread::JoinHandle<()>>,
+    factory: &TransportFactory,
+    tx: &Sender<Event>,
+) {
+    reap_finished_scan(scan_stop, scan_join);
+    let Some(queued) = pending.as_ref() else {
+        return;
+    };
+    if scan_join.is_some() || scan_stop.is_some() {
+        return;
+    }
+    if Instant::now() < queued.not_before {
+        return;
+    }
+    let queued = pending.take().expect("checked above");
+    *scan_stop = Some(Arc::clone(&queued.launch.stop));
+    *scan_join = Some(spawn_scan(Arc::clone(factory), queued.launch, tx.clone()));
 }
 
 fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> Event {
@@ -2296,6 +2754,12 @@ struct ScanLaunch {
     heartbeat: Arc<RemapHeartbeat>,
 }
 
+/// A scan start waiting for the previous thread and the settle deadline.
+struct PendingScan {
+    not_before: Instant,
+    launch: ScanLaunch,
+}
+
 fn spawn_scan(
     factory: TransportFactory,
     launch: ScanLaunch,
@@ -2376,7 +2840,12 @@ fn scan_entry_plan() -> Vec<Report> {
 
 /// Enter software input mode one write at a time and log every step: a
 /// half-programmed keyboard must never look like total silence again.
-fn enter_software_mode(control: &mut dyn Transport, label: &str) -> bool {
+fn enter_software_mode(
+    control: &mut dyn Transport,
+    label: &str,
+    signal: Option<&Arc<BrightnessSignal>>,
+) -> bool {
+    let _claim = signal.map(|signal| signal.claim_led_write());
     let enter = scan_entry_plan();
     for (index, report) in enter.iter().enumerate() {
         let command = report.payload.first().copied().unwrap_or(0);
@@ -2400,12 +2869,19 @@ fn enter_software_mode(control: &mut dyn Transport, label: &str) -> bool {
     true
 }
 
-/// Best-effort return to hardware input and lighting mode. The exit sequence
-/// restores hardware lighting first, then hands key routing back. Failures are
-/// logged rather than fatal: the session is already ending and the log must
-/// show what happened.
-fn leave_software_mode(control: &mut dyn Transport, label: &str) {
-    for (index, report) in k95::encode_leave_software_mode().iter().enumerate() {
+/// Best-effort return to hardware input mode for a scan/remap.
+///
+/// This sends only the two `07 04 01` routing packets. The scan never claimed
+/// lighting, so it must not send `07 05 01` and hand the LEDs back to the
+/// keyboard while a colour session is still live (P0-3). Failures are logged
+/// rather than fatal: the session is already ending.
+fn leave_software_mode(
+    control: &mut dyn Transport,
+    label: &str,
+    signal: Option<&Arc<BrightnessSignal>>,
+) {
+    let _claim = signal.map(|signal| signal.claim_led_write());
+    for (index, report) in k95::encode_leave_software_input().iter().enumerate() {
         if let Err(error) = control.write(report) {
             log_scan(&format!(
                 "G-key {label}: hardware-mode write {} failed: {error}",
@@ -2416,26 +2892,39 @@ fn leave_software_mode(control: &mut dyn Transport, label: &str) {
     }
 }
 
+/// Outcome of one candidate open attempt loop.
+enum CandidateOpen {
+    Opened(Box<dyn Transport>),
+    /// A replacement scan took over; stop retrying rather than sleeping.
+    Stopped,
+    Failed(TransportError),
+}
+
 /// Open one candidate transport, retrying briefly so a just-closed shared
-/// collection can settle before the replacement scan claims it again.
+/// collection can settle before the replacement scan claims it again. The stop
+/// flag aborts the retry loop, so a replacement never waits out the backoff.
 fn open_candidate(
     factory: &TransportFactory,
     path: &str,
     scan_label: &str,
     candidate_label: &str,
+    stop: &AtomicBool,
     log: &mut dyn FnMut(&str),
-) -> Result<Box<dyn Transport>, TransportError> {
+) -> CandidateOpen {
     log(&format!(
         "G-key {scan_label}: opening candidate transport {path} ({candidate_label})"
     ));
     let mut last_error = None;
     for attempt in 1..=CANDIDATE_OPEN_ATTEMPTS {
+        if stop.load(Ordering::SeqCst) {
+            return CandidateOpen::Stopped;
+        }
         match factory(path) {
             Ok(transport) => {
                 log(&format!(
                     "G-key {scan_label}: candidate transport opened (attempt {attempt}/{CANDIDATE_OPEN_ATTEMPTS})"
                 ));
-                return Ok(transport);
+                return CandidateOpen::Opened(transport);
             }
             Err(error) => {
                 log(&format!(
@@ -2448,8 +2937,11 @@ fn open_candidate(
             }
         }
     }
-    Err(last_error
-        .unwrap_or_else(|| TransportError::Io("the candidate open never produced a result".into())))
+    CandidateOpen::Failed(
+        last_error.unwrap_or_else(|| {
+            TransportError::Io("the candidate open never produced a result".into())
+        }),
+    )
 }
 
 /// A candidate transport the scan committed to. The commit is by successful
@@ -2509,8 +3001,8 @@ fn probe_candidates(
             index + 1,
             candidates.len()
         ));
-        match open_candidate(factory, path, scan_label, label, log) {
-            Ok(transport) => {
+        match open_candidate(factory, path, scan_label, label, stop, log) {
+            CandidateOpen::Opened(transport) => {
                 if *declares_report {
                     // An open collection that its own descriptor proves carries
                     // report 0x03 is the answer; silence is expected while idle.
@@ -2529,7 +3021,8 @@ fn probe_candidates(
                     });
                 }
             }
-            Err(error) => {
+            CandidateOpen::Stopped => return Err(ProbeFailure::Stopped),
+            CandidateOpen::Failed(error) => {
                 if *declares_report && error == TransportError::AccessDenied {
                     denied_declaring += 1;
                 }
@@ -2835,8 +3328,8 @@ fn scan_gkeys(session: ScanSession<'_>) {
     let mut probed: Option<ProbedTransport> = None;
     for attempt in 1..=ENTER_ATTEMPTS {
         heartbeat.beat();
-        if !enter_software_mode(control.as_mut(), label) {
-            leave_software_mode(control.as_mut(), label);
+        if !enter_software_mode(control.as_mut(), label, signal) {
+            leave_software_mode(control.as_mut(), label, signal);
             let message =
                 format!("G-key {label}: could not enter software input mode; see the scan log.");
             log_scan(&message);
@@ -2877,7 +3370,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
                     "G-key {label}: stopped while probing candidate transports"
                 ));
                 heartbeat.record_exit(format!("G-key {label}: stopped while probing"));
-                leave_software_mode(control.as_mut(), label);
+                leave_software_mode(control.as_mut(), label, signal);
                 log_scan(STOPPED_MESSAGE);
                 let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
                 return;
@@ -2887,7 +3380,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
                 // mode entry cannot make macOS grant Input Monitoring between
                 // two attempts. Report the distinct state immediately so the
                 // window can name the grant and open its pane.
-                leave_software_mode(control.as_mut(), label);
+                leave_software_mode(control.as_mut(), label, signal);
                 let message = format!("G-key {label}: {reasons}");
                 log_scan(&message);
                 heartbeat.record_exit(format!("G-key {label}: Input Monitoring required"));
@@ -2900,10 +3393,10 @@ fn scan_gkeys(session: ScanSession<'_>) {
                     log_scan(&format!(
                         "G-key {label}: {reasons}; retrying the software-mode enter sequence once"
                     ));
-                    leave_software_mode(control.as_mut(), label);
+                    leave_software_mode(control.as_mut(), label, signal);
                     std::thread::sleep(SCAN_SETTLE);
                 } else {
-                    leave_software_mode(control.as_mut(), label);
+                    leave_software_mode(control.as_mut(), label, signal);
                     let message = format!("G-key {label}: {reasons}");
                     log_scan(&message);
                     heartbeat.record_exit(format!("G-key {label}: no candidate transport"));
@@ -2990,19 +3483,32 @@ fn scan_gkeys(session: ScanSession<'_>) {
                 // The identification harness runs on every report, including
                 // ordinary `0x01` keyboard traffic, so the owner can find the
                 // brightness key without hardware guesswork.
+                let decoded_at = Instant::now();
                 for event in key_harness.observe(&buffer[..count]) {
-                    log_key_event(&event);
+                    // Signal first, log second: the hot path must not block on
+                    // a stderr pipe before the press is counted.
                     match event.role() {
                         Some(KeyRole::Brightness) => {
-                            log_scan(&format!("G-key {label}: {}", event.describe()));
                             if let Some(signal) = signal {
-                                signal.press();
+                                signal.press_at(
+                                    decoded_at,
+                                    event
+                                        .press_identity()
+                                        .expect("a brightness event has an identity"),
+                                );
+                            }
+                            if k95_debug_enabled() && key_harness.allow_log(&event) {
+                                log_key_event(&event);
+                                log_scan(&format!("G-key {label}: {}", event.describe()));
                             }
                         }
                         Some(KeyRole::Profile) => {
-                            log_scan(&format!("G-key {label}: {}", event.describe()));
                             if let Some(profile_signal) = profile_signal {
                                 profile_signal.press();
+                            }
+                            if k95_debug_enabled() && key_harness.allow_log(&event) {
+                                log_key_event(&event);
+                                log_scan(&format!("G-key {label}: {}", event.describe()));
                             }
                         }
                         None => {}
@@ -3045,7 +3551,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
         }
     }
 
-    leave_software_mode(control.as_mut(), label);
+    leave_software_mode(control.as_mut(), label, signal);
     if remap {
         release_held(&mut state, actions.as_ref(), sink);
     }
@@ -3349,73 +3855,341 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
     }
 }
 
-fn apply_k95(transport: &mut dyn Transport, color: Rgb) -> Result<(), String> {
-    apply_k95_with(transport, color, &std::thread::sleep)
+/// How one static-colour apply relates to the live lighting session.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ApplyMode {
+    /// Claim software lighting: the 8-packet entry plus the 12 colour packets.
+    ClaimLighting,
+    /// The session already owns lighting: re-send only the 12 colour packets.
+    Recolor,
+}
+
+impl ApplyMode {
+    fn plan(self, color: Rgb) -> Vec<Report> {
+        match self {
+            Self::ClaimLighting => k95::encode_static_color_plan(color),
+            Self::Recolor => k95::encode_static_color(color),
+        }
+    }
+
+    fn plan_name(self) -> &'static str {
+        match self {
+            Self::ClaimLighting => "static-colour plan",
+            Self::Recolor => "static-colour re-send",
+        }
+    }
+}
+
+/// One output report that a burst could not write, plus how far it got.
+#[derive(Clone, Debug)]
+struct PacketWriteError {
+    index: usize,
+    message: String,
+    /// The reports written before the failure.
+    writes: BurstWrites,
+}
+
+impl std::fmt::Display for PacketWriteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "packet {}: {}", self.index, self.message)
+    }
+}
+
+/// What an apply did. A failure carries whether the exit sequence was tried and
+/// how it went, so the worker can keep the lighting claim when it was not
+/// accepted.
+#[derive(Clone, Debug)]
+enum ApplyOutcome {
+    Applied,
+    Failed {
+        failure: PacketWriteError,
+        /// `None` when no exit was needed; `Some(Ok)` only when every exit
+        /// packet was accepted.
+        exit: Option<Result<BurstWrites, PacketWriteError>>,
+    },
+}
+
+impl ApplyOutcome {
+    /// Whether the `07 05 02` commit was accepted, which is what makes the
+    /// host the owner of the LEDs.
+    fn commit_written(&self, mode: ApplyMode) -> bool {
+        match (mode, self) {
+            (ApplyMode::Recolor, _) => true,
+            (ApplyMode::ClaimLighting, Self::Applied) => true,
+            (ApplyMode::ClaimLighting, Self::Failed { failure, .. }) => {
+                failure.index > k95::STATIC_COLOR_COMMIT_INDEX
+            }
+        }
+    }
+}
+
+fn apply_k95(transport: &mut dyn Transport, color: Rgb, mode: ApplyMode) -> ApplyOutcome {
+    apply_k95_with(transport, color, mode, &std::thread::sleep)
 }
 
 /// [`apply_k95`] with an injectable sleep, so a test can prove the deliberate
-/// path still paces every packet with [`k95::COMMAND_GAP`].
+/// path still paces the mode transitions with [`k95::MODE_GAP`] and everything
+/// else with [`k95::COMMAND_GAP`].
 fn apply_k95_with(
     transport: &mut dyn Transport,
     color: Rgb,
+    mode: ApplyMode,
     sleep: &dyn Fn(Duration),
-) -> Result<(), String> {
-    let mut packets = k95::encode_enter_software_mode();
-    packets.extend(k95::encode_static_color(color));
-    write_packets_with(
-        transport,
-        &packets,
-        BurstTiming::command(k95::COMMAND_GAP),
-        sleep,
-    )
-    .map(|_| ())
+) -> ApplyOutcome {
+    let packets = mode.plan(color);
+    match write_packets_with(transport, &packets, BurstTiming::apply_plan(), sleep) {
+        Ok(writes) => {
+            log_apply_line(mode, color, &writes, None);
+            ApplyOutcome::Applied
+        }
+        Err(failure) => {
+            // Packet 0 failing in the entry mode means software mode was never
+            // entered, so there is nothing to undo. Every later failure left
+            // software input or lighting latched: hand lighting back on the
+            // same transport before the caller drops it.
+            let needs_exit = match mode {
+                ApplyMode::ClaimLighting => failure.index > 0,
+                ApplyMode::Recolor => true,
+            };
+            let exit = needs_exit.then(|| leave_k95_with(transport, sleep));
+            log_apply_line(mode, color, &failure.writes, Some((&failure, &exit)));
+            ApplyOutcome::Failed { failure, exit }
+        }
+    }
+}
+
+/// One `log_scan` line per apply: plan, packet count, colour and timing, plus
+/// the failing packet and whether an exit was attempted when it failed.
+fn log_apply_line(
+    mode: ApplyMode,
+    color: Rgb,
+    writes: &BurstWrites,
+    failure: Option<(
+        &PacketWriteError,
+        &Option<Result<BurstWrites, PacketWriteError>>,
+    )>,
+) {
+    let mut line = format!(
+        "K95 apply: plan {}, packets {}, colour {}, write {}ms (min {}, avg {}, max {} per report)",
+        mode.plan_name(),
+        writes.packets,
+        color.to_hex(),
+        writes.report_total.as_millis(),
+        writes.report_min.as_millis(),
+        writes.average_report().as_millis(),
+        writes.report_max.as_millis()
+    );
+    if let Some((failure, exit)) = failure {
+        let exit = match exit {
+            None => "exit not needed".to_string(),
+            Some(Ok(exit_writes)) => format!("exit sent ({} packets)", exit_writes.packets),
+            Some(Err(error)) => format!("exit FAILED ({error})"),
+        };
+        line.push_str(&format!(
+            "; packet {} failed: {}; {exit}",
+            failure.index, failure.message
+        ));
+    }
+    log_scan(&line);
 }
 
 fn leave_k95(transport: &mut dyn Transport) -> Result<(), String> {
-    write_packets(transport, &k95::encode_leave_software_mode(), k95::MODE_GAP).map(|_| ())
+    leave_k95_with(transport, &std::thread::sleep)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
-fn write_packets(
+/// Write the three-packet exit sequence, logging it as one line. `Ok` means
+/// every packet was accepted.
+fn leave_k95_with(
     transport: &mut dyn Transport,
-    packets: &[Report],
-    gap: Duration,
-) -> Result<BurstWrites, String> {
-    write_packets_with(
+    sleep: &dyn Fn(Duration),
+) -> Result<BurstWrites, PacketWriteError> {
+    let packets = k95::encode_leave_software_mode();
+    match write_packets_with(
         transport,
-        packets,
-        BurstTiming::command(gap),
-        &std::thread::sleep,
-    )
+        &packets,
+        BurstTiming::command(k95::MODE_GAP),
+        sleep,
+    ) {
+        Ok(writes) => {
+            log_scan(&format!(
+                "K95 exit: plan software-mode-exit, packets {}, write {}ms \
+                 (min {}, avg {}, max {} per report)",
+                writes.packets,
+                writes.report_total.as_millis(),
+                writes.report_min.as_millis(),
+                writes.average_report().as_millis(),
+                writes.report_max.as_millis()
+            ));
+            Ok(writes)
+        }
+        Err(error) => {
+            log_scan(&format!(
+                "K95 exit: plan software-mode-exit, packets {}, packet {} failed: {}",
+                error.writes.packets, error.index, error.message
+            ));
+            Err(error)
+        }
+    }
 }
 
 /// Write `packets` in order, sleeping between them and once after the burst.
 ///
-/// Returns what the burst cost, measured per output report. The packet bytes
-/// and their order are the caller's; only the pacing lives here. `sleep` is
-/// injected so tests can assert the exact durations. A zero gap or settle is
-/// skipped rather than sleeping for zero: the brightness path must not enter
-/// the timer at all.
+/// Returns what the burst cost, measured per output report, or the failing
+/// packet index. The packet bytes and their order are the caller's; only the
+/// pacing lives here. `sleep` is injected so tests can assert the exact
+/// durations. A zero gap or settle is skipped rather than sleeping for zero:
+/// the brightness path must not enter the timer at all.
 fn write_packets_with(
     transport: &mut dyn Transport,
     packets: &[Report],
     timing: BurstTiming,
     sleep: &dyn Fn(Duration),
-) -> Result<BurstWrites, String> {
+) -> Result<BurstWrites, PacketWriteError> {
     let mut writes = BurstWrites::default();
     for (index, packet) in packets.iter().enumerate() {
         let started = Instant::now();
-        transport
-            .write(packet)
-            .map_err(|error| format!("packet {index}: {error}"))?;
+        transport.write(packet).map_err(|error| PacketWriteError {
+            index,
+            message: error.to_string(),
+            writes,
+        })?;
         writes.record(started.elapsed());
-        if index + 1 < packets.len() && !timing.gap.is_zero() {
-            sleep(timing.gap);
+        if index + 1 < packets.len() {
+            let gap = timing.gap_after(index);
+            if !gap.is_zero() {
+                sleep(gap);
+            }
         }
     }
     if !packets.is_empty() && !timing.settle_after.is_zero() {
         sleep(timing.settle_after);
     }
     Ok(writes)
+}
+
+/// The status line for a successful apply, naming the colour the device
+/// actually received when the owner's brightness step scaled it.
+fn static_colour_status(original: Rgb, sent: Rgb, level: BrightnessLevel) -> String {
+    const SUFFIX: &str = "It stays only while this app runs; onboard save is not offered.";
+    if level == BrightnessLevel::Full {
+        format!(
+            "Static colour {} is active. {SUFFIX} {}.",
+            original.to_hex(),
+            level.status()
+        )
+    } else {
+        format!(
+            "Static colour {} ({}% of {}) is active. {SUFFIX} {}.",
+            sent.to_hex(),
+            level.percent(),
+            original.to_hex(),
+            level.status()
+        )
+    }
+}
+
+/// What a lighting exit attempt did. `claimed` is the ownership claim, not the
+/// handle: a failed reopen or a refused packet keeps it set.
+#[derive(Clone, Debug, Default)]
+struct LightingExit {
+    claimed: bool,
+    ok: bool,
+    error: Option<String>,
+}
+
+impl LightingExit {
+    /// Whether the host still owes the keyboard an exit sequence.
+    fn claim_kept(&self) -> bool {
+        self.claimed && !self.ok
+    }
+
+    fn message(&self) -> String {
+        if !self.claimed {
+            return "No software lighting session was active.".to_string();
+        }
+        if self.ok {
+            return "Sent the exit sequence; onboard lighting should be back.".to_string();
+        }
+        let detail = self.error.as_deref().unwrap_or("unknown error");
+        format!(
+            "exit sequence failed: {detail}; the keyboard may still be in software lighting; \
+             replug it or run `periferal k95-leave --yes`."
+        )
+    }
+}
+
+/// Send the exit sequence for a lighting session the worker owns.
+///
+/// A lost handle is reopened from the owned path, because the claim outlives
+/// the transport. The claim is cleared only when every exit packet was
+/// accepted; a failed reopen or write keeps it, so a later Stop can retry and
+/// the window can keep offering STOP.
+fn exit_owned_lighting(
+    transport: &mut Option<Box<dyn Transport>>,
+    lighting_owned: &mut Option<String>,
+    factory: &TransportFactory,
+    signal: &BrightnessSignal,
+) -> LightingExit {
+    let Some(path) = lighting_owned.clone() else {
+        // No claim: drop any handle rather than writing an exit nobody owns.
+        *transport = None;
+        return LightingExit {
+            claimed: false,
+            ok: true,
+            error: None,
+        };
+    };
+    if transport.is_none() {
+        match factory(&path) {
+            Ok(opened) => {
+                *transport = Some(opened);
+                log_scan(&format!(
+                    "K95 exit: reopened the owned control collection {path}"
+                ));
+            }
+            Err(error) => {
+                log_scan(&format!(
+                    "K95 exit: could not reopen the owned control collection {path}: {error}"
+                ));
+                return LightingExit {
+                    claimed: true,
+                    ok: false,
+                    error: Some(format!(
+                        "could not reopen the control collection {path}: {error}"
+                    )),
+                };
+            }
+        }
+    }
+    let written = {
+        let claim = signal.claim_led_write();
+        let written = leave_k95(
+            transport
+                .as_mut()
+                .expect("the transport exists or was reopened above")
+                .as_mut(),
+        );
+        drop(claim);
+        written
+    };
+    *transport = None;
+    match written {
+        Ok(()) => {
+            *lighting_owned = None;
+            LightingExit {
+                claimed: true,
+                ok: true,
+                error: None,
+            }
+        }
+        Err(error) => LightingExit {
+            claimed: true,
+            ok: false,
+            error: Some(error),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -4799,11 +5573,12 @@ mod tests {
 
         // The keyboard is in software input mode, so a brightness usage arrives
         // as an ordinary 0x01 report even while the host owns the LEDs.
-        device
-            .inputs
-            .lock()
-            .unwrap()
-            .push_back(vec![0x01, 0x00, 0x6f, 0, 0, 0, 0, 0]);
+        // The evidence-backed lighting key is `0x03` bit 71, not a generic
+        // brightness usage.
+        let mut key = vec![0u8; k95::MESSAGE_SIZE];
+        key[0] = crate::gkey::GKEY_REPORT_ID;
+        key[1 + 71 / 8] = 1 << (71 % 8);
+        device.inputs.lock().unwrap().push_back(key);
 
         let brightness = next_event(&events);
         assert!(brightness.ok, "{}", brightness.message);
@@ -5066,7 +5841,7 @@ mod tests {
         let factory: TransportFactory =
             Arc::new(move |_path| Ok(Box::new(probe.clone()) as Box<dyn Transport>));
         let signal = Arc::new(BrightnessSignal::default());
-        signal.begin_led_write();
+        let claim = signal.claim_led_write();
         let mut listener = Some(spawn_key_listener(
             factory,
             vec![ScanCandidate {
@@ -5087,7 +5862,7 @@ mod tests {
             "the key listener must not park on the device while the worker writes"
         );
 
-        signal.end_led_write();
+        drop(claim);
         let deadline = Instant::now() + Duration::from_secs(1);
         while reads.lock().unwrap().is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
@@ -5118,7 +5893,7 @@ mod tests {
         let factory: TransportFactory =
             Arc::new(move |_path| Ok(Box::new(probe.clone()) as Box<dyn Transport>));
         let signal = Arc::new(BrightnessSignal::default());
-        signal.begin_led_write();
+        let claim = signal.claim_led_write();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, events) = std::sync::mpsc::channel();
         let heartbeat = Arc::new(RemapHeartbeat::new());
@@ -5161,7 +5936,7 @@ mod tests {
             "the scan reader must not park on the device while the worker writes"
         );
 
-        signal.end_led_write();
+        drop(claim);
         let deadline = Instant::now() + Duration::from_secs(1);
         while reads.lock().unwrap().is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
@@ -5186,7 +5961,7 @@ mod tests {
     }
 
     #[test]
-    fn the_brightness_write_line_reports_queue_write_and_per_report_times() {
+    fn the_brightness_write_line_reports_report_signal_and_per_report_times() {
         let mut writes = BurstWrites::default();
         // 3 + 6 + 14 + nine 6s = 77 ms over twelve reports, average 6.4 ms.
         for elapsed in [3u64, 6, 14, 6, 6, 6, 6, 6, 6, 6, 6, 6] {
@@ -5195,19 +5970,20 @@ mod tests {
         assert_eq!(writes.average_report().as_millis(), 6);
         assert_eq!(
             brightness_write_log(
+                Some(Duration::from_millis(5)),
                 Some(Duration::from_millis(7)),
                 Duration::from_millis(78),
                 writes
             ),
-            "brightness write: queue 7ms, write 78ms (min 3, avg 6, max 14 per report), \
-             packets 12",
+            "brightness write: report 5ms, signal 7ms, write 78ms (min 3, avg 6, max 14 \
+             per report), packets 12",
             "this line is the evidence the next real press is judged by"
         );
         // A press drained without a stamp still produces the same shape.
         assert_eq!(
-            brightness_write_log(None, Duration::from_millis(1), BurstWrites::default()),
-            "brightness write: queue 0ms, write 1ms (min 0, avg 0, max 0 per report), \
-             packets 0"
+            brightness_write_log(None, None, Duration::from_millis(1), BurstWrites::default()),
+            "brightness write: report 0ms, signal 0ms, write 1ms (min 0, avg 0, max 0 \
+             per report), packets 0"
         );
     }
 
@@ -5270,7 +6046,7 @@ mod tests {
 
         // The diagnostic line this test protects must carry the per-report
         // totals, so the next owner log says whether hidden pacing is gone.
-        let line = brightness_write_log(None, Duration::ZERO, writes);
+        let line = brightness_write_log(None, None, Duration::ZERO, writes);
         assert!(
             line.contains(" per report), packets 12"),
             "the burst log must include per-report totals: {line}"
@@ -5283,7 +6059,7 @@ mod tests {
     }
 
     #[test]
-    fn the_deliberate_apply_still_paces_with_the_command_gap() {
+    fn the_deliberate_apply_paces_mode_transitions_with_the_mode_gap() {
         let color = Rgb::new(10, 20, 30);
         let recorder = Recorder::default();
         let mut transport = recorder.clone();
@@ -5291,21 +6067,40 @@ mod tests {
         let recorded = Arc::clone(&sleeps);
         let sleep = move |duration: Duration| recorded.lock().unwrap().push(duration);
 
-        apply_k95_with(&mut transport, color, &sleep).expect("the recorder accepts apply");
+        assert!(
+            matches!(
+                apply_k95_with(&mut transport, color, ApplyMode::ClaimLighting, &sleep),
+                ApplyOutcome::Applied
+            ),
+            "the recorder accepts apply"
+        );
 
-        let mut expected = k95::encode_enter_software_mode();
-        expected.extend(k95::encode_static_color(color));
+        let expected = k95::encode_static_color_plan(color);
         let writes = recorder.writes.lock().unwrap();
-        assert_eq!(*writes, expected, "apply packets are unchanged and ordered");
+        assert_eq!(
+            *writes, expected,
+            "the shared plan is the single definition of the apply packets"
+        );
         let sleeps = sleeps.lock().unwrap();
         assert_eq!(
             sleeps.len(),
             writes.len() - 1,
             "the deliberate path sleeps between every packet"
         );
-        assert!(
-            sleeps.iter().all(|gap| *gap == k95::COMMAND_GAP),
-            "Apply/LIGHTING must keep the slow-but-safe 10 ms command gap: {sleeps:?}"
+        for (index, gap) in sleeps.iter().enumerate() {
+            let expected = if k95::STATIC_COLOR_MODE_GAP_AFTER.contains(&index) {
+                k95::MODE_GAP
+            } else {
+                k95::COMMAND_GAP
+            };
+            assert_eq!(
+                *gap, expected,
+                "gap after packet {index} must follow the plan's mode transitions: {sleeps:?}"
+            );
+        }
+        assert_eq!(
+            k95::STATIC_COLOR_MODE_GAP_AFTER,
+            &[0, k95::STATIC_COLOR_COMMIT_INDEX]
         );
     }
 
@@ -5640,7 +6435,862 @@ mod tests {
         );
         assert_eq!(
             observed[0].brightness_press(),
-            Some(BrightnessIdentity::Usage(0x6f))
+            None,
+            "an unverified generic usage must not drive this keyboard's lighting"
         );
+        assert_eq!(UNVERIFIED_USAGE_CANDIDATES, &[]);
+        assert!(
+            BRIGHTNESS_KEYS
+                .iter()
+                .all(|(identity, _)| { matches!(identity, BrightnessIdentity::VendorBit(71)) })
+        );
+    }
+
+    // ── consolidated lighting fixes ────────────────────────────────────────
+
+    /// A transport that fails exactly one chosen output report, then accepts
+    /// the rest, so the exit sequence after the failure can be observed.
+    #[derive(Clone)]
+    struct FailingOnce {
+        writes: Arc<Mutex<Vec<Report>>>,
+        fail_at: usize,
+        failed: Arc<Mutex<bool>>,
+    }
+
+    impl FailingOnce {
+        fn new(writes: Arc<Mutex<Vec<Report>>>, fail_at: usize) -> Self {
+            Self {
+                writes,
+                fail_at,
+                failed: Arc::new(Mutex::new(false)),
+            }
+        }
+    }
+
+    impl Transport for FailingOnce {
+        fn write(&mut self, report: &Report) -> Result<(), TransportError> {
+            let mut failed = self.failed.lock().unwrap();
+            let mut writes = self.writes.lock().unwrap();
+            if !*failed && writes.len() == self.fail_at {
+                *failed = true;
+                return Err(TransportError::Io("scripted write failure".into()));
+            }
+            writes.push(report.clone());
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            _buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            Err(TransportError::Timeout(timeout))
+        }
+    }
+
+    /// A reader-facing transport whose reads always time out.
+    #[derive(Clone, Default)]
+    struct TimeoutTransport;
+
+    impl Transport for TimeoutTransport {
+        fn write(&mut self, _report: &Report) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            _buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            Err(TransportError::Timeout(timeout))
+        }
+    }
+
+    /// A reader that fails immediately, so the listener thread exits on its own.
+    #[derive(Clone, Default)]
+    struct FailingReader;
+
+    impl Transport for FailingReader {
+        fn write(&mut self, _report: &Report) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            _buf: &mut [u8],
+            _timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            Err(TransportError::Io("scripted listener read failure".into()))
+        }
+    }
+
+    /// A transport whose write panics, for the RAII/unwind tests.
+    struct PanicWrite;
+
+    impl Transport for PanicWrite {
+        fn write(&mut self, _report: &Report) -> Result<(), TransportError> {
+            panic!("simulated write panic");
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            _buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            Err(TransportError::Timeout(timeout))
+        }
+    }
+
+    type FactoryStep = Result<Box<dyn Transport>, TransportError>;
+
+    /// A factory that returns one queued step per call and records the paths.
+    fn queued_factory(steps: Vec<FactoryStep>) -> (TransportFactory, Arc<Mutex<Vec<String>>>) {
+        let steps = Arc::new(Mutex::new(
+            steps.into_iter().collect::<std::collections::VecDeque<_>>(),
+        ));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            recorded.lock().unwrap().push(path.to_string());
+            match steps.lock().unwrap().pop_front() {
+                Some(step) => step,
+                None => Err(TransportError::Io("factory exhausted".into())),
+            }
+        });
+        (factory, calls)
+    }
+
+    fn k95_colour(worker: &WorkerHandle, path: &str, color: Rgb, candidates: ScanCandidates) {
+        worker
+            .sender()
+            .send(Command::K95Color {
+                path: path.into(),
+                color,
+                candidates,
+            })
+            .unwrap();
+    }
+
+    fn k95_keyboard_candidate() -> ScanCandidates {
+        vec![ScanCandidate {
+            path: "keyboard".into(),
+            label: "keyboard usage 0001:0006".into(),
+            declares_report: true,
+        }]
+    }
+
+    #[test]
+    fn a_stop_after_a_lost_handle_reopens_and_sends_the_exit() {
+        let apply_writes = Arc::new(Mutex::new(Vec::new()));
+        let exit = Recorder::default();
+        let (factory, calls) = queued_factory(vec![
+            Ok(Box::new(FailingOnce::new(Arc::clone(&apply_writes), 20))),
+            Err(TransportError::Io("reopen refused".into())),
+            Ok(Box::new(exit.clone())),
+        ]);
+        let (mut worker, events, signal) = spawn_worker_with_signal(factory).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, Vec::new());
+        assert!(next_event(&events).ok);
+
+        // The next brightness burst fails on the stale handle and the reopen is
+        // refused, so the worker loses the handle but keeps the claim.
+        signal.press();
+        let failed = next_event(&events);
+        assert!(!failed.ok, "{}", failed.message);
+        assert_eq!(
+            failed.k95_active, None,
+            "a failed resend must not claim the lighting is off"
+        );
+
+        worker.sender().send(Command::K95Stop).unwrap();
+        let stopped = next_event(&events);
+        assert!(stopped.ok, "{}", stopped.message);
+        assert_eq!(stopped.k95_active, Some(false));
+        assert!(
+            stopped.message.contains("Sent the exit sequence"),
+            "{}",
+            stopped.message
+        );
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            3,
+            "apply, failed brightness reopen, stop reopen"
+        );
+        assert_eq!(
+            exit.writes.lock().unwrap().len(),
+            3,
+            "the reopened handle must receive the three exit packets"
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_failed_exit_keeps_the_session_claimed() {
+        let apply_writes = Arc::new(Mutex::new(Vec::new()));
+        let (factory, _calls) = queued_factory(vec![
+            Ok(Box::new(FailingOnce::new(Arc::clone(&apply_writes), 20))),
+            Err(TransportError::Io("reopen refused".into())),
+            Err(TransportError::Io("reopen refused again".into())),
+        ]);
+        let (worker, events, signal) = spawn_worker_with_signal(factory).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, Vec::new());
+        assert!(next_event(&events).ok);
+        signal.press();
+        assert!(!next_event(&events).ok);
+
+        worker.sender().send(Command::K95Stop).unwrap();
+        let stopped = next_event(&events);
+        assert!(!stopped.ok, "{}", stopped.message);
+        assert_eq!(
+            stopped.k95_active,
+            Some(true),
+            "the claim must survive an exit that was not sent"
+        );
+        assert!(
+            stopped
+                .message
+                .contains("may still be in software lighting"),
+            "{}",
+            stopped.message
+        );
+        assert!(
+            stopped.message.contains("periferal k95-leave --yes"),
+            "{}",
+            stopped.message
+        );
+    }
+
+    #[test]
+    fn a_successful_exit_clears_the_claim() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        k95_colour(&worker, "control", Rgb::BLUE, Vec::new());
+        let applied = next_event(&events);
+        assert!(applied.ok, "{}", applied.message);
+
+        worker.sender().send(Command::K95Stop).unwrap();
+        let stopped = next_event(&events);
+        assert!(stopped.ok, "{}", stopped.message);
+        assert_eq!(stopped.k95_active, Some(false));
+        assert_eq!(recorder.writes.lock().unwrap().len(), 23);
+
+        // A second Stop has no claim left to spend, so it writes nothing.
+        worker.sender().send(Command::K95Stop).unwrap();
+        let again = next_event(&events);
+        assert!(again.ok, "{}", again.message);
+        assert!(
+            again.message.contains("No software lighting session"),
+            "{}",
+            again.message
+        );
+        assert_eq!(recorder.writes.lock().unwrap().len(), 23);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_failed_colour_packet_still_sends_the_exit() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mut transport = FailingOnce::new(Arc::clone(&writes), 9);
+        let sleeps = |_duration: Duration| {};
+        let outcome = apply_k95_with(&mut transport, Rgb::RED, ApplyMode::ClaimLighting, &sleeps);
+        match outcome {
+            ApplyOutcome::Failed { failure, exit } => {
+                assert_eq!(
+                    failure.index, 9,
+                    "the failing packet index must be reported"
+                );
+                assert!(
+                    matches!(exit, Some(Ok(_))),
+                    "the exit must be attempted and accepted after the failure"
+                );
+            }
+            ApplyOutcome::Applied => panic!("packet 9 was scripted to fail"),
+        }
+        let writes = writes.lock().unwrap();
+        assert_eq!(
+            writes.len(),
+            12,
+            "nine accepted packets plus the three exit packets"
+        );
+        assert_eq!(writes[9].payload[..6], [0x07, 0x05, 0x01, 0x00, 0x03, 0x00]);
+        assert_eq!(writes[10].payload[..3], [0x07, 0x04, 0x01]);
+        assert_eq!(writes[11].payload[..3], [0x07, 0x04, 0x01]);
+    }
+
+    #[test]
+    fn a_scan_exit_does_not_restore_hardware_lighting() {
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        k95_colour(&worker, "control", Rgb::GREEN, k95_keyboard_candidate());
+        assert!(next_event(&events).ok);
+
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "control".into(),
+                candidates: k95_keyboard_candidate(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        let started = next_event(&events);
+        assert_eq!(
+            started.gkey,
+            Some(GkeyState::ScanStarted),
+            "{}",
+            started.message
+        );
+
+        commands.send(Command::K95ScanStop).unwrap();
+        let stopped = next_event(&events);
+        assert_eq!(
+            stopped.gkey,
+            Some(GkeyState::ScanStopped),
+            "{}",
+            stopped.message
+        );
+
+        // 20 apply + 7 scan entry + 2 scan exit; the lighting exit has not
+        // been sent yet.
+        {
+            let writes = device.writes.lock().unwrap();
+            assert_eq!(writes.len(), 29);
+            assert!(
+                writes
+                    .iter()
+                    .all(|report| !report.payload.starts_with(&[0x07, 0x05, 0x01])),
+                "a scan exit must never restore hardware lighting while a colour is live"
+            );
+            assert_eq!(writes[27].payload[..3], [0x07, 0x04, 0x01]);
+            assert_eq!(writes[28].payload[..3], [0x07, 0x04, 0x01]);
+        }
+
+        commands.send(Command::K95Stop).unwrap();
+        assert!(next_event(&events).ok);
+        let writes = device.writes.lock().unwrap();
+        assert_eq!(writes.len(), 32);
+        assert_eq!(
+            writes[29].payload[..6],
+            [0x07, 0x05, 0x01, 0x00, 0x03, 0x00]
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn stopping_lighting_stops_the_remap_first() {
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        k95_colour(&worker, "control", Rgb::GREEN, k95_keyboard_candidate());
+        assert!(next_event(&events).ok);
+
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "control".into(),
+                candidates: k95_keyboard_candidate(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_event(&events).gkey, Some(GkeyState::ScanStarted));
+
+        commands.send(Command::K95Stop).unwrap();
+        let first = next_event(&events);
+        assert_eq!(
+            first.gkey,
+            Some(GkeyState::ScanStopped),
+            "the remap/scan terminal event must arrive before the lighting exit: {}",
+            first.message
+        );
+        let second = next_event(&events);
+        assert_eq!(second.k95_active, Some(false), "{}", second.message);
+        assert!(
+            second.message.contains("Sent the exit sequence"),
+            "{}",
+            second.message
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_new_control_path_reopens_the_transport() {
+        let old = Recorder::default();
+        let new = Recorder::default();
+        let old_writes = old.clone();
+        let new_writes = new.clone();
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&paths);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            recorded.lock().unwrap().push(path.to_string());
+            match path {
+                "old" => Ok(Box::new(old_writes.clone()) as Box<dyn Transport>),
+                _ => Ok(Box::new(new_writes.clone()) as Box<dyn Transport>),
+            }
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        k95_colour(&worker, "old", Rgb::RED, Vec::new());
+        assert!(next_event(&events).ok);
+        k95_colour(&worker, "new", Rgb::BLUE, Vec::new());
+        assert!(next_event(&events).ok);
+
+        assert_eq!(*paths.lock().unwrap(), vec!["old", "new"]);
+        assert_eq!(
+            old.writes.lock().unwrap().len(),
+            20,
+            "the first path keeps only the first apply"
+        );
+        assert_eq!(
+            new.writes.lock().unwrap().len(),
+            20,
+            "the new path gets a fresh, complete apply plan"
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_failed_brightness_write_leaves_the_level_unchanged() {
+        let colour = Rgb::new(200, 120, 255);
+        let mut brightness = Some(BrightnessRuntime::new(colour, Vec::new(), "control".into()));
+        let mut transport: Option<Box<dyn Transport>> = None;
+        let recorder = Recorder::default();
+        let (factory, _calls) = queued_factory(vec![
+            Err(TransportError::Io("write failed".into())),
+            Ok(Box::new(recorder.clone())),
+        ]);
+        let signal = BrightnessSignal::default();
+        let (tx, events) = std::sync::mpsc::channel();
+        let mut log = BrightnessPressLog::default();
+
+        signal.press();
+        consume_brightness_presses(
+            &mut brightness,
+            &mut transport,
+            &factory,
+            &tx,
+            &signal,
+            &mut log,
+        );
+        let failed = next_event(&events);
+        assert!(!failed.ok, "{}", failed.message);
+        assert_eq!(
+            brightness.as_ref().unwrap().controller.level(),
+            BrightnessLevel::Full,
+            "a failed write must not advance the level"
+        );
+
+        // The next press reaches the level a single press from the original
+        // would have reached: 75%, not 50%.
+        signal.press();
+        consume_brightness_presses(
+            &mut brightness,
+            &mut transport,
+            &factory,
+            &tx,
+            &signal,
+            &mut log,
+        );
+        let ok = next_event(&events);
+        assert!(ok.ok, "{}", ok.message);
+        assert_eq!(
+            brightness.as_ref().unwrap().controller.level(),
+            BrightnessLevel::ThreeQuarters
+        );
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(writes.len(), 12);
+        assert!(writes[0].payload[4..].iter().all(|byte| *byte == 150));
+    }
+
+    #[test]
+    fn a_listener_that_exits_is_reaped_and_respawned() {
+        let listener_opens = Arc::new(Mutex::new(0usize));
+        let opened = Arc::clone(&listener_opens);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            if path == "control" {
+                return Ok(Box::new(Recorder::default()) as Box<dyn Transport>);
+            }
+            let mut count = opened.lock().unwrap();
+            *count += 1;
+            if *count == 1 {
+                Ok(Box::new(FailingReader) as Box<dyn Transport>)
+            } else {
+                Ok(Box::new(TimeoutTransport) as Box<dyn Transport>)
+            }
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, k95_keyboard_candidate());
+        assert!(next_event(&events).ok);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut restarted = false;
+        while Instant::now() < deadline {
+            match events.recv_timeout(Duration::from_millis(100)) {
+                Ok(event) if event.message.contains("restarting") => restarted = true,
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            if restarted && *listener_opens.lock().unwrap() >= 2 {
+                break;
+            }
+        }
+        assert!(
+            *listener_opens.lock().unwrap() >= 2,
+            "the dead listener must be reopened"
+        );
+        assert!(
+            restarted,
+            "the window must be told the listener exited and is restarting"
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_panicking_write_does_not_leave_the_readers_yielding() {
+        let signal = Arc::new(BrightnessSignal::default());
+        let panic_signal = Arc::clone(&signal);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _claim = panic_signal.claim_led_write();
+            let mut transport = PanicWrite;
+            let _ = apply_k95(&mut transport, Rgb::RED, ApplyMode::ClaimLighting);
+        }));
+        assert!(result.is_err(), "the scripted write must unwind");
+        assert!(
+            !signal.led_write_in_progress(),
+            "the guard's Drop must clear the gate even on a panic"
+        );
+
+        // A later press still works: readers are not stuck yielding.
+        let mut brightness = Some(BrightnessRuntime::new(
+            Rgb::RED,
+            Vec::new(),
+            "control".into(),
+        ));
+        let recorder = Recorder::default();
+        let mut transport: Option<Box<dyn Transport>> = Some(Box::new(recorder.clone()));
+        let (tx, events) = std::sync::mpsc::channel();
+        let mut log = BrightnessPressLog::default();
+        signal.press();
+        consume_brightness_presses(
+            &mut brightness,
+            &mut transport,
+            &factory(Recorder::default()),
+            &tx,
+            &signal,
+            &mut log,
+        );
+        assert!(next_event(&events).ok);
+        assert_eq!(recorder.writes.lock().unwrap().len(), 12);
+    }
+
+    #[test]
+    fn a_panicking_command_reports_and_leaves_the_worker_usable() {
+        let factory: TransportFactory =
+            Arc::new(|_path| Ok(Box::new(PanicWrite) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, Vec::new());
+        let event = next_event(&events);
+        assert!(!event.ok, "{}", event.message);
+        assert!(
+            event.message.contains("command failed") && event.message.contains("simulated"),
+            "the terminal event must name the panic: {}",
+            event.message
+        );
+        assert!(
+            worker.shutdown_panic().is_none(),
+            "a caught panic is a clean worker exit, not a join panic"
+        );
+    }
+
+    #[test]
+    fn shutdown_reports_a_panicked_worker() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        // The fake worker never receives, so close the channel; otherwise the
+        // Drop impl's Shutdown send could park on a full queue.
+        drop(rx);
+        let join = std::thread::spawn(|| panic!("simulated worker death"));
+        let mut handle = WorkerHandle {
+            tx,
+            join: Some(join),
+            profile_signal: Arc::new(ProfileSignal::default()),
+        };
+        let reason = handle.shutdown_panic().expect("the join panic is reported");
+        assert!(
+            reason.contains("simulated worker death"),
+            "the joined panic must be logged with its reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn a_failed_resend_keeps_the_session_claimed_and_stop_still_exits() {
+        let apply_writes = Arc::new(Mutex::new(Vec::new()));
+        let exit = Recorder::default();
+        let (factory, _calls) = queued_factory(vec![
+            Ok(Box::new(FailingOnce::new(Arc::clone(&apply_writes), 20))),
+            Err(TransportError::Io("reopen refused".into())),
+            Ok(Box::new(exit.clone())),
+        ]);
+        let (mut worker, events, signal) = spawn_worker_with_signal(factory).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, Vec::new());
+        assert!(next_event(&events).ok);
+        signal.press();
+        let failed = next_event(&events);
+        assert!(!failed.ok);
+        assert_eq!(
+            failed.k95_active, None,
+            "the failed resend must not emit Some(false): the session is still claimed"
+        );
+
+        worker.sender().send(Command::K95Stop).unwrap();
+        let stopped = next_event(&events);
+        assert!(stopped.ok, "{}", stopped.message);
+        assert_eq!(stopped.k95_active, Some(false));
+        assert_eq!(
+            exit.writes.lock().unwrap().len(),
+            3,
+            "Stop must still write the three exit packets after a failed resend"
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_second_colour_in_one_session_writes_only_the_twelve_colour_packets() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder.clone())).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, Vec::new());
+        assert!(next_event(&events).ok);
+        assert_eq!(recorder.writes.lock().unwrap().len(), 20);
+
+        k95_colour(&worker, "control", Rgb::BLUE, Vec::new());
+        assert!(next_event(&events).ok);
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(
+            writes.len(),
+            32,
+            "the second colour must add exactly twelve packets, not another entry plan"
+        );
+        assert_eq!(
+            writes[20..],
+            k95::encode_static_color(Rgb::BLUE)[..],
+            "the re-colour must be only the static colour burst"
+        );
+        drop(writes);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_queued_scan_start_is_serviced_without_sleeping_or_joining() {
+        let recorder = Recorder::default();
+        let factory = factory(recorder.clone());
+        let (tx, _events) = std::sync::mpsc::channel();
+        let launch = ScanLaunch {
+            control_path: "control".into(),
+            candidates: Vec::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            signal: Arc::new(BrightnessSignal::default()),
+            profile_signal: Arc::new(ProfileSignal::default()),
+            actions: None,
+            heartbeat: Arc::new(RemapHeartbeat::new()),
+        };
+        let mut pending = Some(PendingScan {
+            not_before: Instant::now() + Duration::from_millis(500),
+            launch,
+        });
+        let mut scan_stop = None;
+        let mut scan_join = None;
+
+        let started = Instant::now();
+        service_pending_scan(&mut pending, &mut scan_stop, &mut scan_join, &factory, &tx);
+        assert!(pending.is_some(), "the deadline has not arrived");
+        assert!(
+            scan_join.is_none(),
+            "no thread may start before the settle ends"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "servicing a queued start must not sleep on the worker thread"
+        );
+
+        pending.as_mut().unwrap().not_before = Instant::now() - Duration::from_millis(1);
+        service_pending_scan(&mut pending, &mut scan_stop, &mut scan_join, &factory, &tx);
+        assert!(pending.is_none(), "a due start is consumed");
+        assert!(scan_join.is_some(), "the due start spawns the scan thread");
+        if let Some(stop) = &scan_stop {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(join) = scan_join.take() {
+            let _ = join.join();
+        }
+    }
+
+    #[test]
+    fn a_fast_press_release_press_still_steps_brightness() {
+        let mut harness = KeyHarness::default();
+        let mut pressed = vec![0u8; k95::MESSAGE_SIZE];
+        pressed[0] = crate::gkey::GKEY_REPORT_ID;
+        pressed[1 + 71 / 8] = 1 << (71 % 8);
+        let mut released = vec![0u8; k95::MESSAGE_SIZE];
+        released[0] = crate::gkey::GKEY_REPORT_ID;
+
+        let first = harness.observe(&pressed);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].brightness_press().is_some());
+        // A release immediately followed by another press, inside the 20 ms log
+        // window, must not lose the second step. Only the log is rate-limited.
+        assert_eq!(harness.observe(&released).len(), 1);
+        let second = harness.observe(&pressed);
+        assert_eq!(
+            second.len(),
+            1,
+            "the second rising edge must still reach the press signal"
+        );
+        assert!(second[0].brightness_press().is_some());
+    }
+
+    #[test]
+    fn a_press_batch_carries_the_decode_time_and_identity() {
+        let signal = BrightnessSignal::default();
+        let decoded_at = Instant::now() - Duration::from_millis(5);
+        signal.press_at(decoded_at, BrightnessIdentity::VendorBit(71));
+        let batch = signal.take_batch();
+        assert_eq!(batch.presses, 1);
+        assert_eq!(
+            batch.identity,
+            Some(BrightnessIdentity::VendorBit(71)),
+            "the status/log line must be able to name the identity that fired"
+        );
+        let recorded = batch.decoded_at.expect("the decode stamp is carried");
+        assert_eq!(recorded, decoded_at);
+        assert!(
+            batch.queued_at.expect("the signal stamp is carried") >= recorded,
+            "the signal stamp cannot precede the decode stamp"
+        );
+    }
+
+    #[test]
+    fn the_scaled_colour_status_names_both_colours() {
+        assert_eq!(
+            static_colour_status(Rgb::RED, Rgb::new(128, 0, 0), BrightnessLevel::Half),
+            "Static colour #800000 (50% of #ff0000) is active. It stays only while this app \
+             runs; onboard save is not offered. Keyboard lighting 50%."
+        );
+        assert!(
+            static_colour_status(Rgb::RED, Rgb::RED, BrightnessLevel::Full)
+                .starts_with("Static colour #ff0000 is active.")
+        );
+    }
+
+    #[test]
+    fn the_listener_never_opens_the_workers_control_collection() {
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&paths);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            recorded.lock().unwrap().push(path.to_string());
+            Ok(Box::new(TimeoutTransport) as Box<dyn Transport>)
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let candidates = vec![
+            ScanCandidate {
+                path: "control".into(),
+                label: "control vendor ffc2:0004".into(),
+                declares_report: true,
+            },
+            ScanCandidate {
+                path: "keyboard".into(),
+                label: "keyboard 0001:0006".into(),
+                declares_report: true,
+            },
+        ];
+        let commands = worker.sender();
+        k95_colour(&worker, "control", Rgb::RED, candidates);
+        assert!(next_event(&events).ok);
+        commands.send(Command::K95LightingStatus).unwrap();
+        let status = next_event(&events);
+        assert!(status.ok, "{}", status.message);
+        assert!(status.message.contains("is reading"), "{}", status.message);
+
+        let paths = paths.lock().unwrap().clone();
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| path.as_str() == "control")
+                .count(),
+            1,
+            "only the worker may open its control collection: {paths:?}"
+        );
+        assert!(paths.iter().any(|path| path == "keyboard"));
+        commands.send(Command::K95LightingSettle).unwrap();
+        assert!(next_event(&events).ok);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_listener_that_cannot_read_reports_input_monitoring() {
+        let factory: TransportFactory = Arc::new(|path: &str| {
+            if path == "control" {
+                Ok(Box::new(Recorder::default()) as Box<dyn Transport>)
+            } else {
+                Err(TransportError::AccessDenied)
+            }
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, k95_keyboard_candidate());
+        assert!(next_event(&events).ok);
+        let event = next_event(&events);
+        assert_eq!(
+            event.gkey,
+            Some(GkeyState::InputMonitoringRequired),
+            "{}",
+            event.message
+        );
+        assert!(
+            event.message.contains("Input") || event.message.contains("readable"),
+            "{}",
+            event.message
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_candidate_open_aborts_when_the_scan_is_stopped() {
+        let calls = Arc::new(Mutex::new(0usize));
+        let counted = Arc::clone(&calls);
+        let factory: TransportFactory = Arc::new(move |_path| {
+            *counted.lock().unwrap() += 1;
+            Err(TransportError::Busy)
+        });
+        let stop = AtomicBool::new(true);
+        let mut log = |_message: &str| {};
+        match open_candidate(&factory, "keyboard", "scan", "keyboard", &stop, &mut log) {
+            CandidateOpen::Stopped => {}
+            _ => panic!("a stopped scan must not open another candidate"),
+        }
+        assert_eq!(
+            *calls.lock().unwrap(),
+            0,
+            "the stop flag is checked before the first open"
+        );
+
+        // Stop set during the retry loop also aborts before the next backoff.
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(Mutex::new(0usize));
+        let counted = Arc::clone(&calls);
+        let stopper = Arc::clone(&stop);
+        let factory: TransportFactory = Arc::new(move |_path| {
+            *counted.lock().unwrap() += 1;
+            stopper.store(true, Ordering::SeqCst);
+            Err(TransportError::Busy)
+        });
+        match open_candidate(&factory, "keyboard", "scan", "keyboard", &stop, &mut log) {
+            CandidateOpen::Stopped => {}
+            _ => panic!("the retry loop must notice the stop flag"),
+        }
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
 }
