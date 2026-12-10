@@ -23,24 +23,27 @@ pub const MESSAGE_SIZE: usize = 64;
 /// Gap between the 64-byte packets of one burst (ckb-next uses 10 ms).
 ///
 /// This is the deliberate-apply pace: entering software mode and writing a new
-/// colour. It is a safety margin, not a measured requirement, so the repeated
-/// brightness re-send uses the smaller [`BRIGHTNESS_RESEND_GAP`] instead.
+/// colour. It is a safety margin, not a measured requirement; the repeated
+/// brightness re-send is deliberately unpaced ([`BRIGHTNESS_RESEND_GAP`]).
 pub const COMMAND_GAP: Duration = Duration::from_millis(10);
 /// Gap around mode transitions (ckb-next uses 30 ms).
 pub const MODE_GAP: Duration = Duration::from_millis(30);
 /// Gap between packets when re-sending the already-accepted static colour for a
-/// brightness-key step.
+/// brightness-key step: deliberately zero.
 ///
 /// The 12-packet stream is the protocol's shape and does not change here. Only
-/// the pacing does: no mode transition is involved and the firmware already
-/// holds this colour, so the 10 ms [`COMMAND_GAP`] margin is unnecessary. This
-/// is the one constant to tune; 0 ms is the next experiment if the worker's
-/// `brightness write:` line still shows write time dominating.
-pub const BRIGHTNESS_RESEND_GAP: Duration = Duration::from_millis(2);
-/// One settle sleep after the whole brightness re-send burst, instead of one
-/// per packet. Keeps a small margin for the device to consume the stream while
-/// paying it once rather than twelve times.
-pub const BRIGHTNESS_RESEND_SETTLE: Duration = Duration::from_millis(2);
+/// the pacing does: no mode transition is involved, the firmware already holds
+/// this colour, and the transport measures ~1 ms per report. The device
+/// accepts the reports back-to-back. A timer here was the remaining latency
+/// source: macOS App Nap / timer coalescing stretched even a nominal 2 ms sleep
+/// to ~40 ms once the window lost focus, turning a 12 ms burst into ~500 ms.
+/// There is no pacing sleep left to throttle, and the app opts out of App Nap
+/// at startup anyway (`peripheral_host::appnap`).
+pub const BRIGHTNESS_RESEND_GAP: Duration = Duration::ZERO;
+/// Settle sleep after the whole brightness re-send burst: deliberately zero,
+/// for the same reason as [`BRIGHTNESS_RESEND_GAP`]. The burst is 12
+/// back-to-back reports and no timer is needed to hand the device the stream.
+pub const BRIGHTNESS_RESEND_SETTLE: Duration = Duration::ZERO;
 /// The firmware reply arrives on interrupt IN; ckb-next waits up to 2 s.
 pub const FIRMWARE_TIMEOUT: Duration = Duration::from_secs(2);
 
