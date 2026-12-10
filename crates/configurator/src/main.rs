@@ -6823,6 +6823,86 @@ mod tests {
         }
     }
 
+    /// Presentation contract for the design pass. `Theme` must stay the
+    /// layered near-black + single-hairline system with exactly the three
+    /// chosen accents, and the removed gold accent family must never come
+    /// back. Colours are not runtime state, so this is asserted on the source,
+    /// the same way `sensei_pages_share_one_mouse_stage` asserts the layout.
+    #[test]
+    fn theme_palette_is_ice_violet_lime_and_has_no_gold() {
+        let slint = include_str!("../ui/app.slint");
+        let theme = slint
+            .split("export global Theme {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("app.slint exports one Theme global");
+        let lower = slint.to_ascii_lowercase();
+
+        // Every old gold/amber value, including the gradient stops and the
+        // hand-written tints, must be gone from the whole file.
+        for gold in [
+            "#f0c24a", "#d9a441", "#f8d97e", "#f7d783", "#ffe6a1", "#f4cc5c", "#e3ae42", "#e0b04b",
+            "#c99938", "#b8872f", "#9c7526", "#c99738", "#2e2817", "#221e13", "#18150f", "#3a3119",
+            "#241f12", "#5a4c26", "#b9872c", "#dca63d",
+        ] {
+            assert!(
+                !lower.contains(gold),
+                "the removed gold accent value {gold} is back in app.slint"
+            );
+        }
+        for dead in [
+            "accent-soft",
+            "accent-line",
+            "accent-light",
+            "surface-accent",
+            "out property <color> accent:",
+        ] {
+            assert!(
+                !slint.contains(dead),
+                "the removed gold accent token {dead} is back in app.slint"
+            );
+        }
+
+        // Exactly three accents, each an explicit token.
+        for accent in ["ice", "violet", "lime"] {
+            assert!(
+                theme.contains(&format!("out property <color> {accent}: #")),
+                "Theme is missing the {accent} accent token"
+            );
+        }
+
+        // Layered surfaces, the hairline family, the text tiers and the one
+        // radius scale.
+        for token in [
+            "out property <color> bg: #",
+            "out property <color> panel: #",
+            "out property <brush> surface-card:",
+            "out property <brush> surface-raised:",
+            "out property <brush> surface-well:",
+            "out property <color> border-soft: #",
+            "out property <color> border: #",
+            "out property <color> border-hot: #",
+            "out property <color> hairline: #",
+            "out property <color> text: #",
+            "out property <color> muted: #",
+            "out property <color> dim: #",
+            "out property <color> faint: #",
+            "out property <length> radius:",
+            "out property <length> radius-control:",
+            "out property <length> radius-well:",
+        ] {
+            assert!(theme.contains(token), "Theme is missing {token}");
+        }
+
+        // The semantic roles survive the repaint.
+        for semantic in ["danger", "success", "warning"] {
+            assert!(
+                theme.contains(&format!("out property <color> {semantic}: #")),
+                "Theme lost the {semantic} semantic"
+            );
+        }
+    }
+
     /// Republishing the same vector must not build a new Slint model; only a
     /// content or order change may. This is the gate every list now uses.
     #[test]
