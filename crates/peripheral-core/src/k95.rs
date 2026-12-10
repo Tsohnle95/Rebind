@@ -219,6 +219,30 @@ pub fn encode_leave_software_mode() -> Vec<Report> {
     ]
 }
 
+/// Leave software input mode without touching lighting.
+///
+/// The G-key scan/remap enters with [`encode_enter_software_input`], so it must
+/// leave with the two `07 04 01` routing packets only. Sending the full
+/// [`encode_leave_software_mode`] would also write `07 05 01` and hand the LEDs
+/// back to the keyboard, killing a colour session that is still live.
+pub fn encode_leave_software_input() -> Vec<Report> {
+    vec![
+        packet(&[CMD_SET, FIELD_SPECIAL, MODE_HARDWARE]),
+        packet(&[CMD_SET, FIELD_SPECIAL, MODE_HARDWARE]),
+    ]
+}
+
+/// Index of the `07 05 02` lighting commit inside [`encode_static_color_plan`].
+///
+/// The worker uses this to decide whether a failed apply latched software
+/// lighting, and which packets need [`MODE_GAP`] around the mode transition.
+pub const STATIC_COLOR_COMMIT_INDEX: usize = 7;
+
+/// Indexes inside [`encode_static_color_plan`] that follow a mode transition:
+/// after the `07 04 02` routing entry (index 0) and after the `07 05 02`
+/// lighting commit. [`MODE_GAP`] applies after these; [`COMMAND_GAP`] elsewhere.
+pub const STATIC_COLOR_MODE_GAP_AFTER: &[usize] = &[0, STATIC_COLOR_COMMIT_INDEX];
+
 /// Twelve packets for a static whole-keyboard colour.
 ///
 /// Per channel (R, G, B) three `7f` bulk packets carry 168 bytes of that
@@ -357,6 +381,41 @@ mod tests {
         assert_eq!(leave[1].payload[..3], [0x07, 0x04, 0x01]);
         assert_eq!(leave[2].payload[..3], [0x07, 0x04, 0x01]);
         assert!(leave.iter().all(|p| p.payload.len() == MESSAGE_SIZE));
+    }
+
+    #[test]
+    fn leaving_software_input_never_touches_lighting() {
+        let leave = encode_leave_software_input();
+        assert_eq!(leave.len(), 2);
+        for packet in &leave {
+            assert_eq!(packet.payload[..3], [0x07, 0x04, 0x01]);
+            assert_eq!(packet.payload.len(), MESSAGE_SIZE);
+            assert!(
+                !packet.payload.starts_with(&[0x07, 0x05]),
+                "the scan exit must not restore hardware lighting: {}",
+                packet.hex()
+            );
+        }
+    }
+
+    #[test]
+    fn the_static_colour_plan_marks_its_commit_and_mode_gaps() {
+        let plan = encode_static_color_plan(Rgb::WHITE);
+        assert_eq!(plan.len(), 20);
+        assert_eq!(
+            plan[STATIC_COLOR_COMMIT_INDEX].payload[..3],
+            [0x07, 0x05, 0x02]
+        );
+        assert_eq!(STATIC_COLOR_MODE_GAP_AFTER, &[0, STATIC_COLOR_COMMIT_INDEX]);
+        assert_eq!(
+            encode_static_color_plan(Rgb::WHITE),
+            {
+                let mut expected = encode_enter_software_mode();
+                expected.extend(encode_static_color(Rgb::WHITE));
+                expected
+            },
+            "the plan helper must stay the single definition"
+        );
     }
 
     #[test]

@@ -3372,7 +3372,13 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: "Software lighting disappears when the app quits. Onboard save is not offered on this model; exiting is always safe, including after a crash.";
+                                text: "Software lighting disappears when the app quits normally: quit sends the exit sequence. Onboard save is not offered on this model. If the app is killed or the exit write fails, the keyboard can stay in software lighting - replug it or run `periferal k95-leave --yes`.";
+                                color: Theme.dim;
+                                font-size: 10px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Diagnostic: set PERIFERAL_K95_DEBUG=1 before launching to log every key identity.";
                                 color: Theme.dim;
                                 font-size: 10px;
                                 wrap: word-wrap;

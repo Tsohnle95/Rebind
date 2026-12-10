@@ -33,13 +33,18 @@ use peripheral_host::notify::{DeviceEvent, DeviceWatcher};
 use peripheral_host::store::{config_root, load_json_opt, write_atomic};
 use peripheral_host::{HidapiTransport, classify, collect};
 
-use worker::{Command, Event, ScanCandidate, ScanCandidates, spawn_worker};
+use worker::{Command, Event, EventKind, ScanCandidate, ScanCandidates, spawn_worker};
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 const POLL_BACKSTOP: Duration = Duration::from_secs(4);
 /// How long the profile-button toast stays fully visible before it clears and
 /// Slint fades it. Every press re-arms this one-shot.
 const PROFILE_TOAST_DURATION: Duration = Duration::from_millis(1200);
+/// Automatic launch-apply retries after a failed write: at most this many,
+/// with a growing pause, so a permanently failing device is not re-driven at
+/// the 200 ms tick rate.
+const LAUNCH_RETRY_LIMIT: u32 = 3;
+const LAUNCH_RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 enum Applied {
@@ -102,6 +107,13 @@ impl ColourClaim {
     fn code(self) -> i32 {
         self as i32
     }
+}
+
+/// One identity's failed launch-apply budget.
+#[derive(Clone, Copy, Debug)]
+struct LaunchRetry {
+    attempts: u32,
+    not_before: Instant,
 }
 
 /// A successful Apply that has not been confirmed by the worker yet.
@@ -547,6 +559,9 @@ struct AppState {
     /// already in this set must not send again. A returning device is removed
     /// so its RAM state can be restored.
     launch_applied: BTreeSet<String>,
+    /// Failed launch-apply attempts per identity, with the earliest retry time.
+    /// A permanently failing device is capped instead of being re-driven.
+    launch_retries: BTreeMap<String, LaunchRetry>,
     /// Device identities present at the last inventory integration, so a
     /// device that disappears and comes back can be distinguished from one
     /// that has simply stayed attached.
@@ -752,6 +767,7 @@ impl AppState {
             edit_revision: 0,
             pending_apply: None,
             launch_applied: BTreeSet::new(),
+            launch_retries: BTreeMap::new(),
             launch_present: BTreeSet::new(),
             device_applied: BTreeMap::new(),
             k95_active: false,
@@ -1429,6 +1445,17 @@ impl AppState {
         let gone: BTreeSet<String> = self.launch_present.difference(&present).cloned().collect();
         for identity in returning.iter().chain(gone.iter()) {
             self.launch_applied.remove(identity);
+            self.launch_retries.remove(identity);
+        }
+        let k95_returned =
+            k95_reconnect
+                || self.inventory.devices.iter().any(|row| {
+                    row.model == Model::K95Platinum && returning.contains(&row.identity)
+                });
+        if k95_returned {
+            // A replug is a fresh keyboard; a previous lighting Stop's veto
+            // must not follow it.
+            self.remap_stopped_by_user = false;
         }
         // The sent claim is keyed by model. A returning device lost its RAM
         // state; a device that went away cannot be shown any more. Everything
@@ -1506,6 +1533,12 @@ impl AppState {
         let Some(view) = self.launch_apply_view_for(model) else {
             return LaunchApplyDecision::Skip(LaunchApplySkip::NoSelection);
         };
+        if let Some(identity) = view.identity.as_deref()
+            && let Some(retry) = self.launch_retries.get(identity)
+            && (retry.attempts >= LAUNCH_RETRY_LIMIT || Instant::now() < retry.not_before)
+        {
+            return LaunchApplyDecision::Skip(LaunchApplySkip::AlreadyAttempted);
+        }
         let decision = launch_apply_decision(&view);
         if matches!(
             decision,
@@ -1555,6 +1588,36 @@ impl AppState {
             return;
         };
         self.adopt_profile(&profile);
+    }
+
+    /// Remember that the worker confirmed the launch apply for `model`. This is
+    /// deliberately success-driven: a queued command is not an applied one, and
+    /// a failed write must be retried on the next tick.
+    fn mark_launch_applied(&mut self, model: Model) {
+        if let Some(identity) = self.inventory.device(model).map(|row| row.identity.clone()) {
+            self.launch_retries.remove(&identity);
+            self.launch_applied.insert(identity);
+        }
+    }
+
+    /// Record a failed launch apply. Two immediate retries are allowed; after
+    /// that the pause grows with each attempt, and the limit is terminal until
+    /// the device reconnects or the user acts.
+    fn note_launch_failed(&mut self, model: Model) {
+        let Some(identity) = self.inventory.device(model).map(|row| row.identity.clone()) else {
+            return;
+        };
+        let now = Instant::now();
+        let retry = self.launch_retries.entry(identity).or_insert(LaunchRetry {
+            attempts: 0,
+            not_before: now,
+        });
+        retry.attempts = retry.attempts.saturating_add(1);
+        retry.not_before = if retry.attempts >= 2 {
+            now + LAUNCH_RETRY_BACKOFF.saturating_mul(retry.attempts)
+        } else {
+            now
+        };
     }
 
     /// Remember an Apply command that was just queued.
@@ -1686,6 +1749,7 @@ impl AppState {
             return (None, None);
         };
         if let Some(name) = pending.launch {
+            self.mark_launch_applied(model);
             return (
                 Some(format!(
                     "Applied saved profile \"{name}\" for {}.",
@@ -2203,12 +2267,6 @@ fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementActi
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    // macOS App Nap coalesces timers for a background or occluded app, which
-    // stretched the brightness re-send's short pacing sleeps to ~40 ms each.
-    // Hold one user-initiated, latency-critical activity for the process
-    // lifetime before the window or the device worker exists. No-op elsewhere.
-    let _ = peripheral_host::appnap::opt_out_of_app_nap();
-
     // Design lab: a separate gallery window, no HID and no app state.
     if std::env::args().any(|arg| arg == "--design-lab") {
         let args: Vec<String> = std::env::args().collect();
@@ -2237,7 +2295,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // enumeration; its macOS backend binds a global IOHIDManager to this run
     // loop.
     if let Err(error) = peripheral_host::hid::initialize() {
-        eprintln!("warning: HIDAPI initialization failed: {error}");
+        let warning = format!("warning: HIDAPI initialization failed: {error}");
+        eprintln!("{warning}");
+        worker::log_scan(&format!("startup: {warning}"));
     }
     if let Some(path) = minimal_json {
         // Bare-window baseline: no HIDAPI, worker, profiles or diagnostics.
@@ -2265,6 +2325,20 @@ fn main() -> Result<(), slint::PlatformError> {
         return result;
     }
 
+    // macOS App Nap coalesces timers for a background or occluded app, which
+    // stretched the brightness re-send's pacing and made press-to-light take
+    // ~500 ms. Hold one user-initiated, latency-critical activity for the
+    // process lifetime. This runs only on the real app path: design-lab,
+    // --list-displays and --bench-minimal-json have already returned. No-op
+    // elsewhere.
+    let app_nap_opted_out = peripheral_host::appnap::opt_out_of_app_nap();
+    if !app_nap_opted_out && cfg!(target_os = "macos") {
+        let warning = "warning: macOS did not grant the App Nap opt-out; \
+                       K95 brightness writes may be throttled when the window is inactive";
+        eprintln!("{warning}");
+        worker::log_scan(warning);
+    }
+
     let ui = AppWindow::new()?;
     ui.set_platform_label(
         format!(
@@ -2274,6 +2348,13 @@ fn main() -> Result<(), slint::PlatformError> {
             std::env::consts::ARCH
         )
         .into(),
+    );
+
+    // Launch-time hint (not a fault): a fresh process has no lighting session,
+    // and a previous kill can have left the keyboard lit.
+    worker::log_scan(
+        "hint: this launch has no K95 software-lighting session; if the keyboard is already lit \
+         from a previous run, replug it or run `periferal k95-leave --yes`",
     );
 
     let state = Arc::new(Mutex::new(AppState::new()));
@@ -3126,21 +3207,24 @@ impl RemapSupervisor {
             return actions;
         }
 
-        // Input Monitoring can only be fixed by a relaunch; never spin on it.
-        if view.input_monitoring_needed {
-            self.requested_at = None;
-            self.rebind_pending = false;
-            return actions;
-        }
-
         // An explicit user start is a fresh intent, not an automatic retry, so
-        // it is not charged against the restart budget.
+        // it is not charged against the restart budget, and it outranks the
+        // Input Monitoring gate: SET G-KEYS is how the owner retries after
+        // granting the permission.
         if std::mem::take(&mut self.start_requested) {
             if view.k95_present && view.has_binding {
                 let rebind = self.liveness(view) == RemapLiveness::Active;
                 self.begin_session(view.now, rebind);
                 actions.push(RemapAction::Start);
             }
+            return actions;
+        }
+
+        // Input Monitoring can only be fixed by a relaunch or a fresh grant;
+        // never spin on it automatically.
+        if view.input_monitoring_needed {
+            self.requested_at = None;
+            self.rebind_pending = false;
             return actions;
         }
 
@@ -3444,6 +3528,25 @@ fn remap_actions(state: &AppState) -> [gkey::GAction; 6] {
 
 /// Apply the supervisor's action list. This is the only place recovery turns
 /// into I/O; callbacks and the worker never restart anything by themselves.
+/// Lighting Stop deliberately ends the G-key remap too.
+///
+/// The worker stops the scan before sending the lighting exit, so its terminal
+/// event must not look like an unexpected death that the supervisor restarts.
+/// Clearing `wanted` and recording the user stop makes the same event a clean
+/// finish, and suppresses every automatic start for this session.
+fn lighting_stop_halts_remap(
+    remap: &mut RemapSupervisor,
+    stopped_by_user: &mut bool,
+) -> Vec<RemapAction> {
+    // Only a remap the app actually wanted needs a deliberate stop; an idle
+    // supervisor must not inherit a session-long veto from a lighting Stop.
+    if !remap.wanted && !remap.start_requested {
+        return Vec::new();
+    }
+    *stopped_by_user = true;
+    remap.user_stop()
+}
+
 fn apply_remap_actions(
     ui: &AppWindow,
     state: &Arc<Mutex<AppState>>,
@@ -4576,8 +4679,10 @@ fn install_callbacks(
         {
             let mut state = remap_state.lock().unwrap();
             // SET G-KEYS is the user asking for the remap to run again; it is
-            // the only action that clears a deliberate Stop.
+            // the only action that clears a deliberate Stop, and a fresh
+            // request also clears a stale Input Monitoring gate.
             state.remap_stopped_by_user = false;
+            state.input_monitoring_needed = false;
             // The supervisor emits the Start on the next 200 ms tick, so this
             // callback does not need its own copy of the start decision.
             state.remap.request_start();
@@ -4848,12 +4953,25 @@ fn install_callbacks(
     let stop_tx = commands.clone();
     let stop_counter = Arc::clone(worker_commands);
     ui.on_stop_k95_lighting(move || {
-        let mut state = stop_state.lock().unwrap();
+        // Queue the exit first. Only a queued exit justifies the deliberate
+        // remap stop (and `busy`); a refused command changes nothing.
         match stop_tx.try_send(Command::K95Stop) {
             Ok(()) => {
                 stop_counter.fetch_add(1, Ordering::Relaxed);
-                state.busy = true;
-                if let Some(ui) = stop_ui.upgrade() {
+                let (ui, actions) = {
+                    let mut state = stop_state.lock().unwrap();
+                    let AppState {
+                        remap,
+                        remap_stopped_by_user,
+                        busy,
+                        ..
+                    } = &mut *state;
+                    let actions = lighting_stop_halts_remap(remap, remap_stopped_by_user);
+                    *busy = true;
+                    (stop_ui.upgrade(), actions)
+                };
+                if let Some(ui) = &ui {
+                    apply_remap_actions(ui, &stop_state, &stop_tx, &actions);
                     ui.set_status("Exit sequence queued.".into());
                 }
             }
@@ -5005,7 +5123,6 @@ fn request_launch_apply(
                 request.settings.clone(),
                 Some(request.profile_name.clone()),
             );
-            guard.launch_applied.insert(request.identity.clone());
             drop(guard);
             ui.set_status(message.into());
         }
@@ -5021,6 +5138,40 @@ fn request_launch_apply(
     }
 }
 
+/// Whether an event confirms a full Apply transaction.
+///
+/// A brightness step also reports `k95_active: Some(true)` (the session is
+/// still live), but it carries no applied colour and must never run
+/// `complete_apply`: doing so would clear the owner's dirty edits and record
+/// the staged colour as sent while the device shows the scaled one.
+/// Clear a stale Input Monitoring gate when the worker proves the listener
+/// actually opened a readable collection.
+fn note_listener_reading(input_monitoring_needed: &mut bool, event: &Event) {
+    if event.kind == Some(EventKind::ListenerReading) {
+        *input_monitoring_needed = false;
+    }
+}
+
+/// Apply the worker's lighting-session fact to the window state. Runs for
+/// failed events too: a refused write that dropped the runtime says
+/// `Some(false)`, and the STOP control must disappear then.
+fn record_k95_active(current: &mut bool, event: &Event) {
+    if let Some(active) = event.k95_active {
+        *current = active;
+    }
+}
+
+/// An explicit `BrightnessStep` event is excluded even if a future edit gives
+/// it a colour; otherwise a completed Sensei apply or a K95 colour apply
+/// confirms the transaction. Documented here because this is the only gate
+/// between a worker event and `complete_apply`.
+fn event_confirms_apply(event: &Event) -> bool {
+    if event.kind == Some(EventKind::BrightnessStep) {
+        return false;
+    }
+    event.applied.is_some() || (event.k95_active == Some(true) && event.k95_color.is_some())
+}
+
 /// Drain every completed worker event into the window. Returns whether at
 /// least one event was handled, which tells the tick that the worker is free
 /// again and another launch apply may be queued.
@@ -5030,6 +5181,9 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         let mut guard = state.lock().unwrap();
         guard.busy = false;
         changed = true;
+        // A listener that actually opened a readable collection proves the
+        // grant is present now; clear the stale Input Monitoring gate.
+        note_listener_reading(&mut guard.input_monitoring_needed, &event);
         if let Some(readback) = event.readback
             && !guard.dirty
         {
@@ -5051,10 +5205,14 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         // A failed apply must not leave a stale snapshot behind, and the status
         // line should still name the launch profile it belonged to.
         let failed_launch = if !event.ok && event.gkey.is_none() && event.readback.is_none() {
-            guard
+            let launch = guard
                 .pending_apply
                 .take_if(|pending| pending.model == event.model)
-                .and_then(|pending| pending.launch)
+                .and_then(|pending| pending.launch);
+            if launch.is_some() {
+                guard.note_launch_failed(event.model);
+            }
+            launch
         } else {
             None
         };
@@ -5064,7 +5222,7 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                 // it; Save-after-button-change stays available.
                 guard.record_button_map_sent();
             }
-            if event.applied.is_some() || event.k95_active == Some(true) {
+            if event_confirms_apply(&event) {
                 let (message, error) = guard.complete_apply(
                     event.model,
                     event.applied.as_ref(),
@@ -5074,13 +5232,11 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
                 launch_message = message;
                 save_error = error;
             }
-            if event.k95_active == Some(true) {
-                guard.k95_active = true;
-            }
-            if event.k95_active == Some(false) {
-                guard.k95_active = false;
-            }
         }
+        // A failed event can still end the session (the worker emits
+        // Some(false) when it really dropped the runtime), so this must run
+        // outside the `ok` arm.
+        record_k95_active(&mut guard.k95_active, &event);
         drop(guard);
         // The worker states the G-key session state explicitly. Trusting it
         // (instead of the optimistic click) is what makes a failed remap show
@@ -5881,15 +6037,15 @@ mod tests {
                 request.settings.clone(),
                 Some(request.profile_name.clone()),
             );
-            app.launch_applied.insert(request.identity.clone());
             app.busy = false;
             tx.try_send(command).expect("the test channel has room");
         }
         decision
     }
 
-    /// Drive the launch auto-apply until it has queued every eligible device.
-    /// The real window gets the same effect from its 200 ms tick: one apply per
+    /// Drive the launch auto-apply until it has queued every eligible device,
+    /// simulating the worker's success event after each queued command. The
+    /// real window gets the same effect from its 200 ms tick: one apply per
     /// tick because the worker holds one at a time.
     fn run_all_launch_applies(
         app: &mut AppState,
@@ -5903,8 +6059,48 @@ mod tests {
             if !applied {
                 break;
             }
+            let Some(LaunchApplyDecision::Apply(request)) = decisions.last() else {
+                break;
+            };
+            complete_launch_success(app, request);
         }
         decisions
+    }
+
+    /// Simulate the worker confirming one queued launch apply, exactly as
+    /// `complete_apply` does when the success event lands.
+    fn complete_launch_success(app: &mut AppState, request: &LaunchApplyRequest) {
+        let (message, error) = match request.model {
+            Model::Sensei310 => {
+                let Settings::Sensei310(profile) = &request.settings else {
+                    panic!("a Sensei apply must carry Sensei settings");
+                };
+                let applied = SenseiSettings {
+                    logo: profile.logo,
+                    wheel: profile.wheel,
+                    dpi_preset_1: profile.dpi_preset_1,
+                    dpi_preset_2: profile.dpi_preset_2,
+                    buttons: None,
+                };
+                app.complete_apply(Model::Sensei310, Some(&applied), None, None)
+            }
+            Model::K95Platinum => {
+                let Settings::K95Platinum(profile) = &request.settings else {
+                    panic!("a K95 apply must carry K95 settings");
+                };
+                app.complete_apply(
+                    Model::K95Platinum,
+                    None,
+                    Some(true),
+                    Some(profile.static_color),
+                )
+            }
+        };
+        assert!(
+            error.is_none(),
+            "the launch step must never save a profile: {error:?}"
+        );
+        assert!(message.is_some(), "the launch step must report its apply");
     }
 
     /// One measured K95 collection, enough to exercise the candidate builder
@@ -6534,6 +6730,90 @@ mod tests {
         fn chance(&mut self, percent: u64) -> bool {
             self.range(100) < percent
         }
+    }
+
+    /// A lighting Stop only owes the remap a veto when a remap was actually
+    /// wanted; an idle supervisor must not inherit a session-long stop.
+    #[test]
+    fn a_lighting_stop_only_vetoes_a_wanted_remap() {
+        let mut supervisor = RemapSupervisor::new();
+        let mut stopped_by_user = false;
+        assert!(
+            lighting_stop_halts_remap(&mut supervisor, &mut stopped_by_user).is_empty(),
+            "nothing to stop means no action and no veto"
+        );
+        assert!(!stopped_by_user);
+
+        supervisor.request_start();
+        assert_eq!(
+            lighting_stop_halts_remap(&mut supervisor, &mut stopped_by_user),
+            vec![RemapAction::Stop]
+        );
+        assert!(stopped_by_user, "a wanted remap gets the deliberate stop");
+    }
+
+    /// A K95 replug is a fresh keyboard; a previous lighting Stop's veto must
+    /// not follow it.
+    #[test]
+    fn a_k95_reconnect_clears_the_lighting_stop_veto() {
+        let dir = temp_dir("lighting-veto-reconnect");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.remap_stopped_by_user = true;
+        app.integrate_refresh(Some(0), false, false, true);
+        assert!(
+            !app.remap_stopped_by_user,
+            "a reconnect must clear the lighting-stop veto"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Lighting Stop deliberately ends the remap; the terminal event that
+    /// follows must be a clean stop, not an unexpected death to restart.
+    #[test]
+    fn stopping_lighting_does_not_restart_the_remap() {
+        let mut supervisor = RemapSupervisor::new();
+        supervisor.request_start();
+        assert!(!supervisor.observe(worker::GkeyState::RemapStarted, "remap active"));
+
+        let mut stopped_by_user = false;
+        assert_eq!(
+            lighting_stop_halts_remap(&mut supervisor, &mut stopped_by_user),
+            vec![RemapAction::Stop]
+        );
+        assert!(
+            stopped_by_user,
+            "the lighting stop must set the user-stop latch"
+        );
+
+        // The worker's terminal event arrives after K95Stop stopped the scan.
+        assert!(
+            !supervisor.observe(worker::GkeyState::RemapStopped, "remap stopped"),
+            "a deliberate stop is not a superseded stop"
+        );
+        assert_eq!(
+            supervisor.terminal,
+            Some(RemapTerminal::Stopped),
+            "the terminal state must be a clean stop, not a failure"
+        );
+
+        let view = RemapView {
+            now: Instant::now(),
+            trusted: true,
+            has_binding: true,
+            k95_present: true,
+            k95_identity: Some("k95-test".into()),
+            user_stopped: true,
+            input_monitoring_needed: false,
+            heartbeat_age: Some(Duration::ZERO),
+            tick_gap: None,
+            reconnected: false,
+            auto_start_eligible: true,
+        };
+        assert!(
+            supervisor.tick(&view).is_empty(),
+            "no supervisor tick may restart the remap after a lighting Stop"
+        );
     }
 
     /// Property test: 2,000 random ticks through the one supervisor. Asserts
@@ -8647,6 +8927,119 @@ mod tests {
         assert!(!app.dirty);
     }
 
+    /// A brightness key step reports `k95_active: Some(true)` but carries no
+    /// applied colour; it must never be treated as a completed Apply.
+    #[test]
+    fn a_brightness_step_does_not_clear_dirty_edits() {
+        let dir = temp_dir("brightness-dirty");
+        let mut app = AppState::new_at(dir.clone());
+        saved_k95_profile(&mut app, "Daily", Rgb::RED);
+        let staged = Rgb::BLUE;
+        app.keyboard = staged;
+        app.dirty = true;
+        app.edit_revision += 1;
+
+        let brightness = Event {
+            model: Model::K95Platinum,
+            ok: true,
+            message: "Keyboard lighting 75% 0x03 bit 71 (Lighting key) (#800000).".into(),
+            applied: None,
+            k95_active: Some(true),
+            k95_color: None,
+            readback: None,
+            kind: None,
+            gkey: None,
+        };
+        assert!(
+            !event_confirms_apply(&brightness),
+            "a brightness step must not run complete_apply"
+        );
+        if event_confirms_apply(&brightness) {
+            let _ = app.complete_apply(
+                Model::K95Platinum,
+                None,
+                brightness.k95_active,
+                brightness.k95_color,
+            );
+        }
+        assert!(
+            app.dirty,
+            "a brightness step must not clear the owner's edits"
+        );
+        assert_eq!(app.keyboard, staged);
+
+        let applied = Event {
+            k95_color: Some(Rgb::RED),
+            kind: None,
+            ..brightness
+        };
+        assert!(
+            event_confirms_apply(&applied),
+            "a colour apply still confirms the transaction"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_listener_reading_event_clears_the_input_monitoring_gate() {
+        let mut needed = true;
+        let event = Event {
+            model: Model::K95Platinum,
+            ok: true,
+            message: "K95 brightness listener is reading.".into(),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            kind: Some(EventKind::ListenerReading),
+            readback: None,
+            gkey: None,
+        };
+        note_listener_reading(&mut needed, &event);
+        assert!(!needed, "a readable collection proves the grant is present");
+    }
+
+    #[test]
+    fn an_explicit_start_outranks_a_stale_input_monitoring_gate() {
+        let mut supervisor = RemapSupervisor::new();
+        supervisor.request_start();
+        let view = RemapView {
+            now: Instant::now(),
+            trusted: true,
+            has_binding: true,
+            k95_present: true,
+            k95_identity: Some("k95-test".into()),
+            user_stopped: false,
+            input_monitoring_needed: true,
+            heartbeat_age: None,
+            tick_gap: None,
+            reconnected: false,
+            auto_start_eligible: true,
+        };
+        assert_eq!(
+            supervisor.tick(&view),
+            vec![RemapAction::Start],
+            "SET G-KEYS must retry even while the old Input Monitoring latch is set"
+        );
+    }
+
+    #[test]
+    fn a_failed_event_that_ended_the_session_clears_the_badge() {
+        let mut active = true;
+        let event = Event {
+            model: Model::K95Platinum,
+            ok: false,
+            message: "keyboard write failed".into(),
+            applied: None,
+            k95_active: Some(false),
+            k95_color: None,
+            readback: None,
+            kind: None,
+            gkey: None,
+        };
+        record_k95_active(&mut active, &event);
+        assert!(!active, "a failed event may still end the session");
+    }
+
     /// The owner's launch requirement: opening the app must make the saved
     /// profile live. The decision must produce exactly one K95 apply carrying
     /// that profile's colour.
@@ -8776,6 +9169,94 @@ mod tests {
         assert!(
             rx.try_recv().is_err(),
             "exactly one keyboard write may be queued"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A failed K95 apply must not spend the launch attempt: the marker is
+    /// recorded only when the worker's success event arrives, so the next tick
+    /// retries the saved profile instead of leaving the keyboard dark.
+    #[test]
+    fn a_failed_apply_is_retried_on_the_next_tick() {
+        let dir = temp_dir("launch-failed-retry");
+        let mut app = AppState::new_at(dir.clone());
+        let colour = Rgb::new(34, 230, 255);
+        saved_k95_profile(&mut app, "Daily", colour);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Apply(_)
+        ));
+        let (_, queued) = queued_applies(&rx);
+        assert_eq!(queued, vec![colour], "the first attempt queues the colour");
+
+        // The worker failed before the success event: pending is cleared,
+        // busy is freed, and nothing was marked applied.
+        app.pending_apply = None;
+        app.busy = false;
+        assert!(
+            !app.launch_applied.contains(
+                &app.inventory
+                    .device(Model::K95Platinum)
+                    .expect("the keyboard is attached")
+                    .identity
+            ),
+            "a queued command is not an applied one"
+        );
+
+        let retried = run_launch_apply(&mut app, &tx);
+        assert!(
+            matches!(retried, LaunchApplyDecision::Apply(_)),
+            "the failed apply must be retried on the next tick: {retried:?}"
+        );
+        let (_, queued) = queued_applies(&rx);
+        assert_eq!(queued, vec![colour], "the retry queues exactly one colour");
+
+        // Once the success event is simulated, the attempt is spent.
+        let (_, error) = app.complete_apply(Model::K95Platinum, None, Some(true), Some(colour));
+        assert!(error.is_none());
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Skip(
+                LaunchApplySkip::AlreadyAttempted | LaunchApplySkip::AlreadyApplied
+            )
+        ));
+        assert!(rx.try_recv().is_err(), "a confirmed apply is not re-sent");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A permanently failing device must not be re-driven at the 200 ms tick
+    /// rate: two immediate retries, then a growing backoff and a hard cap.
+    #[test]
+    fn a_permanently_failing_launch_apply_is_capped() {
+        let dir = temp_dir("launch-retry-cap");
+        let mut app = AppState::new_at(dir.clone());
+        saved_k95_profile(&mut app, "Daily", Rgb::new(34, 230, 255));
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        app.note_launch_failed(Model::K95Platinum);
+        app.note_launch_failed(Model::K95Platinum);
+        assert!(
+            matches!(
+                run_launch_apply(&mut app, &tx),
+                LaunchApplyDecision::Skip(LaunchApplySkip::AlreadyAttempted)
+            ),
+            "after two failures the retry must wait for its backoff"
+        );
+        assert!(rx.try_recv().is_err(), "a backed-off retry must not queue");
+
+        // The cap is terminal until the device reconnects or the user acts.
+        app.note_launch_failed(Model::K95Platinum);
+        for _ in 0..5 {
+            assert!(matches!(
+                run_launch_apply(&mut app, &tx),
+                LaunchApplyDecision::Skip(LaunchApplySkip::AlreadyAttempted)
+            ));
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "the exhausted budget must not queue"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -9011,43 +9492,7 @@ mod tests {
     /// Queue every eligible device and simulate the worker answering each one
     /// before the next, which is the ordering the real device worker enforces.
     fn run_and_complete_launch_applies(app: &mut AppState, tx: &SyncSender<Command>) {
-        for _ in 0..8 {
-            let decision = run_launch_apply(app, tx);
-            let LaunchApplyDecision::Apply(request) = decision else {
-                break;
-            };
-            let (message, error) = match request.model {
-                Model::Sensei310 => {
-                    let Settings::Sensei310(profile) = &request.settings else {
-                        panic!("a Sensei apply must carry Sensei settings");
-                    };
-                    let applied = SenseiSettings {
-                        logo: profile.logo,
-                        wheel: profile.wheel,
-                        dpi_preset_1: profile.dpi_preset_1,
-                        dpi_preset_2: profile.dpi_preset_2,
-                        buttons: None,
-                    };
-                    app.complete_apply(Model::Sensei310, Some(&applied), None, None)
-                }
-                Model::K95Platinum => {
-                    let Settings::K95Platinum(profile) = &request.settings else {
-                        panic!("a K95 apply must carry K95 settings");
-                    };
-                    app.complete_apply(
-                        Model::K95Platinum,
-                        None,
-                        Some(true),
-                        Some(profile.static_color),
-                    )
-                }
-            };
-            assert!(
-                error.is_none(),
-                "the launch step must never save a profile: {error:?}"
-            );
-            assert!(message.is_some(), "the launch step must report its apply");
-        }
+        let _ = run_all_launch_applies(app, tx);
     }
 
     /// The owner's launch requirement: both attached devices come up wearing

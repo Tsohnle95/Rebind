@@ -153,6 +153,9 @@ mod imp {
         REQUESTS.fetch_add(1, Ordering::SeqCst);
         let activity = unsafe { begin_latency_critical_activity() };
         if activity.is_null() {
+            // Do not spend the one-shot on a failed runtime call: a later
+            // command may retry once, and the caller can surface the failure.
+            REQUESTED.store(false, Ordering::SeqCst);
             return false;
         }
         ACTIVITY.store(activity, Ordering::SeqCst);
