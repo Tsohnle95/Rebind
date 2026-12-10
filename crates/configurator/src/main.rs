@@ -6934,6 +6934,60 @@ mod tests {
         }
     }
 
+    /// A02 status rows are a fixed-size dot plus a label. A label with no
+    /// intrinsic size reservation can be solved to zero or negative width and
+    /// height next to a fixed dot, which renders as an orphan dot (seen on the
+    /// DPI ACTIVE badge and the K95 lighting line). Every status label must
+    /// reserve its own size; sliders and cards are not status rows.
+    #[test]
+    fn status_labels_reserve_their_own_size() {
+        let slint = include_str!("../ui/app.slint");
+
+        // The label, and the non-zero minimum it must declare.
+        for (marker, minimum) in [
+            ("text: \"ACTIVE\";", "min-width: 40px;"),
+            ("text: root.k95-lighting-active ?", "min-width: 150px;"),
+            ("text: root.state == 1 ? \"ACTIVE\"", "min-width: 170px;"),
+            ("text: root.profile-toast-label;", "min-width: 120px;"),
+            ("text: root.state-label;", "min-width: 60px;"),
+            ("text: \"CANNOT BE UNDONE\";", "min-width: 108px;"),
+        ] {
+            let at = slint
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing status label {marker}"));
+            let start = slint[..at].rfind("Text {").expect("a Text block");
+            let tail = &slint[start..];
+            let end = tail.find('}').expect("a closed Text block");
+            let block = &tail[..end];
+            assert!(
+                block.contains(minimum),
+                "{marker} must reserve a non-zero width ({minimum})"
+            );
+            assert!(
+                block.contains("min-height:"),
+                "{marker} must reserve a non-zero height"
+            );
+            assert!(
+                !block.contains("min-width: 0px;") && !block.contains("min-height: 0px;"),
+                "{marker} still allows the layout to collapse it"
+            );
+        }
+
+        // The bind result is not in a layout at all; it is positioned with an
+        // explicit width and the row's reserved height.
+        let at = slint
+            .find("text: root.bind-result;")
+            .expect("bind result label");
+        let start = slint[..at].rfind("Text {").expect("a Text block");
+        let tail = &slint[start..];
+        let block = &tail[..tail.find('}').expect("a closed Text block")];
+        assert!(
+            block.contains("width: max(parent.width - 42px, 0px);")
+                && block.contains("height: parent.height;"),
+            "the bind result must keep its explicit width and reserved height"
+        );
+    }
+
     /// Presentation contract for the design pass. `Theme` must stay the
     /// layered near-black + single-hairline system with exactly the three
     /// chosen accents, and the removed gold accent family must never come

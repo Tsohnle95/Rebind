@@ -272,6 +272,9 @@ component PageHeader inherits Rectangle {
                 font-size: 8px;
                 font-weight: 700;
                 letter-spacing: 1px;
+                min-width: 60px;
+                min-height: 10px;
+                overflow: elide;
                 vertical-alignment: center;
             }
         }
@@ -297,6 +300,8 @@ component RemapStatus inherits HorizontalBox {
             : root.state == 2 ? Theme.warning
             : Theme.faint;
     }
+    // The label reserves its own size: a status row must never let the text
+    // collapse to zero next to a fixed-size dot.
     Text {
         text: root.state == 1 ? "ACTIVE"
             : root.state == 2 ? "PERMISSION NEEDED"
@@ -309,6 +314,9 @@ component RemapStatus inherits HorizontalBox {
         font-size: 9px;
         font-weight: 800;
         letter-spacing: 1.2px;
+        min-width: 170px;
+        min-height: 12px;
+        overflow: elide;
         vertical-alignment: center;
     }
 }
@@ -1293,6 +1301,8 @@ component DpiCard inherits Panel {
                     font-size: 9px;
                     font-weight: 800;
                     letter-spacing: 1px;
+                    min-width: 40px;
+                    min-height: 12px;
                     vertical-alignment: center;
                 }
             }
@@ -2096,6 +2106,8 @@ component SaveToMouseConfirm inherits Rectangle {
                 font-size: 9px;
                 font-weight: 800;
                 letter-spacing: 1px;
+                min-width: 108px;
+                min-height: 12px;
                 vertical-alignment: center;
             }
         }
@@ -3237,6 +3249,9 @@ export component AppWindow inherits Window {
                                                 text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
                                                 color: root.k95-lighting-active ? Theme.lime : Theme.dim;
                                                 font-size: 10px;
+                                                min-width: 150px;
+                                                min-height: 12px;
+                                                overflow: elide;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -3407,6 +3422,8 @@ export component AppWindow inherits Window {
                 color: Theme.text;
                 font-size: 13px;
                 font-weight: 700;
+                min-width: 120px;
+                min-height: 16px;
                 vertical-alignment: center;
                 overflow: elide;
             }
