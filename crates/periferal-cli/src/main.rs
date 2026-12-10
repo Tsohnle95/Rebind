@@ -37,7 +37,7 @@ USAGE:
     periferal enumerate-stress [--repeat <n>]
     periferal soak [--seconds <n>] [--threads <n>]
     periferal profile-save [--logo <#rrggbb>] [--wheel <#rrggbb>] [--dpi1 <n>] [--dpi2 <n>]
-                           [--keyboard-color <#rrggbb>] [--name <name>]
+                           [--keyboard-color <#rrggbb>] [--name <name>] [--lighting on|off]
     periferal profile-list
     periferal k95-keymap --list | --set <src-usage> <dst-usage> | --restore [--yes]
     periferal sensei-button --index <1-8> (--keyboard <usage> | --mouse <1-8> | --dpi | --disabled)
@@ -66,6 +66,8 @@ OPTIONS:
     --mouse <1-8>       Map the mouse button to another mouse button.
     --dpi               Map the mouse button to the DPI switch.
     --disabled          Disable the mouse button.
+    --lighting on|off   profile-save: store the mouse lighting switch; omitted
+                        preserves the existing profile's flag (default on).
     --dry-run           Print the exact reports without sending anything.
     --yes               Required for any command that writes to a device.
 ";
@@ -100,6 +102,8 @@ struct Options {
     keyboard: Option<u8>,
     keyboard_color: Option<Rgb>,
     name: Option<String>,
+    /// `profile-save` lighting flag: `Some(false)` keeps the mouse dark.
+    lighting: Option<bool>,
     mouse: Option<u8>,
     dpi: bool,
     disabled: bool,
@@ -210,6 +214,20 @@ impl Options {
                         .next()
                         .ok_or_else(|| "--name requires a value".to_string())?;
                     options.name = Some(value.clone());
+                }
+                "--lighting" => {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| "--lighting requires on or off".to_string())?;
+                    options.lighting = Some(match value.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        _ => {
+                            return Err(format!(
+                                "invalid --lighting value {value:?}; use on or off"
+                            ));
+                        }
+                    });
                 }
                 "--keyboard" | "--mouse" => {
                     let value = iter

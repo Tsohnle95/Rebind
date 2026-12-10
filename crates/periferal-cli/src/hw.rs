@@ -943,6 +943,13 @@ pub fn soak(seconds: u64, threads: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolve a profile's lighting switch on save: an explicit `--lighting`
+/// wins, otherwise the existing profile's flag is kept, and a brand-new
+/// profile starts enabled.
+fn lighting_enabled_for(existing: Option<bool>, requested: Option<bool>) -> bool {
+    requested.or(existing).unwrap_or(true)
+}
+
 /// `profile-save`: persist portable values to the per-user profile store. No
 /// device is opened and nothing is applied; the window loads these profiles.
 pub fn profile_save(options: &crate::Options) -> Result<(), String> {
@@ -967,17 +974,49 @@ pub fn profile_save(options: &crate::Options) -> Result<(), String> {
         || options.wheel.is_some()
         || options.dpi1.is_some()
         || options.dpi2.is_some()
+        || options.lighting.is_some()
     {
+        // Update the existing same-named Sensei profile instead of always
+        // writing the GUI's first-profile id. Its lighting switch is preserved
+        // when --lighting is omitted, so a CLI save cannot silently turn a
+        // disabled profile back on.
+        let existing = store.find_named(peripheral_core::Model::Sensei310, &name);
+        let existing_settings = existing.and_then(|profile| match &profile.settings {
+            Settings::Sensei310(settings) => Some(settings.clone()),
+            Settings::K95Platinum(_) => None,
+        });
+        let lighting_enabled = lighting_enabled_for(
+            existing_settings.as_ref().map(|s| s.lighting_enabled),
+            options.lighting,
+        );
+        let id = existing
+            .map(|profile| profile.id.clone())
+            .unwrap_or_else(|| "default-sensei-310".to_string());
+        // Omitted values keep the existing profile's values. `--lighting off`
+        // alone must only flip the switch, not wipe the stored colours with
+        // black defaults.
         let settings = Settings::Sensei310(SenseiSettings {
-            logo: options.logo.unwrap_or(Rgb::BLACK),
-            wheel: options.wheel.unwrap_or(Rgb::BLACK),
-            dpi_preset_1: options.dpi1.unwrap_or(800),
-            dpi_preset_2: options.dpi2.unwrap_or(1600),
+            logo: options
+                .logo
+                .or(existing_settings.as_ref().map(|s| s.logo))
+                .unwrap_or(Rgb::BLACK),
+            wheel: options
+                .wheel
+                .or(existing_settings.as_ref().map(|s| s.wheel))
+                .unwrap_or(Rgb::BLACK),
+            dpi_preset_1: options
+                .dpi1
+                .or(existing_settings.as_ref().map(|s| s.dpi_preset_1))
+                .unwrap_or(800),
+            dpi_preset_2: options
+                .dpi2
+                .or(existing_settings.as_ref().map(|s| s.dpi_preset_2))
+                .unwrap_or(1600),
             dpi_preset_3: None,
             dpi_preset_4: None,
-            lighting_enabled: true,
+            lighting_enabled,
         });
-        let profile = Profile::new("default-sensei-310", name.clone(), settings);
+        let profile = Profile::new(id, name.clone(), settings);
         store.upsert(profile).map_err(|error| error.to_string())?;
         saved.push("sensei-310");
     }
@@ -1259,4 +1298,22 @@ pub fn k95_gkey_scan(seconds: u64, software: bool) -> Result<(), String> {
         println!("K95 hardware input mode restored.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lighting_enabled_for;
+
+    /// `profile-save` must not re-enable a disabled profile when it upserts
+    /// without an explicit `--lighting` flag, while an explicit flag always
+    /// wins and a new profile defaults to enabled.
+    #[test]
+    fn profile_save_preserves_a_disabled_lighting_switch() {
+        assert!(!lighting_enabled_for(Some(false), None));
+        assert!(lighting_enabled_for(Some(true), None));
+        assert!(!lighting_enabled_for(Some(true), Some(false)));
+        assert!(lighting_enabled_for(Some(false), Some(true)));
+        assert!(lighting_enabled_for(None, None));
+        assert!(!lighting_enabled_for(None, Some(false)));
+    }
 }

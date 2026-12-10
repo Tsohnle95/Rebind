@@ -438,6 +438,32 @@ mod tests {
         assert_eq!(logo.kind, ReportKind::Feature);
     }
 
+    /// The "lights off" state is not a new packet: black goes through the
+    /// ordinary static-lighting encoder. Pin the zero colour stops so a future
+    /// refactor cannot change the bytes the mouse receives when lighting is
+    /// disabled.
+    #[test]
+    fn black_lighting_frames_are_the_zero_colour_stops() {
+        let logo = encode_static_lighting(LedZone::Logo, Rgb::BLACK);
+        assert_eq!(
+            logo.framed(),
+            from_hex(
+                "00 5B 00 00 E8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 \
+                 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00"
+            )
+            .unwrap()
+        );
+        let wheel = encode_static_lighting(LedZone::Wheel, Rgb::BLACK);
+        assert_eq!(
+            wheel.framed(),
+            from_hex(
+                "00 5B 00 01 E8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 \
+                 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00"
+            )
+            .unwrap()
+        );
+    }
+
     #[test]
     fn default_button_map_matches_the_reference_frame() {
         let map = ButtonMap::default_map();
