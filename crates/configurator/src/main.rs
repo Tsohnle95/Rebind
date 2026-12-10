@@ -2464,6 +2464,14 @@ fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementActi
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Layout render: the headless capture path. It installs a
+    // MinimalSoftwareWindow platform before any Slint component exists, writes
+    // one PPM and exits. It must stay before HID init and before any Windowed
+    // component so a capture can never open a window.
+    if std::env::args().any(|arg| arg == "--layout-render" || arg.starts_with("--layout-render=")) {
+        let args: Vec<String> = std::env::args().collect();
+        return layout_lab::render(&args);
+    }
     // Layout lab: a separate, HID-free proposal window at a fixed 1180x912.
     if std::env::args().any(|arg| arg == "--layout-lab" || arg.starts_with("--layout-lab=")) {
         let args: Vec<String> = std::env::args().collect();

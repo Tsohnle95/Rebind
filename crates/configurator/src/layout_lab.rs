@@ -102,6 +102,114 @@ pub fn run(args: &[String]) -> Result<(), slint::PlatformError> {
     ui.run()
 }
 
+/// `--layout-render <layout>-<page> <out.ppm>`: the capture path.
+///
+/// This installs a `MinimalSoftwareWindow` as the Slint platform before the
+/// component is created, renders one 1180x912 frame into a `SharedPixelBuffer`
+/// and writes a binary P6 PPM. There is no winit backend, no window adapter
+/// that talks to the OS, and no event loop: the process writes the file and
+/// exits. `--layout-lab` remains the only windowed path.
+pub fn render(args: &[String]) -> Result<(), slint::PlatformError> {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, PlatformError, WindowAdapter};
+    use slint::{PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
+    use std::io::Write;
+    use std::rc::Rc;
+
+    struct RenderPlatform {
+        window: Rc<MinimalSoftwareWindow>,
+    }
+
+    impl Platform for RenderPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.window.clone())
+        }
+    }
+
+    let mut spec: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--layout-render" {
+            spec = iter.next().cloned();
+            out = iter.next().cloned();
+        } else if let Some(value) = arg.strip_prefix("--layout-render=") {
+            spec = Some(value.to_string());
+            out = iter.next().cloned();
+        }
+    }
+    let (Some(spec), Some(out)) = (spec, out) else {
+        eprint!("{}", usage());
+        return Ok(());
+    };
+    let Some((layout, page)) = parse_spec(&spec) else {
+        eprintln!("layout-render: unknown id {spec:?}\n");
+        eprint!("{}", usage());
+        return Ok(());
+    };
+    let Some(tag) = tag_for(&spec) else {
+        return Ok(());
+    };
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(RenderPlatform {
+        window: window.clone(),
+    }))
+    .map_err(|error| {
+        slint::PlatformError::Other(format!("layout-render: platform setup failed: {error}"))
+    })?;
+
+    let ui = LayoutLabWindow::new()?;
+    ui.set_layout(layout as i32);
+    ui.set_page(page.into());
+    ui.set_tag(tag.into());
+
+    // `show` marks the in-process MinimalSoftwareWindow visible. It does not
+    // create an OS window or talk to a window server.
+    ui.show()?;
+
+    const W: usize = 1180;
+    const H: usize = 912;
+    window.set_size(PhysicalSize::new(W as u32, H as u32));
+    window.request_redraw();
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(W as u32, H as u32);
+    let painted = window.draw_if_needed(|renderer| {
+        renderer.render(buffer.make_mut_slice(), W);
+    });
+    if !painted {
+        return Err(slint::PlatformError::Other(format!(
+            "layout-render: {spec} did not paint"
+        )));
+    }
+
+    let bytes = buffer.as_bytes();
+    let first = bytes.get(0..3).map(|p| [p[0], p[1], p[2]]);
+    let uniform = first.is_some_and(|first| {
+        bytes
+            .chunks(3)
+            .all(|pixel| pixel[0] == first[0] && pixel[1] == first[1] && pixel[2] == first[2])
+    });
+
+    let mut file = std::fs::File::create(&out).map_err(|error| {
+        slint::PlatformError::Other(format!("layout-render: cannot create {out}: {error}"))
+    })?;
+    write!(file, "P6\n{W} {H}\n255\n").map_err(|error| {
+        slint::PlatformError::Other(format!("layout-render: cannot write {out}: {error}"))
+    })?;
+    file.write_all(bytes).map_err(|error| {
+        slint::PlatformError::Other(format!("layout-render: cannot write {out}: {error}"))
+    })?;
+    file.flush().map_err(|error| {
+        slint::PlatformError::Other(format!("layout-render: cannot flush {out}: {error}"))
+    })?;
+
+    println!(
+        "layout-render: {spec} -> {out} ({} bytes, {W}x{H}, uniform={uniform})",
+        bytes.len() + 16
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
