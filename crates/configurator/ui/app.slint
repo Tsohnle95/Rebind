@@ -113,11 +113,16 @@ export global SenseiLayout {
     out property <length> header-height: 14px;
     out property <length> page-spacing: 16px;
     out property <length> column-gap: 20px;
-    // The per-page column's flex basis. A row needs 480 + 20 + 320 = 820px of
-    // page content, so the column wraps under the stage on narrower windows
-    // without the stage moving.
+    // The per-page column's flex basis. A side-by-side row needs
+    // 480 + 20 + 320 = 820px of page content.
     out property <length> column-width: 320px;
     out property <length> column-max-width: 380px;
+    // The one explicit breakpoint. The window may show the row side by side
+    // only when it can hold the whole frame with the column at its basis:
+    // 300px device sidebar + 2 * 16px page padding + 480px stage
+    // + 20px gutter + 320px column = 1152px. Below this the column stacks
+    // under the stage. No flex wrap is allowed to make this decision.
+    out property <length> split-width: 1152px;
 }
 
 // Every card in the app is a Panel: a neutral card surface, one 1px hairline,
@@ -2265,6 +2270,10 @@ export component AppWindow inherits Window {
     in-out property <string> g-scan-text: "No G-key scan yet.";
     in-out property <int> sensei-page: 0;
     in-out property <int> k95-page: 0;
+    // The one Sensei breakpoint decision, derived from the real window width.
+    // Everything that must change at the breakpoint reads this, so there is no
+    // second copy of the threshold anywhere in the pages.
+    out property <bool> sensei-side-by-side: root.width >= SenseiLayout.split-width;
     in-out property <string> selected-key-label: "A";
     in-out property <int> selected-key-usage: 4;
     in-out property <int> selected-key-g: 0;
@@ -2641,6 +2650,12 @@ export component AppWindow inherits Window {
                 // when its preferred width is under the viewport.
                 horizontal-scrollbar-policy: always-off;
                 VerticalBox {
+                    // The page is exactly as wide as the viewport: without this
+                    // the ScrollView derives its content width from the row,
+                    // and a no-wrap row that derives its width from the page
+                    // would be a binding loop. Horizontal scrolling is off, so
+                    // the page never needs to be wider than the viewport.
+                    width: parent.width;
                     padding: 16px;
                     // Extra bottom padding so the last line of any card can
                     // always be scrolled clear of the viewport edge.
@@ -2681,11 +2696,19 @@ export component AppWindow inherits Window {
                                 state-label: root.busy ? "WORKING" : "CONNECTED";
                                 state-ok: !root.busy;
                             }
-                            FlexboxLayout {
-                                spacing: SenseiLayout.column-gap;
-                                alignment: start;
-                                cross-axis-alignment: start;
+                            // Explicit breakpoint row (the threshold is
+                            // SenseiLayout.split-width): side by side at/above
+                            // it, stacked below. The stage is pinned at (0,0)
+                            // in both modes, so the mouse never moves.
+                            Rectangle {
+                                height: root.sensei-side-by-side
+                                    ? max(SenseiLayout.stage-height, lighting-column.height)
+                                    : SenseiLayout.stage-height + SenseiLayout.column-gap + lighting-column.height;
                                 SenseiStage {
+                                    x: 0;
+                                    y: 0;
+                                    width: SenseiLayout.stage-width;
+                                    height: SenseiLayout.stage-height;
                                     selected-zone <=> root.palette-target;
                                     show-light-cues: true;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
@@ -2733,10 +2756,15 @@ export component AppWindow inherits Window {
                                 // title, lens, RGB readout, sliders and the
                                 // saved palette all belong to whichever part is
                                 // selected on the mouse.
-                                VerticalBox {
-                                    preferred-width: SenseiLayout.column-width;
-                                    min-width: 0px;
-                                    max-width: SenseiLayout.column-max-width;
+                                lighting-column := VerticalBox {
+                                    // The one placement rule: beside the stage
+                                    // at/above the breakpoint, below it otherwise.
+                                    x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;
+                                    y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
+                                    width: root.sensei-side-by-side
+                                        ? min(max(parent.width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                        : min(parent.width, SenseiLayout.column-max-width);
+                                    height: self.preferred-height;
                                     alignment: start;
                                     MouseLightingCard {
                                         min-width: 0px;
@@ -2767,11 +2795,19 @@ export component AppWindow inherits Window {
                                 state-label: root.busy ? "WORKING" : "CONNECTED";
                                 state-ok: !root.busy;
                             }
-                            FlexboxLayout {
-                                spacing: SenseiLayout.column-gap;
-                                alignment: start;
-                                cross-axis-alignment: start;
+                            // Explicit breakpoint row (the threshold is
+                            // SenseiLayout.split-width): side by side at/above
+                            // it, stacked below. The stage is pinned at (0,0)
+                            // in both modes, so the mouse never moves.
+                            Rectangle {
+                                height: root.sensei-side-by-side
+                                    ? max(SenseiLayout.stage-height, dpi-column.height)
+                                    : SenseiLayout.stage-height + SenseiLayout.column-gap + dpi-column.height;
                                 SenseiStage {
+                                    x: 0;
+                                    y: 0;
+                                    width: SenseiLayout.stage-width;
+                                    height: SenseiLayout.stage-height;
                                     selected-zone <=> root.mouse-zone;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
@@ -2780,10 +2816,13 @@ export component AppWindow inherits Window {
                                 // The current-value readout sits with the
                                 // presets it writes, so the stage row above
                                 // cannot be pushed down by page extras.
-                                VerticalBox {
-                                    preferred-width: SenseiLayout.column-width;
-                                    min-width: 0px;
-                                    max-width: SenseiLayout.column-max-width;
+                                dpi-column := VerticalBox {
+                                    x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;
+                                    y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
+                                    width: root.sensei-side-by-side
+                                        ? min(max(parent.width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                        : min(parent.width, SenseiLayout.column-max-width);
+                                    height: self.preferred-height;
                                     spacing: 14px;
                                     alignment: start;
                                     VerticalBox {
@@ -2871,11 +2910,19 @@ export component AppWindow inherits Window {
                                 state-label: root.busy ? "WORKING" : "CONNECTED";
                                 state-ok: !root.busy;
                             }
-                            FlexboxLayout {
-                                spacing: SenseiLayout.column-gap;
-                                alignment: start;
-                                cross-axis-alignment: start;
+                            // Explicit breakpoint row (the threshold is
+                            // SenseiLayout.split-width): side by side at/above
+                            // it, stacked below. The stage is pinned at (0,0)
+                            // in both modes, so the mouse never moves.
+                            Rectangle {
+                                height: root.sensei-side-by-side
+                                    ? max(SenseiLayout.stage-height, buttons-column.height)
+                                    : SenseiLayout.stage-height + SenseiLayout.column-gap + buttons-column.height;
                                 SenseiStage {
+                                    x: 0;
+                                    y: 0;
+                                    width: SenseiLayout.stage-width;
+                                    height: SenseiLayout.stage-height;
                                     selected-zone <=> root.mouse-zone;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
@@ -2903,12 +2950,15 @@ export component AppWindow inherits Window {
                                     MouseCallout { x: SenseiLayout.callout-x; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
                                     MouseCallout { x: SenseiLayout.callout-x; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
                                 }
-                                if root.button-card-open : VerticalBox {
-                                    preferred-width: SenseiLayout.column-width;
-                                    min-width: 0px;
-                                    max-width: SenseiLayout.column-max-width;
+                                buttons-column := VerticalBox {
+                                    x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;
+                                    y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
+                                    width: root.sensei-side-by-side
+                                        ? min(max(parent.width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                        : min(parent.width, SenseiLayout.column-max-width);
+                                    height: self.preferred-height;
                                     alignment: start;
-                                    BindingCard {
+                                    if root.button-card-open : BindingCard {
                                         badge-label: root.button-label(root.button-index);
                                         binding-label: root.button-binding;
                                         busy: root.busy;
