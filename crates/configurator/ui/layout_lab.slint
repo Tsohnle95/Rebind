@@ -1,66 +1,21 @@
 // Layout lab: a standalone layout-study window for the configurator.
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Theme, MouseBoard } from "app.slint";
 //
 // Opened with `--layout-lab <layout>-<page>` (for example `7-bind`); the normal
 // configurator never imports this file. Every proposal is one static 1180x912
 // frame at a fixed size, painted with the same near-black surfaces, hairlines,
 // radii and three accents as the app. There is no HID access, no AppState and
-// no device worker: the mouse and keyboard are neutral blocks and every value
-// is illustrative.
+// no device worker. The mouse and keyboard are the app's own rendered
+// artwork; every value shown is illustrative.
 //
 // Ten layout systems share one parameterised PageContent component. The page
 // ids are lit (mouse lighting), dpi, btn (mouse buttons), bind (K95 key
 // bindings), kbl (K95 lighting) and none (no-device empty state).
 
 export global Lab {
-    // Surfaces, dark to light: page < card < raised < hover.
-    out property <color> bg: #05070a;
-    out property <color> bg-2: #090c11;
-    out property <color> panel: #0e131a;
-    out property <color> panel-2: #131a22;
-    out property <color> panel-3: #1a222c;
-    out property <color> well: #04060a;
-
-    // One hairline family.
-    out property <color> border-soft: #121820;
-    out property <color> border: #1c242e;
-    out property <color> border-hot: #2c3542;
-    out property <color> hairline: #ffffff0d;
-
-    // Text tiers.
-    out property <color> text: #eff2f6;
-    out property <color> muted: #99a3b0;
-    out property <color> dim: #78808c;
-    out property <color> faint: #4a5460;
-
-    // Exactly three accents, used the same way as the app.
-    out property <color> ice: #4fd8ff;
-    out property <color> ice-soft: #4fd8ff14;
-    out property <color> ice-line: #4fd8ff66;
-    out property <color> violet: #a78bfa;
-    out property <color> violet-text: #cbc3ff;
-    out property <color> violet-soft: #a78bfa14;
-    out property <color> violet-line: #a78bfa66;
-    out property <color> violet-ink: #0d0a18;
-    out property <color> lime: #b8f24a;
-    out property <color> lime-soft: #b8f24a14;
-    out property <color> amber: #ffb257;
-    out property <color> coral: #ff6b74;
-
-    // One radius scale.
-    out property <length> radius: 14px;
-    out property <length> radius-control: 10px;
-    out property <length> radius-well: 8px;
-
-    // Static card surfaces.
-    out property <brush> surface-card: @linear-gradient(158deg, #0f141b 0%, #0a0e14 58%, #080b10 100%);
-    out property <brush> surface-raised: @linear-gradient(158deg, #151a22 0%, #10141b 55%, #0b0e13 100%);
-    out property <brush> surface-selected: @linear-gradient(158deg, #1a1730 0%, #15122a 55%, #100e21 100%);
-    out property <brush> surface-well: @linear-gradient(180deg, #05070a 0%, #080b10 55%, #0a0e13 100%);
-    out property <brush> surface-bar: @linear-gradient(180deg, #12171e 0%, #0d1117 62%, #090c10 100%);
-    out property <brush> surface-key: @linear-gradient(180deg, #1a212a 0%, #141a22 46%, #0f141a 100%);
-    out property <brush> surface-primary: @linear-gradient(180deg, #c4b2ff 0%, #a78bfa 48%, #8b6ce8 100%);
-
+    // The one palette is the app's own Theme (imported from app.slint); this
+    // global keeps only the lab's demo data and page labels.
     // Demo data. The owner asked for real values, so these are the same
     // literals the app shows for a red logo and a red keyboard.
     out property <[color]> swatches: [
@@ -161,23 +116,23 @@ export global Lab {
 // ── primitives ────────────────────────────────────────────────────────────
 
 component Panel inherits Rectangle {
-    background: Lab.surface-card;
-    border-radius: Lab.radius;
+    background: Theme.surface-card;
+    border-radius: Theme.radius;
     border-width: 1px;
-    border-color: Lab.border;
+    border-color: Theme.border;
 
     Rectangle {
-        x: Lab.radius;
+        x: Theme.radius;
         y: 1px;
-        width: max(parent.width - Lab.radius * 2, 0px);
+        width: max(parent.width - Theme.radius * 2, 0px);
         height: 1px;
-        background: Lab.hairline;
+        background: Theme.hairline;
     }
 }
 
 component Well inherits Rectangle {
-    background: Lab.surface-well;
-    border-radius: Lab.radius-well;
+    background: Theme.surface-well;
+    border-radius: Theme.radius-well;
     border-width: 1px;
     border-color: #151b23;
 
@@ -208,7 +163,7 @@ component SectionLabel inherits HorizontalBox {
         text: root.label;
         font-size: root.dense ? 8px : 10px;
         font-weight: 800;
-        color: Lab.violet;
+        color: Theme.violet;
         letter-spacing: root.dense ? 1.1px : 1.4px;
         vertical-alignment: center;
         overflow: elide;
@@ -217,7 +172,7 @@ component SectionLabel inherits HorizontalBox {
 
 component Hairline inherits Rectangle {
     height: 1px;
-    background: Lab.border-soft;
+    background: Theme.border-soft;
 }
 
 component GameButton inherits Rectangle {
@@ -234,25 +189,25 @@ component GameButton inherits Rectangle {
     min-width: root.stretch ? 0px : root.btn-width;
     horizontal-stretch: root.stretch ? 1 : 0;
     height: root.btn-height;
-    border-radius: min(root.btn-height / 2, Lab.radius-control);
+    border-radius: min(root.btn-height / 2, Theme.radius-control);
     border-width: 1px;
-    background: !root.enabled ? Lab.panel
-        : root.primary ? Lab.surface-primary
+    background: !root.enabled ? Theme.panel
+        : root.primary ? Theme.surface-primary
         : root.ghost ? transparent
-        : Lab.surface-raised;
-    border-color: !root.enabled ? Lab.border
+        : Theme.surface-raised;
+    border-color: !root.enabled ? Theme.border
         : root.primary ? #b9a2ff
-        : root.ghost ? Lab.violet-line
-        : Lab.border-hot;
+        : root.ghost ? Theme.violet-line
+        : Theme.border-hot;
     opacity: root.enabled ? 1.0 : 0.45;
 
     Text {
         text: root.label;
         font-size: root.text-size;
         font-weight: 800;
-        color: !root.enabled ? Lab.faint
-            : root.primary ? Lab.violet-ink
-            : Lab.violet-text;
+        color: !root.enabled ? Theme.faint
+            : root.primary ? Theme.violet-ink
+            : Theme.violet-text;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -262,7 +217,7 @@ component GameButton inherits Rectangle {
 component Chip inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
-    in property <color> tint: Lab.violet;
+    in property <color> tint: Theme.violet;
     in property <bool> dense: false;
     in property <length> chip-width: 0px;
 
@@ -271,9 +226,9 @@ component Chip inherits Rectangle {
     min-width: self.preferred-width;
     max-width: self.preferred-width;
     border-radius: 7px;
-    background: root.active ? Lab.violet-soft : Lab.surface-well;
+    background: root.active ? Theme.violet-soft : Theme.surface-well;
     border-width: 1px;
-    border-color: root.active ? root.tint : Lab.border;
+    border-color: root.active ? root.tint : Theme.border;
 
     Text {
         x: 0;
@@ -281,7 +236,7 @@ component Chip inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: root.label;
-        color: root.active ? root.tint : Lab.dim;
+        color: root.active ? root.tint : Theme.dim;
         font-size: root.dense ? 8px : 9px;
         font-weight: 800;
         letter-spacing: 0.8px;
@@ -298,15 +253,15 @@ component Swatch inherits Rectangle {
 
     width: 28px;
     height: 28px;
-    border-radius: Lab.radius-well;
-    background: root.add ? Lab.surface-raised : root.swatch;
+    border-radius: Theme.radius-well;
+    background: root.add ? Theme.surface-raised : root.swatch;
     border-width: 1px;
-    border-color: root.selected ? Lab.text : root.add ? Lab.border : #ffffff33;
+    border-color: root.selected ? Theme.text : root.add ? Theme.border : #ffffff33;
 
     Text {
         visible: root.add;
         text: "+";
-        color: Lab.muted;
+        color: Theme.muted;
         font-size: 13px;
         font-weight: 700;
         horizontal-alignment: center;
@@ -317,7 +272,7 @@ component Swatch inherits Rectangle {
 component LabSlider inherits Rectangle {
     in property <string> label: "R";
     in property <int> value: 255;
-    in property <color> tint: Lab.violet;
+    in property <color> tint: Theme.violet;
     in property <bool> dense: false;
 
     height: root.dense ? 26px : 34px;
@@ -329,7 +284,7 @@ component LabSlider inherits Rectangle {
         width: 22px;
         height: parent.height;
         text: root.label;
-        color: Lab.muted;
+        color: Theme.muted;
         font-size: root.dense ? 8px : 9px;
         font-weight: 800;
         vertical-alignment: center;
@@ -340,9 +295,9 @@ component LabSlider inherits Rectangle {
         width: max(parent.width - 64px, 0px);
         height: 4px;
         border-radius: 2px;
-        background: Lab.surface-well;
+        background: Theme.surface-well;
         border-width: 1px;
-        border-color: Lab.border;
+        border-color: Theme.border;
     }
     Rectangle {
         x: 24px;
@@ -359,7 +314,7 @@ component LabSlider inherits Rectangle {
         width: 10px;
         height: 10px;
         border-radius: 5px;
-        background: Lab.text;
+        background: Theme.text;
         border-width: 1px;
         border-color: #00000066;
     }
@@ -369,7 +324,7 @@ component LabSlider inherits Rectangle {
         width: 36px;
         height: parent.height;
         text: "\{root.value}";
-        color: Lab.text;
+        color: Theme.text;
         font-size: root.dense ? 8px : 10px;
         font-family: "Menlo";
         horizontal-alignment: right;
@@ -391,13 +346,13 @@ component ToggleRow inherits Rectangle {
         width: 18px;
         height: 18px;
         border-radius: 5px;
-        background: root.checked ? Lab.violet-soft : Lab.surface-well;
+        background: root.checked ? Theme.violet-soft : Theme.surface-well;
         border-width: 1px;
-        border-color: root.checked ? Lab.violet : Lab.border;
+        border-color: root.checked ? Theme.violet : Theme.border;
         Text {
             visible: root.checked;
             text: "✓";
-            color: Lab.lime;
+            color: Theme.lime;
             font-size: 10px;
             font-weight: 800;
             horizontal-alignment: center;
@@ -410,7 +365,7 @@ component ToggleRow inherits Rectangle {
         width: max(parent.width - 28px, 0px);
         height: parent.height;
         text: root.label;
-        color: root.checked ? Lab.text : Lab.muted;
+        color: root.checked ? Theme.text : Theme.muted;
         font-size: root.dense ? 8px : 9px;
         font-weight: 800;
         letter-spacing: 0.9px;
@@ -424,9 +379,9 @@ component LabTag inherits Rectangle {
     in property <string> tag: "";
     height: 42px;
     background: #ffffff05;
-    border-radius: Lab.radius-well;
+    border-radius: Theme.radius-well;
     border-width: 1px;
-    border-color: Lab.border-soft;
+    border-color: Theme.border-soft;
 
     Rectangle {
         x: 10px;
@@ -434,7 +389,7 @@ component LabTag inherits Rectangle {
         width: 3px;
         height: parent.height - 18px;
         border-radius: 2px;
-        background: Lab.violet;
+        background: Theme.violet;
     }
     Text {
         x: 20px;
@@ -442,7 +397,7 @@ component LabTag inherits Rectangle {
         width: max(parent.width - 30px, 0px);
         height: parent.height;
         text: root.tag;
-        color: Lab.muted;
+        color: Theme.muted;
         font-size: 9px;
         font-weight: 600;
         vertical-alignment: center;
@@ -454,223 +409,74 @@ component LabTag inherits Rectangle {
 // These are deliberately plain: proportions, seams and one lit area. They are
 // a layout study, not the product artwork.
 
-component MouseGlyph inherits Rectangle {
-    in property <color> light-color: #ff0000;
-    in property <bool> show-cue: true;
+// The real mouse artwork, for stages that are too small for MouseBoard's
+// native 250x330 board. These are the same body/RGB images MouseBoard uses.
+component RealMouse inherits Rectangle {
+    in property <bool> lighting: true;
+    in property <color> logo-color: #ff0000;
+    in property <color> wheel-color: #ff0000;
 
-    // The body is a tall rounded block with a seam, two side buttons, a wheel
-    // and one lit logo pad. Every dimension is a fraction of the requested
-    // size so the same block works at 140px and at 300px.
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        border-radius: min(parent.width, parent.height) * 440 / 1000;
-        background: @linear-gradient(160deg, #1c232c 0%, #141a21 58%, #0d1218 100%);
-        border-width: 1px;
-        border-color: Lab.border-hot;
+    Image {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        source: @image-url("mouse/body.png");
+        image-fit: contain;
+        image-rendering: smooth;
     }
-    Rectangle {
-        x: parent.width * 80 / 1000;
-        y: parent.height * 12 / 1000;
-        width: parent.width * 840 / 1000;
-        height: 1px;
-        background: #ffffff12;
+    Image {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        source: @image-url("mouse/rgb-wheel.png");
+        colorize: root.lighting ? root.wheel-color : #000000;
+        opacity: root.lighting ? 0.85 : 0.2;
+        image-fit: contain;
+        image-rendering: smooth;
     }
-    // Primary-button seam and the two side-button seams.
-    Rectangle {
-        x: parent.width / 2;
-        y: parent.height * 40 / 1000;
-        width: 1px;
-        height: parent.height * 400 / 1000;
-        background: #ffffff14;
-    }
-    Rectangle {
-        x: parent.width * 20 / 1000;
-        y: parent.height * 470 / 1000;
-        width: parent.width * 140 / 1000;
-        height: parent.height * 75 / 1000;
-        border-radius: 4px;
-        background: Lab.surface-key;
-        border-width: 1px;
-        border-color: Lab.border;
-    }
-    Rectangle {
-        x: parent.width * 840 / 1000;
-        y: parent.height * 470 / 1000;
-        width: parent.width * 140 / 1000;
-        height: parent.height * 75 / 1000;
-        border-radius: 4px;
-        background: Lab.surface-key;
-        border-width: 1px;
-        border-color: Lab.border;
-    }
-    // CPI button.
-    Rectangle {
-        x: parent.width * 400 / 1000;
-        y: parent.height * 350 / 1000;
-        width: parent.width * 200 / 1000;
-        height: parent.height * 45 / 1000;
-        border-radius: 3px;
-        background: Lab.surface-key;
-        border-width: 1px;
-        border-color: Lab.border;
-    }
-    // Scroll wheel: a dark well with two grooves.
-    Rectangle {
-        x: parent.width * 440 / 1000;
-        y: parent.height * 75 / 1000;
-        width: parent.width * 120 / 1000;
-        height: parent.height * 170 / 1000;
-        border-radius: 5px;
-        background: Lab.surface-well;
-        border-width: 1px;
-        border-color: Lab.border-hot;
-    }
-    Rectangle {
-        x: parent.width * 470 / 1000;
-        y: parent.height * 110 / 1000;
-        width: parent.width * 60 / 1000;
-        height: 1px;
-        background: #ffffff22;
-    }
-    Rectangle {
-        x: parent.width * 470 / 1000;
-        y: parent.height * 160 / 1000;
-        width: parent.width * 60 / 1000;
-        height: 1px;
-        background: #ffffff22;
-    }
-    // The one lit pad. The ring is the only accent on the block.
-    Rectangle {
-        visible: root.show-cue;
-        x: parent.width * 310 / 1000;
-        y: parent.height * 715 / 1000;
-        width: parent.width * 380 / 1000;
-        height: parent.height * 95 / 1000;
-        border-radius: 6px;
-        background: root.light-color;
-        border-width: 1px;
-        border-color: #ffffff66;
-        opacity: 0.9;
-    }
-    Rectangle {
-        visible: root.show-cue;
-        x: parent.width * 280 / 1000;
-        y: parent.height * 698 / 1000;
-        width: parent.width * 440 / 1000;
-        height: parent.height * 130 / 1000;
-        border-radius: 8px;
-        background: transparent;
-        border-width: 1px;
-        border-color: Lab.violet-line;
+    Image {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        source: @image-url("mouse/rgb-logo.png");
+        colorize: root.lighting ? root.logo-color : #000000;
+        opacity: root.lighting ? 0.9 : 0.2;
+        image-fit: contain;
+        image-rendering: smooth;
     }
 }
 
-component KeyboardGlyph inherits Rectangle {
-    in property <color> light-color: #ff0000;
+// The real K95 top-plate image. The only overlay is the selected G1 key, at the
+// same 740x300 coordinate the app uses for its key hit targets. Lighting is a
+// tint over the real image, never a second keyboard.
+component RealKeyboard inherits Rectangle {
     in property <bool> lighting: false;
-    in property <string> highlight: "";
-    in property <bool> show-highlight: true;
+    in property <bool> show-key: false;
 
-    // Chassis.
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        border-radius: 12px;
-        background: @linear-gradient(165deg, #1a212a 0%, #121820 55%, #0c1117 100%);
-        border-width: 1px;
-        border-color: Lab.border-hot;
-        clip: true;
+    Image {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        source: @image-url("keyboard/corsair-k95-top.png");
+        image-fit: fill;
+        image-rendering: smooth;
     }
-    // Soft underglow line: a status cue, never a decorative border.
-    Rectangle {
-        visible: root.lighting;
-        x: parent.width * 80 / 1000;
-        y: parent.height - 5px;
-        width: parent.width * 840 / 1000;
+    if root.lighting : Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        background: #ff0000;
+        opacity: 0.08;
+        border-radius: 8px;
+    }
+    if root.lighting : Rectangle {
+        x: parent.width * 40 / 1000;
+        y: parent.height - 4px;
+        width: parent.width * 920 / 1000;
         height: 2px;
         border-radius: 1px;
-        background: root.light-color;
-        opacity: 0.8;
+        background: #ff0000;
+        opacity: 0.85;
     }
-    // Key field. 5 rows x 14 columns, plus the six G keys on the left.
-    property <length> pad-x: self.width * 35 / 1000;
-    property <length> pad-y: self.height * 60 / 1000;
-    property <length> macro-w: self.width * 75 / 1000;
-    property <length> gap: max(self.width * 6 / 1000, 1px);
-    property <length> key-w: max((self.width - self.pad-x * 2 - self.macro-w * 135 / 100 - self.gap * 13) / 14, 1px);
-    property <length> key-h: max((self.height - self.pad-y * 2 - self.gap * 4) / 5, 1px);
-
-    for row in 5 : Rectangle {
-        for col in 14 : Rectangle {
-            x: root.pad-x + root.macro-w * 1.35 + col * (root.key-w + root.gap);
-            y: root.pad-y + row * (root.key-h + root.gap);
-            width: root.key-w;
-            height: root.key-h;
-            border-radius: min(root.key-w * 220 / 1000, 3px);
-            background: Lab.surface-key;
-            border-width: 1px;
-            border-color: #ffffff0a;
-        }
-    }
-    for i in 6 : Rectangle {
-        x: root.pad-x;
-        y: root.pad-y + i * ((parent.height - root.pad-y * 2) / 6);
-        width: root.macro-w;
-        height: max((parent.height - root.pad-y * 2) / 6 - 2px, 1px);
-        border-radius: 2px;
-        background: i == 0 && root.show-highlight ? Lab.violet-soft : Lab.surface-key;
+    if root.show-key : Rectangle {
+        x: parent.width * 231 / 7400;
+        y: parent.height * 755 / 3000;
+        width: parent.width * 289 / 7400;
+        height: parent.height * 285 / 3000;
+        border-radius: max(parent.width * 40 / 7400, 2px);
+        background: Theme.violet-soft;
         border-width: 1px;
-        border-color: i == 0 && root.show-highlight ? Lab.violet : #ffffff0a;
-    }
-    // A faint colour wash makes the lighting page read as a lit board without
-    // painting the whole chassis.
-    Rectangle {
-        visible: root.lighting;
-        x: root.pad-x;
-        y: root.pad-y;
-        width: max(parent.width - root.pad-x * 2, 1px);
-        height: max(parent.height - root.pad-y * 2, 1px);
-        background: root.light-color;
-        opacity: 0.06;
-        border-radius: 6px;
-    }
-    // The bound key badge, only when the block is wide enough to hold it.
-    if root.show-highlight && self.width > 300px : Rectangle {
-        x: root.pad-x;
-        y: root.pad-y;
-        width: root.macro-w;
-        height: max((parent.height - root.pad-y * 2) / 6 - 2px, 1px);
-        border-radius: 2px;
-        background: Lab.violet;
-        border-width: 1px;
-        border-color: #ffffff55;
-        Text {
-            text: "G1";
-            color: Lab.violet-ink;
-            font-size: 8px;
-            font-weight: 800;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-    // A tiny K95 mark, positioned in the chassis margin.
-    if self.width > 420px : Text {
-        x: parent.width - parent.width * 120 / 1000;
-        y: parent.height - 18px;
-        width: parent.width * 90 / 1000;
-        height: 14px;
-        text: "K95";
-        color: Lab.faint;
-        font-size: 7px;
-        font-weight: 800;
-        letter-spacing: 1px;
-        horizontal-alignment: right;
-        vertical-alignment: center;
+        border-color: Theme.violet;
     }
 }
 
@@ -686,9 +492,9 @@ component EmptyGlyph inherits Rectangle {
         x: 0; y: 0;
         width: parent.width; height: parent.height;
         border-radius: root.width * 105 / 1000;
-        background: Lab.surface-well;
+        background: Theme.surface-well;
         border-width: 1px;
-        border-color: Lab.border;
+        border-color: Theme.border;
     }
     // Four corner marks turn the empty well into a device slot. They scale
     // with the block so the same glyph works in a 30px thumbnail and a
@@ -700,7 +506,7 @@ component EmptyGlyph inherits Rectangle {
         height: root.corner;
         background: transparent;
         border-width: 1px;
-        border-color: Lab.border-hot;
+        border-color: Theme.border-hot;
         border-radius: root.width * 16 / 1000;
     }
     // A USB plug.
@@ -710,9 +516,9 @@ component EmptyGlyph inherits Rectangle {
         width: parent.width * 294 / 1000;
         height: parent.height * 116 / 1000;
         border-radius: root.width * 26 / 1000;
-        background: Lab.surface-raised;
+        background: Theme.surface-raised;
         border-width: 1px;
-        border-color: Lab.border-hot;
+        border-color: Theme.border-hot;
     }
     Rectangle {
         x: parent.width / 2 - parent.width * 53 / 1000;
@@ -720,16 +526,16 @@ component EmptyGlyph inherits Rectangle {
         width: parent.width * 105 / 1000;
         height: parent.height * 63 / 1000;
         border-radius: root.width * 10 / 1000;
-        background: Lab.surface-raised;
+        background: Theme.surface-raised;
         border-width: 1px;
-        border-color: Lab.border-hot;
+        border-color: Theme.border-hot;
     }
     Rectangle {
         x: parent.width / 2 - 1px;
         y: parent.height / 2 + parent.height * 84 / 1000;
         width: 2px;
         height: parent.height * 116 / 1000;
-        background: Lab.border-hot;
+        background: Theme.border-hot;
     }
     if root.width > 100px : Text {
         x: 0;
@@ -737,7 +543,7 @@ component EmptyGlyph inherits Rectangle {
         width: parent.width;
         height: max(root.width * 84 / 1000, 10px);
         text: "NO DEVICE";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: max(root.width * 47 / 1000, 6px);
         font-weight: 800;
         letter-spacing: max(root.width * 84 / 10000, 0.6px);
@@ -756,10 +562,10 @@ component Callout inherits Rectangle {
 
     width: root.dense ? 136px : 160px;
     height: root.dense ? 32px : 38px;
-    border-radius: Lab.radius-control;
-    background: root.selected ? Lab.surface-selected : Lab.surface-raised;
+    border-radius: Theme.radius-control;
+    background: root.selected ? Theme.surface-selected : Theme.surface-raised;
     border-width: 1px;
-    border-color: root.selected ? Lab.violet-line : Lab.border;
+    border-color: root.selected ? Theme.violet-line : Theme.border;
 
     HorizontalBox {
         padding-left: 9px;
@@ -776,7 +582,7 @@ component Callout inherits Rectangle {
         Text {
             text: root.label;
             horizontal-stretch: 1;
-            color: root.selected ? Lab.violet : Lab.text;
+            color: root.selected ? Theme.violet : Theme.text;
             font-size: root.dense ? 8px : 9px;
             font-weight: 800;
             vertical-alignment: center;
@@ -784,7 +590,7 @@ component Callout inherits Rectangle {
         }
         Text {
             text: root.detail;
-            color: Lab.ice;
+            color: Theme.ice;
             font-size: root.dense ? 8px : 9px;
             font-family: "Menlo";
             vertical-alignment: center;
@@ -799,6 +605,8 @@ component DeviceStage inherits Rectangle {
     in property <bool> callouts: true;
     in property <bool> grid: false;
     in property <bool> dense: false;
+    // True where the stage has room for MouseBoard's native 250x330 board.
+    in property <bool> native-board: false;
 
     background: transparent;
 
@@ -832,23 +640,33 @@ component DeviceStage inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
     }
-    if root.page != "none" && Lab.is-keyboard(root.page) : KeyboardGlyph {
+    if root.page != "none" && Lab.is-keyboard(root.page) : RealKeyboard {
         x: (parent.width - root.glyph-width) / 2;
         y: (parent.height - root.glyph-height - root.legend-h) / 2;
         width: root.glyph-width;
         height: root.glyph-height;
-        light-color: #ff0000;
         lighting: root.page == "kbl";
-        highlight: "G1";
-        show-highlight: root.page == "bind" || root.page == "kbl";
+        show-key: root.page == "bind";
     }
-    if root.page != "none" && !Lab.is-keyboard(root.page) : MouseGlyph {
+    if root.page != "none" && !Lab.is-keyboard(root.page) && root.native-board : MouseBoard {
+        x: (parent.width - 250px) / 2;
+        y: (parent.height - 330px - root.legend-h) / 2;
+        width: 250px;
+        height: 330px;
+        selected-zone: 1;
+        logo-color: #ff0000;
+        wheel-color: #ff0000;
+        show-light-cues: root.page == "lit";
+        lighting-enabled: true;
+    }
+    if root.page != "none" && !Lab.is-keyboard(root.page) && !root.native-board : RealMouse {
         x: (parent.width - root.glyph-width) / 2;
         y: (parent.height - root.glyph-height - root.legend-h) / 2;
         width: root.glyph-width;
         height: root.glyph-height;
-        light-color: #ff0000;
-        show-cue: root.page == "lit";
+        logo-color: #ff0000;
+        wheel-color: #ff0000;
+        lighting: true;
     }
 
     if root.callouts && root.page != "none" : HorizontalBox {
@@ -939,13 +757,13 @@ component TabButton inherits Rectangle {
     width: root.tab-width;
     height: root.compact ? 26px : 32px;
     border-radius: 7px;
-    background: root.active ? Lab.surface-raised : transparent;
+    background: root.active ? Theme.surface-raised : transparent;
     border-width: root.active ? 1px : 0px;
-    border-color: Lab.border-hot;
+    border-color: Theme.border-hot;
 
     Text {
         text: root.label;
-        color: root.active ? Lab.violet : Lab.dim;
+        color: root.active ? Theme.violet : Theme.dim;
         font-size: root.compact ? 8px : 9px;
         font-weight: 800;
         letter-spacing: 1px;
@@ -961,10 +779,10 @@ component Tabs inherits Rectangle {
 
     width: Lab.is-keyboard(root.page) ? (root.compact ? 214px : 236px) : (root.compact ? 268px : 300px);
     height: root.compact ? 32px : 40px;
-    background: Lab.surface-well;
-    border-radius: Lab.radius-control;
+    background: Theme.surface-well;
+    border-radius: Theme.radius-control;
     border-width: 1px;
-    border-color: Lab.border;
+    border-color: Theme.border;
 
     HorizontalBox {
         padding: root.compact ? 2px : 3px;
@@ -1017,13 +835,13 @@ component StatusMark inherits HorizontalBox {
 
     Text {
         text: "●";
-        color: root.ok ? Lab.lime : Lab.amber;
+        color: root.ok ? Theme.lime : Theme.warning;
         font-size: 8px;
         vertical-alignment: center;
     }
     Text {
         text: root.label;
-        color: Lab.muted;
+        color: Theme.muted;
         font-size: root.dense ? 7px : 8px;
         font-weight: 800;
         letter-spacing: 1px;
@@ -1037,10 +855,10 @@ component DeviceThumb inherits Rectangle {
 
     width: Lab.is-keyboard(root.page) ? 186px : 66px;
     height: 54px;
-    background: Lab.surface-well;
-    border-radius: Lab.radius-control;
+    background: Theme.surface-well;
+    border-radius: Theme.radius-control;
     border-width: 1px;
-    border-color: Lab.border;
+    border-color: Theme.border;
 
     DeviceStage {
         x: 4px;
@@ -1048,7 +866,7 @@ component DeviceThumb inherits Rectangle {
         width: parent.width - 8px;
         height: parent.height - 8px;
         page: root.page;
-        glyph-width: Lab.is-keyboard(root.page) ? 168px : 30px;
+        glyph-width: Lab.is-keyboard(root.page) ? 113px : 30px;
         glyph-height: Lab.is-keyboard(root.page) ? 46px : 46px;
         callouts: false;
         grid: false;
@@ -1082,7 +900,7 @@ component PageHeaderBar inherits Rectangle {
 
             Text {
                 text: Lab.kicker(root.page);
-                color: Lab.violet;
+                color: Theme.violet;
                 font-size: root.compact ? 8px : 9px;
                 font-weight: 800;
                 letter-spacing: 1.5px;
@@ -1091,7 +909,7 @@ component PageHeaderBar inherits Rectangle {
             }
             Text {
                 text: Lab.title(root.page);
-                color: Lab.text;
+                color: Theme.text;
                 font-size: root.compact ? 18px : 22px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -1099,7 +917,7 @@ component PageHeaderBar inherits Rectangle {
             }
             if !root.compact : Text {
                 text: Lab.description(root.page);
-                color: Lab.muted;
+                color: Theme.muted;
                 font-size: 11px;
                 vertical-alignment: center;
                 overflow: elide;
@@ -1129,12 +947,12 @@ component DeviceCard inherits Rectangle {
     in property <bool> dense: false;
 
     height: root.dense ? 54px : 62px;
-    border-radius: Lab.radius-control;
-    background: root.selected ? Lab.surface-selected
-        : root.connected ? Lab.surface-raised
+    border-radius: Theme.radius-control;
+    background: root.selected ? Theme.surface-selected
+        : root.connected ? Theme.surface-raised
         : #ffffff03;
     border-width: 1px;
-    border-color: root.selected ? Lab.border-hot : Lab.border;
+    border-color: root.selected ? Theme.border-hot : Theme.border;
 
     HorizontalBox {
         padding: 9px;
@@ -1144,13 +962,13 @@ component DeviceCard inherits Rectangle {
         Rectangle {
             width: root.dense ? 34px : 38px;
             height: root.dense ? 34px : 38px;
-            border-radius: Lab.radius-control;
-            background: root.selected ? Lab.violet-soft : Lab.surface-key;
+            border-radius: Theme.radius-control;
+            background: root.selected ? Theme.violet-soft : Theme.surface-key;
             border-width: 1px;
-            border-color: root.selected ? Lab.violet-line : Lab.border;
+            border-color: root.selected ? Theme.violet-line : Theme.border;
             Text {
                 text: root.glyph;
-                color: root.selected ? Lab.violet : Lab.muted;
+                color: root.selected ? Theme.violet : Theme.muted;
                 font-size: root.dense ? 14px : 16px;
                 font-weight: 800;
                 horizontal-alignment: center;
@@ -1163,7 +981,7 @@ component DeviceCard inherits Rectangle {
             spacing: 2px;
             Text {
                 text: root.label;
-                color: root.selected ? Lab.violet : Lab.muted;
+                color: root.selected ? Theme.violet : Theme.muted;
                 font-size: root.dense ? 10px : 11px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -1171,8 +989,8 @@ component DeviceCard inherits Rectangle {
             }
             Text {
                 text: root.selected ? "SELECTED" : root.detail;
-                color: root.selected ? Lab.violet
-                    : root.connected ? Lab.lime : Lab.dim;
+                color: root.selected ? Theme.violet
+                    : root.connected ? Theme.lime : Theme.dim;
                 font-size: 8px;
                 font-weight: 800;
                 letter-spacing: 0.5px;
@@ -1182,7 +1000,7 @@ component DeviceCard inherits Rectangle {
         }
         Text {
             text: "›";
-            color: root.selected ? Lab.violet : Lab.faint;
+            color: root.selected ? Theme.violet : Theme.faint;
             font-size: 14px;
             vertical-alignment: center;
         }
@@ -1200,7 +1018,7 @@ component Sidebar inherits Rectangle {
         y: 0;
         width: 1px;
         height: parent.height;
-        background: Lab.border-soft;
+        background: Theme.border-soft;
     }
 
     VerticalBox {
@@ -1221,12 +1039,12 @@ component Sidebar inherits Rectangle {
                 width: 30px;
                 height: 30px;
                 border-radius: 9px;
-                background: Lab.violet-soft;
+                background: Theme.violet-soft;
                 border-width: 1px;
-                border-color: Lab.violet-line;
+                border-color: Theme.violet-line;
                 Text {
                     text: "P";
-                    color: Lab.violet;
+                    color: Theme.violet;
                     font-size: 15px;
                     font-weight: 800;
                     horizontal-alignment: center;
@@ -1238,7 +1056,7 @@ component Sidebar inherits Rectangle {
                 spacing: 1px;
                 Text {
                     text: "PERIFERAL";
-                    color: Lab.text;
+                    color: Theme.text;
                     font-size: 13px;
                     font-weight: 800;
                     letter-spacing: 2px;
@@ -1246,7 +1064,7 @@ component Sidebar inherits Rectangle {
                 }
                 Text {
                     text: "CONFIGURATOR";
-                    color: Lab.dim;
+                    color: Theme.dim;
                     font-size: 7px;
                     font-weight: 800;
                     letter-spacing: 1.8px;
@@ -1285,7 +1103,7 @@ component Sidebar inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                     Text {
                         text: "⋯";
-                        color: Lab.dim;
+                        color: Theme.dim;
                         font-size: 14px;
                         vertical-alignment: center;
                     }
@@ -1297,7 +1115,7 @@ component Sidebar inherits Rectangle {
                         padding-right: 10px;
                         Text {
                             text: Lab.profile-name(root.page);
-                            color: root.page == "none" ? Lab.dim : Lab.text;
+                            color: root.page == "none" ? Theme.dim : Theme.text;
                             font-size: 11px;
                             vertical-alignment: center;
                         }
@@ -1341,7 +1159,7 @@ component Sidebar inherits Rectangle {
         width: parent.width - 32px;
         height: 12px;
         text: "LAYOUT LAB · STATIC";
-        color: Lab.faint;
+        color: Theme.faint;
         font-size: 7px;
         font-weight: 800;
         letter-spacing: 1.4px;
@@ -1359,14 +1177,14 @@ component ActionBar inherits Rectangle {
         y: 0;
         width: parent.width;
         height: 1px;
-        background: Lab.border-soft;
+        background: Theme.border-soft;
     }
     Rectangle {
         x: 0;
         y: 1px;
         width: parent.width;
         height: parent.height - 1px;
-        background: Lab.surface-bar;
+        background: Theme.surface-bar;
     }
     HorizontalBox {
         x: 0;
@@ -1385,7 +1203,7 @@ component ActionBar inherits Rectangle {
         }
         Text {
             text: Lab.device-name(root.page) + " · " + Lab.primary-label(root.page);
-            color: Lab.dim;
+            color: Theme.dim;
             font-size: 8px;
             font-weight: 800;
             letter-spacing: 0.8px;
@@ -1465,10 +1283,10 @@ component PresetTile inherits Rectangle {
 
     height: root.dense ? 38px : 44px;
     horizontal-stretch: 1;
-    border-radius: Lab.radius-well;
-    background: root.active ? Lab.surface-selected : Lab.surface-well;
+    border-radius: Theme.radius-well;
+    background: root.active ? Theme.surface-selected : Theme.surface-well;
     border-width: 1px;
-    border-color: root.active ? Lab.violet-line : Lab.border;
+    border-color: root.active ? Theme.violet-line : Theme.border;
 
     Text {
         x: 9px;
@@ -1476,7 +1294,7 @@ component PresetTile inherits Rectangle {
         width: max(parent.width - 18px, 0px);
         height: parent.height - 12px;
         text: root.value;
-        color: root.active ? Lab.text : Lab.muted;
+        color: root.active ? Theme.text : Theme.muted;
         font-size: root.dense ? 12px : 14px;
         font-weight: 700;
         font-family: "Menlo";
@@ -1489,7 +1307,7 @@ component PresetTile inherits Rectangle {
         width: max(parent.width - 18px, 0px);
         height: 11px;
         text: root.label;
-        color: root.active ? Lab.violet : Lab.dim;
+        color: root.active ? Theme.violet : Theme.dim;
         font-size: 7px;
         font-weight: 800;
         letter-spacing: 0.8px;
@@ -1501,7 +1319,7 @@ component PresetTile inherits Rectangle {
         width: 5px;
         height: 5px;
         border-radius: 3px;
-        background: Lab.lime;
+        background: Theme.lime;
     }
 }
 
@@ -1513,9 +1331,9 @@ component ButtonRow inherits Rectangle {
 
     height: root.dense ? 26px : 30px;
     border-radius: 7px;
-    background: root.selected ? Lab.violet-soft : transparent;
+    background: root.selected ? Theme.violet-soft : transparent;
     border-width: 1px;
-    border-color: root.selected ? Lab.violet-line : Lab.border-soft;
+    border-color: root.selected ? Theme.violet-line : Theme.border-soft;
 
     HorizontalBox {
         padding-left: 9px;
@@ -1524,7 +1342,7 @@ component ButtonRow inherits Rectangle {
         Text {
             text: root.label;
             horizontal-stretch: 1;
-            color: root.selected ? Lab.violet : Lab.text;
+            color: root.selected ? Theme.violet : Theme.text;
             font-size: root.dense ? 8px : 9px;
             font-weight: 800;
             letter-spacing: 0.4px;
@@ -1533,7 +1351,7 @@ component ButtonRow inherits Rectangle {
         }
         Text {
             text: root.binding;
-            color: root.selected ? Lab.ice : Lab.dim;
+            color: root.selected ? Theme.ice : Theme.dim;
             font-size: root.dense ? 7px : 8px;
             font-family: "Menlo";
             vertical-alignment: center;
@@ -1561,11 +1379,11 @@ component PrimaryLit inherits VerticalBox {
                 VerticalBox {
                     horizontal-stretch: 1;
                     spacing: 2px;
-                    Text { text: "LOGO"; color: Lab.text; font-size: 22px; font-weight: 800; vertical-alignment: center; }
-                    Text { text: "#FF0000 · SENSEI 310"; color: Lab.dim; font-size: 9px; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "LOGO"; color: Theme.text; font-size: 22px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "#FF0000 · SENSEI 310"; color: Theme.dim; font-size: 9px; font-family: "Menlo"; vertical-alignment: center; }
                 }
                 Rectangle {
-                    width: 46px; height: 46px; border-radius: Lab.radius-control;
+                    width: 46px; height: 46px; border-radius: Theme.radius-control;
                     background: #ff0000; border-width: 1px; border-color: #ffffff4d;
                 }
             }
@@ -1578,7 +1396,7 @@ component PrimaryLit inherits VerticalBox {
                 height: 38px;
                 HorizontalBox {
                     padding-left: 12px; padding-right: 12px;
-                    Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: 11px; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "R 255   G 0   B 0"; color: Theme.ice; font-size: 11px; font-family: "Menlo"; vertical-alignment: center; }
                 }
             }
         }
@@ -1587,8 +1405,8 @@ component PrimaryLit inherits VerticalBox {
             spacing: 8px;
             alignment: center;
             LabSlider { label: "R"; value: 255; tint: #ff6b74; }
-            LabSlider { label: "G"; value: 0; tint: Lab.lime; }
-            LabSlider { label: "B"; value: 0; tint: Lab.ice; }
+            LabSlider { label: "G"; value: 0; tint: Theme.lime; }
+            LabSlider { label: "B"; value: 0; tint: Theme.ice; }
             ToggleRow { label: "LIGHTING ENABLED"; checked: true; }
         }
     }
@@ -1598,11 +1416,11 @@ component PrimaryLit inherits VerticalBox {
         VerticalBox {
             horizontal-stretch: 1;
             spacing: 1px;
-            Text { text: "LOGO"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
-            Text { text: "#FF0000 · SENSEI 310"; color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; overflow: elide; }
+            Text { text: "LOGO"; color: Theme.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+            Text { text: "#FF0000 · SENSEI 310"; color: Theme.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; overflow: elide; }
         }
         Rectangle {
-            width: root.dense ? 36px : 42px; height: root.dense ? 36px : 42px; border-radius: Lab.radius-control;
+            width: root.dense ? 36px : 42px; height: root.dense ? 36px : 42px; border-radius: Theme.radius-control;
             background: #ff0000; border-width: 1px; border-color: #ffffff4d;
         }
     }
@@ -1610,7 +1428,7 @@ component PrimaryLit inherits VerticalBox {
         height: root.dense ? 32px : 36px;
         HorizontalBox {
             padding-left: 12px; padding-right: 12px;
-            Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: root.dense ? 9px : 11px; font-family: "Menlo"; vertical-alignment: center; }
+            Text { text: "R 255   G 0   B 0"; color: Theme.ice; font-size: root.dense ? 9px : 11px; font-family: "Menlo"; vertical-alignment: center; }
         }
     }
     if !root.wide : HorizontalBox {
@@ -1619,8 +1437,8 @@ component PrimaryLit inherits VerticalBox {
         Chip { label: "WHEEL"; dense: root.dense; chip-width: root.dense ? 56px : 68px; }
     }
     if !root.wide : LabSlider { label: "R"; value: 255; tint: #ff6b74; dense: root.dense; }
-    if !root.wide : LabSlider { label: "G"; value: 0; tint: Lab.lime; dense: root.dense; }
-    if !root.wide : LabSlider { label: "B"; value: 0; tint: Lab.ice; dense: root.dense; }
+    if !root.wide : LabSlider { label: "G"; value: 0; tint: Theme.lime; dense: root.dense; }
+    if !root.wide : LabSlider { label: "B"; value: 0; tint: Theme.ice; dense: root.dense; }
     if !root.wide : ToggleRow { label: "LIGHTING ENABLED"; checked: true; dense: root.dense; }
 }
 
@@ -1635,16 +1453,16 @@ component PrimaryDpi inherits VerticalBox {
         height: root.dense ? 42px : 50px;
         spacing: 8px;
         cross-axis-alignment: end;
-        Text { text: "800"; color: Lab.text; font-size: root.dense ? 28px : 36px; font-weight: 700; font-family: "Menlo"; vertical-alignment: bottom; }
-        Text { text: "DPI"; color: Lab.violet; font-size: 11px; font-weight: 800; letter-spacing: 1px; vertical-alignment: bottom; }
+        Text { text: "800"; color: Theme.text; font-size: root.dense ? 28px : 36px; font-weight: 700; font-family: "Menlo"; vertical-alignment: bottom; }
+        Text { text: "DPI"; color: Theme.violet; font-size: 11px; font-weight: 800; letter-spacing: 1px; vertical-alignment: bottom; }
         Rectangle { horizontal-stretch: 1; }
-        Chip { label: "PRESET 1 · ACTIVE"; active: true; tint: Lab.lime; dense: root.dense; chip-width: root.dense ? 112px : 128px; }
+        Chip { label: "PRESET 1 · ACTIVE"; active: true; tint: Theme.lime; dense: root.dense; chip-width: root.dense ? 112px : 128px; }
     }
     Well {
         height: root.dense ? 30px : 34px;
         HorizontalBox {
             padding-left: 12px; padding-right: 12px;
-            Text { text: "X 800   Y 800   ·   1000 HZ"; color: Lab.ice; font-size: root.dense ? 8px : 10px; font-family: "Menlo"; vertical-alignment: center; }
+            Text { text: "X 800   Y 800   ·   1000 HZ"; color: Theme.ice; font-size: root.dense ? 8px : 10px; font-family: "Menlo"; vertical-alignment: center; }
         }
     }
     HorizontalBox {
@@ -1656,7 +1474,7 @@ component PrimaryDpi inherits VerticalBox {
     }
     if !root.dense : Text {
         text: "Click a preset to stage it, then apply.";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -1681,8 +1499,8 @@ component PrimaryBtn inherits VerticalBox {
                 VerticalBox {
                     horizontal-stretch: 1;
                     spacing: 1px;
-                    Text { text: "LEFT CLICK"; color: Lab.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
-                    Text { text: "BUTTON 1 · PRIMARY"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                    Text { text: "LEFT CLICK"; color: Theme.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "BUTTON 1 · PRIMARY"; color: Theme.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
                 }
                 Chip { label: "SELECTED"; active: true; chip-width: 80px; }
             }
@@ -1690,11 +1508,11 @@ component PrimaryBtn inherits VerticalBox {
                 height: 44px;
                 HorizontalBox {
                     padding-left: 12px; padding-right: 12px;
-                    Text { text: "LEFT CLICK"; horizontal-stretch: 1; color: Lab.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
-                    Text { text: "HOST MAP"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "LEFT CLICK"; horizontal-stretch: 1; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: "HOST MAP"; color: Theme.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
                 }
             }
-            Text { text: "Click any mouse button, then press a key to bind it."; color: Lab.dim; font-size: 8px; wrap: word-wrap; }
+            Text { text: "Click any mouse button, then press a key to bind it."; color: Theme.dim; font-size: 8px; wrap: word-wrap; }
         }
         VerticalBox {
             horizontal-stretch: 1;
@@ -1723,8 +1541,8 @@ component PrimaryBtn inherits VerticalBox {
             VerticalBox {
                 horizontal-stretch: 1;
                 spacing: 1px;
-                Text { text: "LEFT CLICK"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
-                Text { text: "BUTTON 1 · PRIMARY"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                Text { text: "LEFT CLICK"; color: Theme.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+                Text { text: "BUTTON 1 · PRIMARY"; color: Theme.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
             }
             Chip { label: "SELECTED"; active: true; dense: root.dense; chip-width: root.dense ? 70px : 80px; }
         }
@@ -1732,8 +1550,8 @@ component PrimaryBtn inherits VerticalBox {
             height: root.dense ? 38px : 44px;
             HorizontalBox {
                 padding-left: 12px; padding-right: 12px;
-                Text { text: "LEFT CLICK"; horizontal-stretch: 1; color: Lab.text; font-size: root.dense ? 12px : 14px; font-weight: 700; vertical-alignment: center; }
-                Text { text: "HOST MAP"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                Text { text: "LEFT CLICK"; horizontal-stretch: 1; color: Theme.text; font-size: root.dense ? 12px : 14px; font-weight: 700; vertical-alignment: center; }
+                Text { text: "HOST MAP"; color: Theme.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
             }
         }
         ButtonRow { label: "LEFT CLICK"; binding: "PRIMARY"; selected: true; dense: root.dense; }
@@ -1748,7 +1566,7 @@ component PrimaryBtn inherits VerticalBox {
         }
         if !root.dense : Text {
             text: "Click any mouse button, then press a key to bind it.";
-            color: Lab.dim;
+            color: Theme.dim;
             font-size: 8px;
             wrap: word-wrap;
         }
@@ -1774,18 +1592,18 @@ component PrimaryBind inherits VerticalBox {
                 VerticalBox {
                     horizontal-stretch: 1;
                     spacing: 1px;
-                    Text { text: "G1"; color: Lab.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
-                    Text { text: "G-KEY 1 · MACRO COLUMN"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                    Text { text: "G1"; color: Theme.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "G-KEY 1 · MACRO COLUMN"; color: Theme.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
                 }
-                Chip { label: "BOUND"; active: true; tint: Lab.lime; chip-width: 64px; }
+                Chip { label: "BOUND"; active: true; tint: Theme.lime; chip-width: 64px; }
             }
-            Text { text: "CURRENT BINDING"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 1px; }
+            Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 8px; font-weight: 800; letter-spacing: 1px; }
             Well {
                 height: 48px;
                 HorizontalBox {
                     padding-left: 12px; padding-right: 12px;
-                    Text { text: "F13"; horizontal-stretch: 1; color: Lab.text; font-size: 20px; font-weight: 700; font-family: "Menlo"; vertical-alignment: center; }
-                    Text { text: "KEYBOARD"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "F13"; horizontal-stretch: 1; color: Theme.text; font-size: 20px; font-weight: 700; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "KEYBOARD"; color: Theme.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
                 }
             }
         }
@@ -1807,7 +1625,7 @@ component PrimaryBind inherits VerticalBox {
                 GameButton { label: "SET NEW KEYBIND"; primary: true; stretch: true; btn-width: 0px; btn-height: 32px; text-size: 8px; }
                 GameButton { label: "CLEAR KEYBIND"; ghost: true; stretch: true; btn-width: 0px; btn-height: 32px; text-size: 8px; }
             }
-            Text { text: "Press a key to rebind · Esc cancels."; color: Lab.dim; font-size: 8px; }
+            Text { text: "Press a key to rebind · Esc cancels."; color: Theme.dim; font-size: 8px; }
         }
     }
 
@@ -1822,18 +1640,18 @@ component PrimaryBind inherits VerticalBox {
             VerticalBox {
                 horizontal-stretch: 1;
                 spacing: 1px;
-                Text { text: "G1"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
-                Text { text: "G-KEY 1 · MACRO COLUMN"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                Text { text: "G1"; color: Theme.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+                Text { text: "G-KEY 1 · MACRO COLUMN"; color: Theme.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
             }
-            Chip { label: "BOUND"; active: true; tint: Lab.lime; dense: root.dense; chip-width: root.dense ? 56px : 64px; }
+            Chip { label: "BOUND"; active: true; tint: Theme.lime; dense: root.dense; chip-width: root.dense ? 56px : 64px; }
         }
-        Text { text: "CURRENT BINDING"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 1px; }
+        Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 8px; font-weight: 800; letter-spacing: 1px; }
         Well {
             height: root.dense ? 40px : 48px;
             HorizontalBox {
                 padding-left: 12px; padding-right: 12px;
-                Text { text: "F13"; horizontal-stretch: 1; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 700; font-family: "Menlo"; vertical-alignment: center; }
-                Text { text: "KEYBOARD"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                Text { text: "F13"; horizontal-stretch: 1; color: Theme.text; font-size: root.dense ? 16px : 20px; font-weight: 700; font-family: "Menlo"; vertical-alignment: center; }
+                Text { text: "KEYBOARD"; color: Theme.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
             }
         }
         HorizontalBox {
@@ -1852,7 +1670,7 @@ component PrimaryBind inherits VerticalBox {
         }
         if !root.dense : Text {
             text: "Press a key to rebind · Esc cancels.";
-            color: Lab.dim;
+            color: Theme.dim;
             font-size: 8px;
         }
     }
@@ -1877,11 +1695,11 @@ component PrimaryKbl inherits VerticalBox {
                 VerticalBox {
                     horizontal-stretch: 1;
                     spacing: 1px;
-                    Text { text: "ALL KEYS"; color: Lab.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
-                    Text { text: "#FF0000 · 104 KEYS"; color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "ALL KEYS"; color: Theme.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "#FF0000 · 104 KEYS"; color: Theme.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
                 }
                 Rectangle {
-                    width: 42px; height: 42px; border-radius: Lab.radius-control;
+                    width: 42px; height: 42px; border-radius: Theme.radius-control;
                     background: #ff0000; border-width: 1px; border-color: #ffffff4d;
                 }
             }
@@ -1889,7 +1707,7 @@ component PrimaryKbl inherits VerticalBox {
                 height: 34px;
                 HorizontalBox {
                     padding-left: 12px; padding-right: 12px;
-                    Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: 10px; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "R 255   G 0   B 0"; color: Theme.ice; font-size: 10px; font-family: "Menlo"; vertical-alignment: center; }
                 }
             }
             HorizontalBox {
@@ -1903,9 +1721,9 @@ component PrimaryKbl inherits VerticalBox {
             spacing: 8px;
             alignment: center;
             LabSlider { label: "R"; value: 255; tint: #ff6b74; }
-            LabSlider { label: "G"; value: 0; tint: Lab.lime; }
-            LabSlider { label: "B"; value: 0; tint: Lab.ice; }
-            LabSlider { label: "BRI"; value: 200; tint: Lab.violet; }
+            LabSlider { label: "G"; value: 0; tint: Theme.lime; }
+            LabSlider { label: "B"; value: 0; tint: Theme.ice; }
+            LabSlider { label: "BRI"; value: 200; tint: Theme.violet; }
             ToggleRow { label: "SOFTWARE LIGHTING"; checked: true; }
         }
     }
@@ -1921,11 +1739,11 @@ component PrimaryKbl inherits VerticalBox {
             VerticalBox {
                 horizontal-stretch: 1;
                 spacing: 1px;
-                Text { text: "ALL KEYS"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
-                Text { text: "#FF0000 · 104 KEYS"; color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                Text { text: "ALL KEYS"; color: Theme.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+                Text { text: "#FF0000 · 104 KEYS"; color: Theme.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
             }
             Rectangle {
-                width: 42px; height: 42px; border-radius: Lab.radius-control;
+                width: 42px; height: 42px; border-radius: Theme.radius-control;
                 background: #ff0000; border-width: 1px; border-color: #ffffff4d;
             }
         }
@@ -1933,7 +1751,7 @@ component PrimaryKbl inherits VerticalBox {
             height: root.dense ? 30px : 34px;
             HorizontalBox {
                 padding-left: 12px; padding-right: 12px;
-                Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: root.dense ? 8px : 10px; font-family: "Menlo"; vertical-alignment: center; }
+                Text { text: "R 255   G 0   B 0"; color: Theme.ice; font-size: root.dense ? 8px : 10px; font-family: "Menlo"; vertical-alignment: center; }
             }
         }
         HorizontalBox {
@@ -1942,9 +1760,9 @@ component PrimaryKbl inherits VerticalBox {
             Chip { label: "STATIC"; dense: root.dense; chip-width: root.dense ? 50px : 58px; }
         }
         LabSlider { label: "R"; value: 255; tint: #ff6b74; dense: root.dense; }
-        LabSlider { label: "G"; value: 0; tint: Lab.lime; dense: root.dense; }
-        LabSlider { label: "B"; value: 0; tint: Lab.ice; dense: root.dense; }
-        if !root.dense : LabSlider { label: "BRI"; value: 200; tint: Lab.violet; }
+        LabSlider { label: "G"; value: 0; tint: Theme.lime; dense: root.dense; }
+        LabSlider { label: "B"; value: 0; tint: Theme.ice; dense: root.dense; }
+        if !root.dense : LabSlider { label: "BRI"; value: 200; tint: Theme.violet; }
         ToggleRow { label: "SOFTWARE LIGHTING"; checked: true; dense: root.dense; }
     }
 }
@@ -1959,12 +1777,12 @@ component PrimaryNone inherits VerticalBox {
     HorizontalBox {
         height: 26px;
         spacing: 8px;
-        Rectangle { width: 7px; height: 7px; border-radius: 4px; background: Lab.amber; }
-        Text { text: "NO DEVICE CONNECTED"; color: Lab.text; font-size: root.dense ? 12px : 14px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+        Rectangle { width: 7px; height: 7px; border-radius: 4px; background: Theme.warning; }
+        Text { text: "NO DEVICE CONNECTED"; color: Theme.text; font-size: root.dense ? 12px : 14px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
     }
     Text {
         text: "Connect a Sensei 310 or K95 RGB Platinum over USB. The device list updates automatically; no driver install is required.";
-        color: Lab.muted;
+        color: Theme.muted;
         font-size: root.dense ? 8px : 9px;
         wrap: word-wrap;
     }
@@ -1978,7 +1796,7 @@ component PrimaryNone inherits VerticalBox {
     ButtonRow { label: "K95 RGB PLATINUM"; binding: "SUPPORTED"; dense: root.dense; }
     if !root.dense : Text {
         text: "Both devices are handled by one HIDAPI context. Ambiguous collections stay read-only.";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -1996,7 +1814,7 @@ component RowKV inherits HorizontalBox {
 
     Text {
         text: root.key;
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: root.dense ? 7px : 8px;
         font-weight: 800;
         letter-spacing: 0.8px;
@@ -2006,7 +1824,7 @@ component RowKV inherits HorizontalBox {
     Text {
         text: root.value;
         horizontal-stretch: 1;
-        color: root.accent ? Lab.ice : Lab.muted;
+        color: root.accent ? Theme.ice : Theme.muted;
         font-size: root.dense ? 7px : 8px;
         font-family: "Menlo";
         horizontal-alignment: right;
@@ -2039,7 +1857,7 @@ component PrimaryBlock inherits VerticalBox {
                 : root.page == "bind" ? "6 G-KEYS"
                 : root.page == "kbl" ? "SOFTWARE"
                 : "1 LIGHT";
-            color: Lab.dim;
+            color: Theme.dim;
             font-size: 7px;
             font-weight: 800;
             letter-spacing: 0.8px;
@@ -2083,7 +1901,7 @@ component PaletteBlock inherits VerticalBox {
                 : root.page == "btn" ? "9 MAPPED"
                 : root.page == "bind" ? "6 G-KEYS"
                 : "2 SUPPORTED";
-            color: Lab.dim;
+            color: Theme.dim;
             font-size: 7px;
             font-weight: 800;
             letter-spacing: 0.7px;
@@ -2103,7 +1921,7 @@ component PaletteBlock inherits VerticalBox {
     if root.page == "lit" || root.page == "kbl" : Text {
         visible: !root.horizontal;
         text: "Click a swatch to stage it · + saves the current colour.";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -2214,7 +2032,7 @@ component PaletteBlock inherits VerticalBox {
     if root.page == "bind" : Text {
         visible: !root.horizontal;
         text: "G1 is selected · current binding F13 (keyboard).";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -2224,7 +2042,7 @@ component PaletteBlock inherits VerticalBox {
     if root.page == "none" : Text {
         visible: !root.horizontal;
         text: "Both devices stay read-only until one is selected.";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -2255,8 +2073,8 @@ component ActionsBlock inherits VerticalBox {
             height: 12px;
             spacing: 5px;
             cross-axis-alignment: center;
-            Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
-            Text { text: "ACTIVE"; color: Lab.lime; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+            Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.lime; }
+            Text { text: "ACTIVE"; color: Theme.lime; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
         }
     }
 
@@ -2284,7 +2102,7 @@ component ActionsBlock inherits VerticalBox {
     if root.page == "btn" : GameButton { label: "RESTORE DEFAULTS"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
     if root.page == "btn" : Text {
         text: "Mouse-button bindings are written to the host, not the mouse firmware.";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -2299,7 +2117,7 @@ component ActionsBlock inherits VerticalBox {
     }
     if root.page == "bind" : Text {
         text: "The supervisor posts the bound keys while the app owns the HID service.";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -2309,7 +2127,7 @@ component ActionsBlock inherits VerticalBox {
     if root.page == "kbl" : GameButton { label: "EXIT SOFTWARE LIGHTING"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
     if root.page == "kbl" : Text {
         text: "Quitting normally sends the exit sequence; a killed process needs k95-leave or a replug.";
-        color: Lab.dim;
+        color: Theme.dim;
         font-size: 8px;
         wrap: word-wrap;
     }
@@ -2340,7 +2158,7 @@ component InfoBlock inherits VerticalBox {
         spacing: 8px;
         SectionLabel { label: "DEVICE"; dense: root.dense; }
         Rectangle { horizontal-stretch: 1; }
-        Text { text: root.page == "none" ? "OFFLINE" : "SELECTED"; color: Lab.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+        Text { text: root.page == "none" ? "OFFLINE" : "SELECTED"; color: Theme.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
     }
     HorizontalBox {
         height: root.dense ? 38px : 44px;
@@ -2348,13 +2166,13 @@ component InfoBlock inherits VerticalBox {
         Rectangle {
             width: root.dense ? 34px : 40px;
             height: root.dense ? 34px : 40px;
-            border-radius: Lab.radius-control;
-            background: root.page == "none" ? #ffffff04 : Lab.violet-soft;
+            border-radius: Theme.radius-control;
+            background: root.page == "none" ? #ffffff04 : Theme.violet-soft;
             border-width: 1px;
-            border-color: root.page == "none" ? Lab.border : Lab.violet-line;
+            border-color: root.page == "none" ? Theme.border : Theme.violet-line;
             Text {
                 text: root.page == "none" ? "—" : Lab.is-keyboard(root.page) ? "K" : "M";
-                color: root.page == "none" ? Lab.dim : Lab.violet;
+                color: root.page == "none" ? Theme.dim : Theme.violet;
                 font-size: 16px;
                 font-weight: 800;
                 horizontal-alignment: center;
@@ -2364,10 +2182,10 @@ component InfoBlock inherits VerticalBox {
         VerticalBox {
             horizontal-stretch: 1;
             spacing: 2px;
-            Text { text: Lab.device-name(root.page); color: Lab.text; font-size: root.dense ? 10px : 11px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            Text { text: Lab.device-name(root.page); color: Theme.text; font-size: root.dense ? 10px : 11px; font-weight: 700; vertical-alignment: center; overflow: elide; }
             Text {
                 text: root.page == "none" ? "WAITING FOR USB" : "CONNECTED";
-                color: root.page == "none" ? Lab.amber : Lab.lime;
+                color: root.page == "none" ? Theme.warning : Theme.lime;
                 font-size: 8px;
                 font-weight: 800;
                 letter-spacing: 0.7px;
@@ -2463,7 +2281,7 @@ component Layout1 inherits Rectangle {
                 x: 12px; y: 12px;
                 width: parent.width - 24px; height: parent.height - 24px;
                 page: root.page;
-                glyph-width: Lab.is-keyboard(root.page) ? 540px : 200px;
+                glyph-width: Lab.is-keyboard(root.page) ? 440px : 200px;
                 glyph-height: Lab.is-keyboard(root.page) ? 178px : 250px;
                 callouts: true; grid: true;
             }
@@ -2511,9 +2329,9 @@ component Layout2 inherits Rectangle {
                 x: 14px; y: 14px;
                 width: parent.width - 28px; height: parent.height - 28px;
                 page: root.page;
-                glyph-width: Lab.is-keyboard(root.page) ? 400px : 260px;
+                glyph-width: Lab.is-keyboard(root.page) ? 370px : 260px;
                 glyph-height: Lab.is-keyboard(root.page) ? 150px : 344px;
-                callouts: true; grid: true;
+                callouts: true; grid: true; native-board: !Lab.is-keyboard(root.page);
             }
         }
         Panel {
@@ -2549,9 +2367,9 @@ component Layout3 inherits Rectangle {
                 x: 14px; y: 14px;
                 width: parent.width - 28px; height: parent.height - 28px;
                 page: root.page;
-                glyph-width: Lab.is-keyboard(root.page) ? 410px : 280px;
+                glyph-width: Lab.is-keyboard(root.page) ? 395px : 280px;
                 glyph-height: Lab.is-keyboard(root.page) ? 160px : 380px;
-                callouts: true; grid: true;
+                callouts: true; grid: true; native-board: !Lab.is-keyboard(root.page);
             }
         }
     }
@@ -2562,7 +2380,7 @@ component Layout3 inherits Rectangle {
         width: 360px; height: parent.height;
         background: @linear-gradient(158deg, #0f141b 0%, #0a0e14 58%, #080b10 100%);
         border-width: 0px;
-        Rectangle { x: 0; y: 0; width: 1px; height: parent.height; background: Lab.border; }
+        Rectangle { x: 0; y: 0; width: 1px; height: parent.height; background: Theme.border; }
         PageContent {
             x: 0; y: 0; width: parent.width; height: parent.height;
             page: root.page; region: 3; distribute: true; dense: true;
@@ -2597,14 +2415,14 @@ component Layout4 inherits Rectangle {
                 spacing: 8px;
                 SectionLabel { label: "PREVIEW"; }
                 Rectangle { horizontal-stretch: 1; }
-                Text { text: "LIVE"; color: Lab.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                Text { text: "LIVE"; color: Theme.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
             }
             DeviceStage {
                 x: 16px; y: 38px;
                 width: parent.width - 32px;
                 height: parent.height - 54px;
                 page: root.page;
-                glyph-width: Lab.is-keyboard(root.page) ? 340px : 160px;
+                glyph-width: Lab.is-keyboard(root.page) ? 286px : 160px;
                 glyph-height: Lab.is-keyboard(root.page) ? 116px : 218px;
                 callouts: true; grid: true; dense: true;
             }
@@ -2663,13 +2481,13 @@ component Layout5 inherits Rectangle {
                 vertical-stretch: 1;
                 spacing: 24px;
                 Rectangle {
-                    width: 216px;
+                    width: 274px;
                     vertical-stretch: 1;
                     DeviceStage {
                         x: 0; y: 0; width: parent.width; height: parent.height;
                         page: root.page;
                         glyph-width: 148px; glyph-height: 220px;
-                        callouts: false; grid: false;
+                        callouts: false; grid: false; native-board: true;
                     }
                 }
                 PageContent {
@@ -2694,7 +2512,7 @@ component Layout5 inherits Rectangle {
                 DeviceStage {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     page: root.page;
-                    glyph-width: 540px; glyph-height: 150px;
+                    glyph-width: 420px; glyph-height: 170px;
                     callouts: false; grid: false;
                 }
             }
@@ -2733,15 +2551,15 @@ component Layout6 inherits Rectangle {
                 DeviceStage {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     page: root.page;
-                    glyph-width: Lab.is-keyboard(root.page) ? 218px : 62px;
+                    glyph-width: Lab.is-keyboard(root.page) ? 188px : 62px;
                     glyph-height: Lab.is-keyboard(root.page) ? 76px : 80px;
                     callouts: false; grid: false;
                 }
             }
             VerticalBox {
                 horizontal-stretch: 1; spacing: 3px;
-                Text { text: Lab.device-name(root.page); color: Lab.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
-                Text { text: Lab.device-usb(root.page); color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                Text { text: Lab.device-name(root.page); color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                Text { text: Lab.device-usb(root.page); color: Theme.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
             }
             VerticalBox {
                 width: 180px; spacing: 3px;
@@ -2801,7 +2619,7 @@ component Layout7 inherits Rectangle {
                 spacing: 8px;
                 SectionLabel { label: "PREVIEW"; }
                 Rectangle { horizontal-stretch: 1; }
-                Text { text: "LIVE"; color: Lab.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                Text { text: "LIVE"; color: Theme.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
             }
             Rectangle {
                 x: 16px; y: 38px;
@@ -2810,7 +2628,7 @@ component Layout7 inherits Rectangle {
                 DeviceStage {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     page: root.page;
-                    glyph-width: Lab.is-keyboard(root.page) ? 210px : 178px;
+                    glyph-width: Lab.is-keyboard(root.page) ? 212px : 178px;
                     glyph-height: Lab.is-keyboard(root.page) ? 86px : 246px;
                     callouts: false; grid: true;
                 }
@@ -2820,7 +2638,7 @@ component Layout7 inherits Rectangle {
                 y: Lab.is-keyboard(root.page) ? 150px : 336px;
                 width: parent.width - 32px; height: 18px;
                 text: Lab.device-name(root.page);
-                color: Lab.text; font-size: 14px; font-weight: 700;
+                color: Theme.text; font-size: 14px; font-weight: 700;
                 vertical-alignment: center;
             }
             Rectangle {
@@ -2925,7 +2743,7 @@ component Layout8 inherits Rectangle {
                     page: root.page; region: 2; dense: true;
                     pad: 14px; gap: 8px;
                 }
-                Rectangle { width: 1px; height: parent.height; background: Lab.border-soft; }
+                Rectangle { width: 1px; height: parent.height; background: Theme.border-soft; }
                 PageContent {
                     horizontal-stretch: 1; min-width: 0px;
                     page: root.page; region: 4; dense: true;
@@ -2948,8 +2766,8 @@ component Layout9 inherits Rectangle {
         width: parent.width - 44px;
         height: 46px;
         spacing: 2px;
-        Text { text: Lab.kicker(root.page); color: Lab.violet; font-size: 8px; font-weight: 800; letter-spacing: 1.5px; vertical-alignment: center; }
-        Text { text: Lab.title(root.page); color: Lab.text; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+        Text { text: Lab.kicker(root.page); color: Theme.violet; font-size: 8px; font-weight: 800; letter-spacing: 1.5px; vertical-alignment: center; }
+        Text { text: Lab.title(root.page); color: Theme.text; font-size: 20px; font-weight: 700; vertical-alignment: center; }
     }
     Rectangle {
         x: parent.width - 44px - 150px; y: 26px;
@@ -2970,7 +2788,7 @@ component Layout9 inherits Rectangle {
             x: 12px; y: 48px;
             width: parent.width - 24px; height: parent.height - 60px;
             page: root.page;
-            glyph-width: Lab.is-keyboard(root.page) ? 600px : 200px;
+            glyph-width: Lab.is-keyboard(root.page) ? 469px : 200px;
             glyph-height: Lab.is-keyboard(root.page) ? 190px : 220px;
             callouts: true; grid: true;
         }
@@ -3022,7 +2840,7 @@ component Layout10 inherits Rectangle {
                     DeviceStage {
                         x: 0; y: 0; width: parent.width; height: parent.height;
                         page: root.page;
-                        glyph-width: Lab.is-keyboard(root.page) ? 452px : 132px;
+                        glyph-width: Lab.is-keyboard(root.page) ? 311px : 132px;
                         glyph-height: Lab.is-keyboard(root.page) ? 126px : 158px;
                         callouts: false; grid: false; dense: true;
                     }
@@ -3030,8 +2848,8 @@ component Layout10 inherits Rectangle {
                 VerticalBox {
                     horizontal-stretch: 1;
                     spacing: 4px;
-                    Text { text: Lab.device-name(root.page); color: Lab.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
-                    Text { text: Lab.device-usb(root.page); color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: Lab.device-name(root.page); color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: Lab.device-usb(root.page); color: Theme.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
                     RowKV {
                         key: root.page == "dpi" ? "ACTIVE" : root.page == "btn" ? "BUTTONS" : root.page == "bind" ? "BOUND" : root.page == "none" ? "DEVICES" : "PROFILE";
                         value: root.page == "dpi" ? "800 DPI" : root.page == "btn" ? "9 MAPPED" : root.page == "bind" ? "G1 → F13" : root.page == "none" ? "0 FOUND" : Lab.profile-name(root.page);
