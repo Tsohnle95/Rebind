@@ -33,7 +33,7 @@ use peripheral_host::notify::{DeviceEvent, DeviceWatcher};
 use peripheral_host::store::{config_root, load_json_opt, write_atomic};
 use peripheral_host::{HidapiTransport, classify, collect};
 
-use worker::{Command, Event, ScanCandidate, ScanCandidates, spawn_worker};
+use worker::{Command, Event, EventKind, ScanCandidate, ScanCandidates, spawn_worker};
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 const POLL_BACKSTOP: Duration = Duration::from_secs(4);
@@ -1447,6 +1447,16 @@ impl AppState {
             self.launch_applied.remove(identity);
             self.launch_retries.remove(identity);
         }
+        let k95_returned =
+            k95_reconnect
+                || self.inventory.devices.iter().any(|row| {
+                    row.model == Model::K95Platinum && returning.contains(&row.identity)
+                });
+        if k95_returned {
+            // A replug is a fresh keyboard; a previous lighting Stop's veto
+            // must not follow it.
+            self.remap_stopped_by_user = false;
+        }
         // The sent claim is keyed by model. A returning device lost its RAM
         // state; a device that went away cannot be shown any more. Everything
         // else on the desk keeps its claim.
@@ -2340,11 +2350,11 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
 
-    // Launch-time recovery hint: a fresh process has no lighting session, and
-    // a previous kill can have left the keyboard latched.
+    // Launch-time hint (not a fault): a fresh process has no lighting session,
+    // and a previous kill can have left the keyboard lit.
     worker::log_scan(
-        "startup: no K95 software-lighting session; if the keyboard stays lit after a crash, \
-         replug it or run `periferal k95-leave --yes`",
+        "hint: this launch has no K95 software-lighting session; if the keyboard is already lit \
+         from a previous run, replug it or run `periferal k95-leave --yes`",
     );
 
     let state = Arc::new(Mutex::new(AppState::new()));
@@ -3197,21 +3207,24 @@ impl RemapSupervisor {
             return actions;
         }
 
-        // Input Monitoring can only be fixed by a relaunch; never spin on it.
-        if view.input_monitoring_needed {
-            self.requested_at = None;
-            self.rebind_pending = false;
-            return actions;
-        }
-
         // An explicit user start is a fresh intent, not an automatic retry, so
-        // it is not charged against the restart budget.
+        // it is not charged against the restart budget, and it outranks the
+        // Input Monitoring gate: SET G-KEYS is how the owner retries after
+        // granting the permission.
         if std::mem::take(&mut self.start_requested) {
             if view.k95_present && view.has_binding {
                 let rebind = self.liveness(view) == RemapLiveness::Active;
                 self.begin_session(view.now, rebind);
                 actions.push(RemapAction::Start);
             }
+            return actions;
+        }
+
+        // Input Monitoring can only be fixed by a relaunch or a fresh grant;
+        // never spin on it automatically.
+        if view.input_monitoring_needed {
+            self.requested_at = None;
+            self.rebind_pending = false;
             return actions;
         }
 
@@ -3525,6 +3538,11 @@ fn lighting_stop_halts_remap(
     remap: &mut RemapSupervisor,
     stopped_by_user: &mut bool,
 ) -> Vec<RemapAction> {
+    // Only a remap the app actually wanted needs a deliberate stop; an idle
+    // supervisor must not inherit a session-long veto from a lighting Stop.
+    if !remap.wanted && !remap.start_requested {
+        return Vec::new();
+    }
     *stopped_by_user = true;
     remap.user_stop()
 }
@@ -4661,8 +4679,10 @@ fn install_callbacks(
         {
             let mut state = remap_state.lock().unwrap();
             // SET G-KEYS is the user asking for the remap to run again; it is
-            // the only action that clears a deliberate Stop.
+            // the only action that clears a deliberate Stop, and a fresh
+            // request also clears a stale Input Monitoring gate.
             state.remap_stopped_by_user = false;
+            state.input_monitoring_needed = false;
             // The supervisor emits the Start on the next 200 ms tick, so this
             // callback does not need its own copy of the start decision.
             state.remap.request_start();
@@ -4933,33 +4953,30 @@ fn install_callbacks(
     let stop_tx = commands.clone();
     let stop_counter = Arc::clone(worker_commands);
     ui.on_stop_k95_lighting(move || {
-        // A lighting stop is a deliberate remap stop: record that before the
-        // worker emits the terminal event, so the supervisor does not restart
-        // the remap behind the user's back.
-        let (ui, actions) = {
-            let mut state = stop_state.lock().unwrap();
-            let AppState {
-                remap,
-                remap_stopped_by_user,
-                busy,
-                ..
-            } = &mut *state;
-            let actions = lighting_stop_halts_remap(remap, remap_stopped_by_user);
-            *busy = true;
-            (stop_ui.upgrade(), actions)
-        };
-        if let Some(ui) = &ui {
-            apply_remap_actions(ui, &stop_state, &stop_tx, &actions);
-        }
+        // Queue the exit first. Only a queued exit justifies the deliberate
+        // remap stop (and `busy`); a refused command changes nothing.
         match stop_tx.try_send(Command::K95Stop) {
             Ok(()) => {
                 stop_counter.fetch_add(1, Ordering::Relaxed);
-                if let Some(ui) = ui {
+                let (ui, actions) = {
+                    let mut state = stop_state.lock().unwrap();
+                    let AppState {
+                        remap,
+                        remap_stopped_by_user,
+                        busy,
+                        ..
+                    } = &mut *state;
+                    let actions = lighting_stop_halts_remap(remap, remap_stopped_by_user);
+                    *busy = true;
+                    (stop_ui.upgrade(), actions)
+                };
+                if let Some(ui) = &ui {
+                    apply_remap_actions(ui, &stop_state, &stop_tx, &actions);
                     ui.set_status("Exit sequence queued.".into());
                 }
             }
             Err(error) => {
-                if let Some(ui) = ui {
+                if let Some(ui) = stop_ui.upgrade() {
                     ui.set_status(format!("Could not queue the exit sequence: {error}").into());
                 }
             }
@@ -5127,6 +5144,14 @@ fn request_launch_apply(
 /// still live), but it carries no applied colour and must never run
 /// `complete_apply`: doing so would clear the owner's dirty edits and record
 /// the staged colour as sent while the device shows the scaled one.
+/// Clear a stale Input Monitoring gate when the worker proves the listener
+/// actually opened a readable collection.
+fn note_listener_reading(input_monitoring_needed: &mut bool, event: &Event) {
+    if event.kind == Some(EventKind::ListenerReading) {
+        *input_monitoring_needed = false;
+    }
+}
+
 /// Apply the worker's lighting-session fact to the window state. Runs for
 /// failed events too: a refused write that dropped the runtime says
 /// `Some(false)`, and the STOP control must disappear then.
@@ -5136,7 +5161,14 @@ fn record_k95_active(current: &mut bool, event: &Event) {
     }
 }
 
+/// An explicit `BrightnessStep` event is excluded even if a future edit gives
+/// it a colour; otherwise a completed Sensei apply or a K95 colour apply
+/// confirms the transaction. Documented here because this is the only gate
+/// between a worker event and `complete_apply`.
 fn event_confirms_apply(event: &Event) -> bool {
+    if event.kind == Some(EventKind::BrightnessStep) {
+        return false;
+    }
     event.applied.is_some() || (event.k95_active == Some(true) && event.k95_color.is_some())
 }
 
@@ -5149,6 +5181,9 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         let mut guard = state.lock().unwrap();
         guard.busy = false;
         changed = true;
+        // A listener that actually opened a readable collection proves the
+        // grant is present now; clear the stale Input Monitoring gate.
+        note_listener_reading(&mut guard.input_monitoring_needed, &event);
         if let Some(readback) = event.readback
             && !guard.dirty
         {
@@ -6695,6 +6730,42 @@ mod tests {
         fn chance(&mut self, percent: u64) -> bool {
             self.range(100) < percent
         }
+    }
+
+    /// A lighting Stop only owes the remap a veto when a remap was actually
+    /// wanted; an idle supervisor must not inherit a session-long stop.
+    #[test]
+    fn a_lighting_stop_only_vetoes_a_wanted_remap() {
+        let mut supervisor = RemapSupervisor::new();
+        let mut stopped_by_user = false;
+        assert!(
+            lighting_stop_halts_remap(&mut supervisor, &mut stopped_by_user).is_empty(),
+            "nothing to stop means no action and no veto"
+        );
+        assert!(!stopped_by_user);
+
+        supervisor.request_start();
+        assert_eq!(
+            lighting_stop_halts_remap(&mut supervisor, &mut stopped_by_user),
+            vec![RemapAction::Stop]
+        );
+        assert!(stopped_by_user, "a wanted remap gets the deliberate stop");
+    }
+
+    /// A K95 replug is a fresh keyboard; a previous lighting Stop's veto must
+    /// not follow it.
+    #[test]
+    fn a_k95_reconnect_clears_the_lighting_stop_veto() {
+        let dir = temp_dir("lighting-veto-reconnect");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.remap_stopped_by_user = true;
+        app.integrate_refresh(Some(0), false, false, true);
+        assert!(
+            !app.remap_stopped_by_user,
+            "a reconnect must clear the lighting-stop veto"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Lighting Stop deliberately ends the remap; the terminal event that
@@ -8876,6 +8947,7 @@ mod tests {
             k95_active: Some(true),
             k95_color: None,
             readback: None,
+            kind: None,
             gkey: None,
         };
         assert!(
@@ -8898,6 +8970,7 @@ mod tests {
 
         let applied = Event {
             k95_color: Some(Rgb::RED),
+            kind: None,
             ..brightness
         };
         assert!(
@@ -8905,6 +8978,48 @@ mod tests {
             "a colour apply still confirms the transaction"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_listener_reading_event_clears_the_input_monitoring_gate() {
+        let mut needed = true;
+        let event = Event {
+            model: Model::K95Platinum,
+            ok: true,
+            message: "K95 brightness listener is reading.".into(),
+            applied: None,
+            k95_active: None,
+            k95_color: None,
+            kind: Some(EventKind::ListenerReading),
+            readback: None,
+            gkey: None,
+        };
+        note_listener_reading(&mut needed, &event);
+        assert!(!needed, "a readable collection proves the grant is present");
+    }
+
+    #[test]
+    fn an_explicit_start_outranks_a_stale_input_monitoring_gate() {
+        let mut supervisor = RemapSupervisor::new();
+        supervisor.request_start();
+        let view = RemapView {
+            now: Instant::now(),
+            trusted: true,
+            has_binding: true,
+            k95_present: true,
+            k95_identity: Some("k95-test".into()),
+            user_stopped: false,
+            input_monitoring_needed: true,
+            heartbeat_age: None,
+            tick_gap: None,
+            reconnected: false,
+            auto_start_eligible: true,
+        };
+        assert_eq!(
+            supervisor.tick(&view),
+            vec![RemapAction::Start],
+            "SET G-KEYS must retry even while the old Input Monitoring latch is set"
+        );
     }
 
     #[test]
@@ -8918,6 +9033,7 @@ mod tests {
             k95_active: Some(false),
             k95_color: None,
             readback: None,
+            kind: None,
             gkey: None,
         };
         record_k95_active(&mut active, &event);
