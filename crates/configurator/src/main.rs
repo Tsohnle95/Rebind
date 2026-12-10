@@ -6827,38 +6827,74 @@ mod tests {
     /// decision. The window width is compared with one declared breakpoint and
     /// the stage is pinned at (0,0) on every page, so the mouse cannot move
     /// between the side-by-side and stacked forms. The threshold is the sum of
-    /// the real frame widths: 300px sidebar + 2 * 16px page padding
-    /// + 480px stage + 20px gutter + 320px column basis = 1152px.
+    /// the real frame widths: 300px sidebar + 16px left inset + 32px right
+    /// inset (page frame plus the scrollbar lane) + 480px stage + 20px gutter
+    /// + 320px column basis = 1168px.
     #[test]
     fn sensei_pages_share_one_explicit_breakpoint() {
         let slint = include_str!("../ui/app.slint");
 
         // State the arithmetic the constant encodes, and check its parts.
         let sidebar = 300;
-        let page_padding = 16;
+        let page_left = 16;
+        let page_right = 32;
         let stage = 480;
         let gutter = 20;
         let column = 320;
         assert_eq!(
-            sidebar + 2 * page_padding + stage + gutter + column,
-            1152,
+            sidebar + page_left + page_right + stage + gutter + column,
+            1168,
             "the breakpoint must be the exact sum of the frame widths"
         );
+        assert_eq!(
+            page_right,
+            page_left * 2,
+            "the right side reserves the page inset twice for the scrollbar lane"
+        );
         for constant in [
-            "out property <length> split-width: 1152px;",
+            "out property <length> inset: 16px;",
+            "out property <length> right-inset: 32px;",
+            "out property <length> split-width: 1168px;",
             "out property <length> stage-width: 480px;",
             "out property <length> stage-height: 338px;",
             "out property <length> column-width: 320px;",
             "out property <length> column-max-width: 380px;",
             "out property <length> column-gap: 20px;",
             "width: 300px;",
-            "padding: 16px;",
         ] {
             assert!(
                 slint.contains(constant),
                 "the breakpoint arithmetic lost {constant}"
             );
         }
+
+        // One page frame for every screen: the page must read the shared
+        // constants instead of carrying a second hard-coded padding, and it
+        // must not reserve bottom overflow that forces a permanent scrollbar.
+        assert_eq!(
+            slint.matches("padding: PageLayout.inset;").count(),
+            1,
+            "the page frame must use the shared inset"
+        );
+        assert_eq!(
+            slint
+                .matches("padding-right: PageLayout.right-inset;")
+                .count(),
+            1,
+            "the page frame must use the shared right inset"
+        );
+        assert!(
+            !slint.contains("padding-right: 32px;"),
+            "the page must not hard-code the right inset a second time"
+        );
+        assert!(
+            !slint.contains("padding-bottom: 28px;"),
+            "the page must not reserve 28px of overflow that forces a scrollbar"
+        );
+        assert!(
+            slint.contains("vertical-scrollbar-policy: as-needed;"),
+            "the page scrollbar must only appear when the content really overflows"
+        );
 
         // One derived boolean, so no page can invent its own threshold.
         assert_eq!(
@@ -6985,6 +7021,162 @@ mod tests {
             block.contains("width: max(parent.width - 42px, 0px);")
                 && block.contains("height: parent.height;"),
             "the bind result must keep its explicit width and reserved height"
+        );
+
+        // The page header status is a status row too, and its mark must not
+        // be a bare fixed-size Rectangle beside the label again: the glyph
+        // shares the label's baseline inside one bounded row.
+        let header = slint
+            .split("component PageHeader inherits Rectangle {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("app.slint declares PageHeader");
+        assert!(
+            header.contains("text: \"●\";"),
+            "the PageHeader state mark must be a text glyph"
+        );
+        assert!(
+            header.contains("status-row := HorizontalBox {\n                    height: 16px;"),
+            "the state glyph and label must share one explicit 16px row"
+        );
+        assert!(
+            !header.contains("width: 6px;"),
+            "a fixed 6x6 Rectangle must not return as the PageHeader state mark"
+        );
+    }
+
+    /// H03 header contract: kicker, title and optional description are one
+    /// stack with explicit gaps, sized by its content instead of a fixed 40px
+    /// box that centres whatever happens to fit. The kicker -> title gap is
+    /// 2px, title -> description is 9px, and the page's 16px block spacing
+    /// separates the description from the next section label.
+    #[test]
+    fn page_header_declares_its_own_rhythm() {
+        let slint = include_str!("../ui/app.slint");
+        let header = slint
+            .split("component PageHeader inherits Rectangle {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("app.slint declares one PageHeader");
+
+        for declaration in [
+            "property <length> kicker-gap: 2px;",
+            "property <length> description-gap: 9px;",
+            "spacing: root.kicker-gap;",
+            "spacing: root.description-gap;",
+            "in property <string> description: \"\";",
+            "height: content.preferred-height;",
+        ] {
+            assert!(
+                header.contains(declaration),
+                "PageHeader lost its explicit rhythm: {declaration}"
+            );
+        }
+        assert!(
+            !header.contains("height: 40px;"),
+            "the header must be sized by its content, not a fixed 40px box"
+        );
+
+        // The K95 guidance is the header's description, not a sibling Text in
+        // a 4px wrapper; the page's 16px block spacing then gives the
+        // description -> KEYBOARD gap its >=14px separation.
+        let at = slint
+            .find("title: \"Key bindings\";")
+            .expect("the K95 key-bindings header");
+        let rest = &slint[at..];
+        let header_end = rest
+            .find("SectionLabel { label: \"KEYBOARD\"; }")
+            .expect("the KEYBOARD section label follows the header");
+        assert!(
+            rest[..header_end].contains("description: \"Click a key on the keyboard"),
+            "the K95 guidance must be the PageHeader description"
+        );
+        assert!(
+            !slint.contains("spacing: 4px;\n                                PageHeader"),
+            "the K95 page must not wrap PageHeader in its own 4px stack"
+        );
+        // ... and the page's 16px block spacing is what follows the
+        // description, well above the 14px minimum before KEYBOARD.
+        assert!(
+            slint.contains(
+                "if root.k95-page == 0 : VerticalBox {\n                            spacing: 16px;"
+            ),
+            "the K95 page must separate the header from KEYBOARD by 16px"
+        );
+    }
+
+    /// The current-DPI field and its actions are one row: the field on the
+    /// left, READ then SET CURRENT flush to the column's right edge, all
+    /// centred on the same baseline. They must never stack under each other.
+    #[test]
+    fn dpi_actions_share_the_field_row() {
+        let slint = include_str!("../ui/app.slint");
+        let at = slint
+            .find("value: root.current-dpi;")
+            .expect("the current DPI field");
+        let row_start = slint[..at]
+            .rfind("HorizontalBox {")
+            .expect("the current DPI row is a HorizontalBox");
+        let tail = &slint[row_start..];
+        let row = &tail[..tail
+            .find("DpiCard {")
+            .expect("the preset cards follow the current-DPI row")];
+
+        assert!(
+            row.contains("cross-axis-alignment: center;"),
+            "the field and its actions must share one baseline"
+        );
+        let field = row.find("InputFrame").expect("the DPI field");
+        let read = row.find("label: \"READ\";").expect("READ");
+        let set = row.find("label: \"SET CURRENT\";").expect("SET CURRENT");
+        assert!(
+            field < read && read < set,
+            "the row must read field, READ, SET CURRENT"
+        );
+        assert!(
+            !row.contains("VerticalBox"),
+            "READ and SET CURRENT must not be stacked under each other again"
+        );
+    }
+
+    /// No page may scroll sideways. The keyboard diagram keeps its authored
+    /// 740x300 coordinate space but scales to the page width, and its hit
+    /// boxes use the same scale; the page ScrollView is horizontal-off.
+    #[test]
+    fn keyboard_diagram_scales_to_the_page() {
+        let slint = include_str!("../ui/app.slint");
+        assert!(
+            slint.contains("horizontal-scrollbar-policy: always-off;"),
+            "the page ScrollView must never scroll horizontally"
+        );
+        assert!(
+            slint.contains("vertical-scrollbar-policy: as-needed;"),
+            "the vertical bar must be as-needed, not permanent"
+        );
+        assert!(
+            slint.contains("property <float> key-scale: self.width / 740px;"),
+            "the keyboard diagram must derive a scale from its width"
+        );
+        for scaled in [
+            "x: key.x * keyboard-board.key-scale;",
+            "y: key.y * keyboard-board.key-scale;",
+            "width: key.w * keyboard-board.key-scale;",
+            "height: key.h * keyboard-board.key-scale;",
+        ] {
+            assert!(
+                slint.contains(scaled),
+                "the keyboard hit boxes must scale with the artwork: {scaled}"
+            );
+        }
+        assert!(
+            !slint.contains("height: 314px;"),
+            "the keyboard diagram must not live in a fixed scroll view again"
+        );
+        assert!(
+            !slint.contains(
+                "width: 740px;\n                                            height: 300px;"
+            ),
+            "the keyboard diagram must not be drawn at a fixed width"
         );
     }
 

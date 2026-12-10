@@ -91,6 +91,16 @@ export global Theme {
     out property <color> color-well-border: #151b23;
 }
 
+// One page frame for every screen in the app: both device pages, the keyboard
+// pages and the empty state. The stage row's 16px inset is the reference, so
+// the frame is not a second, drifting padding value. The right side reserves
+// the inset twice because Slint's vertical scrollbar is a 14px overlay: a card
+// must never end under the bar or against the window frame.
+export global PageLayout {
+    out property <length> inset: 16px;
+    out property <length> right-inset: 32px;
+}
+
 // One geometry contract for every Sensei page. All three tabs draw the mouse
 // through `SenseiStage`, which owns the stage size and the board offset, so a
 // page cannot move the artwork. Only the per-page column after the stage
@@ -119,10 +129,10 @@ export global SenseiLayout {
     out property <length> column-max-width: 380px;
     // The one explicit breakpoint. The window may show the row side by side
     // only when it can hold the whole frame with the column at its basis:
-    // 300px device sidebar + 2 * 16px page padding + 480px stage
-    // + 20px gutter + 320px column = 1152px. Below this the column stacks
+    // 300px device sidebar + 16px left inset + 32px right inset + 480px stage
+    // + 20px gutter + 320px column = 1168px. Below this the column stacks
     // under the stage. No flex wrap is allowed to make this decision.
-    out property <length> split-width: 1152px;
+    out property <length> split-width: 1168px;
 }
 
 // Every card in the app is a Panel: a neutral card surface, one 1px hairline,
@@ -225,60 +235,92 @@ component SectionLabel inherits HorizontalBox {
     }
 }
 
-// The page header, H03: a small violet kicker over the page/device name, with
-// one status dot. Used at the top of every device page so the two devices read
-// the same way. Kicker and name are type; the dot is the only status mark.
+// The page header, H03: a small violet kicker over the page/device name and an
+// optional one-line description, with one status indicator. Used at the top of
+// every device page so the two devices read the same way. The header is sized
+// by its content, so the gaps below are the real pixels on screen instead of
+// whatever a fixed 40px box happens to leave around its centre.
 component PageHeader inherits Rectangle {
     in property <string> kicker;
     in property <string> title;
+    in property <string> description: "";
     in property <string> state-label: "CONNECTED";
     in property <bool> state-ok: true;
-    height: 40px;
+    // Kicker -> title: 2px. Title -> description: 9px. The page's own block
+    // spacing (16px) then separates the description from the next section
+    // label, so the whole stack has one rhythm on both devices.
+    property <length> kicker-gap: 2px;
+    property <length> description-gap: 9px;
     background: transparent;
 
-    VerticalBox {
-        alignment: center;
-        spacing: 1px;
-        Text {
-            text: root.kicker;
-            color: Theme.violet;
-            font-size: 9px;
-            font-weight: 800;
-            letter-spacing: 1.5px;
-            vertical-alignment: center;
-            overflow: elide;
+    content := VerticalBox {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: self.preferred-height;
+        spacing: root.description-gap;
+        alignment: start;
+
+        VerticalBox {
+            spacing: root.kicker-gap;
+            alignment: start;
+            Text {
+                text: root.kicker;
+                color: Theme.violet;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            HorizontalBox {
+                spacing: 9px;
+                cross-axis-alignment: center;
+                Text {
+                    text: root.title;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                // One indicator, one line: a text glyph shares the label's
+                // baseline by construction, so the mark cannot drift above the
+                // word the way a fixed 6x6 Rectangle in a stretched row did.
+                status-row := HorizontalBox {
+                    height: 16px;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "●";
+                        color: root.state-ok ? Theme.lime : Theme.warning;
+                        font-size: 8px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.state-label;
+                        color: Theme.muted;
+                        font-size: 8px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        min-width: 60px;
+                        min-height: 10px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
-        HorizontalBox {
-            spacing: 9px;
-            Text {
-                text: root.title;
-                horizontal-stretch: 1;
-                min-width: 0px;
-                color: Theme.text;
-                font-size: 18px;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            Rectangle {
-                width: 6px;
-                height: 6px;
-                border-radius: 3px;
-                background: root.state-ok ? Theme.lime : Theme.warning;
-            }
-            Text {
-                text: root.state-label;
-                color: Theme.muted;
-                font-size: 8px;
-                font-weight: 700;
-                letter-spacing: 1px;
-                min-width: 60px;
-                min-height: 10px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
+        if root.description != "" : Text {
+            text: root.description;
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
         }
     }
+    height: content.preferred-height;
 }
 
 // Compact four-state G-key remap readout (A02): one lime dot plus the state
@@ -2659,8 +2701,12 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 // The page never scrolls horizontally; hiding that bar also
                 // keeps the content anchored left instead of drifting right
-                // when its preferred width is under the viewport.
+                // when its preferred width is under the viewport. The vertical
+                // bar is as-needed: it appears only when the page really is
+                // taller than the viewport (short windows), never as a
+                // permanent grey lane beside the cards.
                 horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: as-needed;
                 VerticalBox {
                     // The page is exactly as wide as the viewport: without this
                     // the ScrollView derives its content width from the row,
@@ -2668,10 +2714,12 @@ export component AppWindow inherits Window {
                     // would be a binding loop. Horizontal scrolling is off, so
                     // the page never needs to be wider than the viewport.
                     width: parent.width;
-                    padding: 16px;
-                    // Extra bottom padding so the last line of any card can
-                    // always be scrolled clear of the viewport edge.
-                    padding-bottom: 28px;
+                    // One frame on every screen. The left/top inset is the
+                    // stage row's 16px reference; the right side reserves it
+                    // twice so the 14px overlay scrollbar always has its own
+                    // lane and no card ever ends against the window frame.
+                    padding: PageLayout.inset;
+                    padding-right: PageLayout.right-inset;
                     spacing: 13px;
                     // Pack content from the top. The mouse pages stretch their
                     // one child to the viewport height, but the page frame
@@ -2845,8 +2893,15 @@ export component AppWindow inherits Window {
                                             Rectangle { horizontal-stretch: 1; }
                                             Text { text: "100–12000"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
                                         }
+                                        // Field left, its two actions right,
+                                        // one row and one baseline. The pair
+                                        // is flush with the column's right
+                                        // edge (the card grid), so READ and
+                                        // SET CURRENT read as the field's
+                                        // actions instead of a stray column.
                                         HorizontalBox {
                                             spacing: 8px;
+                                            cross-axis-alignment: center;
                                             // Same input frame as the preset
                                             // cards so the current value reads
                                             // as a device readout.
@@ -2863,12 +2918,8 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                             Rectangle { horizontal-stretch: 1; }
-                                            VerticalBox {
-                                                spacing: 6px;
-                                                alignment: start;
-                                                GameButton { label: "READ"; ghost: true; btn-width: 116px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
-                                                GameButton { label: "SET CURRENT"; primary: true; btn-width: 116px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
-                                            }
+                                            GameButton { label: "READ"; ghost: true; btn-width: 62px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                                            GameButton { label: "SET CURRENT"; primary: true; btn-width: 100px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
                                         }
                                     }
                                     DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
@@ -2997,23 +3048,17 @@ export component AppWindow inherits Window {
                         if root.k95-page == 0 : VerticalBox {
                             spacing: 16px;
                             alignment: start;
-                            // Page purpose first: the header names the page, the
-                            // guidance says what a click will do before the
-                            // diagram is shown.
-                            VerticalBox {
-                                spacing: 4px;
-                                PageHeader {
-                                    kicker: "K95 RGB PLATINUM";
-                                    title: "Key bindings";
-                                    state-label: root.busy ? "WORKING" : "CONNECTED";
-                                    state-ok: !root.busy;
-                                }
-                                Text {
-                                    text: "Click a key on the keyboard, then press SET NEW KEYBIND and press the key it should send.";
-                                    color: Theme.muted;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                }
+                            // Page purpose first: the header names the page and
+                            // carries the guidance, so the kicker/title/
+                            // description rhythm is PageHeader's, not a local
+                            // one-off stack. The page's 16px block spacing then
+                            // separates the description from the section label.
+                            PageHeader {
+                                kicker: "K95 RGB PLATINUM";
+                                title: "Key bindings";
+                                description: "Click a key on the keyboard, then press SET NEW KEYBIND and press the key it should send.";
+                                state-label: root.busy ? "WORKING" : "CONNECTED";
+                                state-ok: !root.busy;
                             }
                             SectionLabel { label: "KEYBOARD"; }
                             Rectangle {
@@ -3022,49 +3067,49 @@ export component AppWindow inherits Window {
                                 VerticalBox {
                                     padding: 0px;
                                     spacing: 6px;
-                                    // Fixed-coordinate diagram: at narrow widths it
-                                    // gets a horizontal scroll instead of clipping
-                                    // the right-hand keys. The selected-key fill is
-                                    // the clickable cue.
-                                    ScrollView {
-                                        height: 314px;
-                                        horizontal-stretch: 1;
-                                        Rectangle {
-                                            width: 740px;
-                                            height: 300px;
-                                            Image {
-                                                x: 0;
-                                                y: 0;
-                                                width: parent.width;
-                                                height: parent.height;
-                                                source: @image-url("keyboard/corsair-k95-top.png");
-                                                image-fit: fill;
-                                                image-rendering: smooth;
-                                            }
-                                            for key in root.key-hits : Rectangle {
-                                                x: key.x;
-                                                y: key.y;
-                                                width: key.w;
-                                                height: key.h;
-                                                border-radius: 4px;
-                                                background: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? Theme.violet-soft : (key-hit.has-hover ? #ffffff10 : transparent);
-                                                border-width: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? 1px : 0px;
-                                                border-color: Theme.violet;
-                                                key-hit := TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => {
-                                                        if root.capture-active {
-                                                            root.bind-target(key.usage, key.g);
-                                                        } else {
-                                                            root.bind-result = "";
-                                                            root.selected-key-label = key.label;
-                                                            root.selected-key-usage = key.usage;
-                                                            root.selected-key-g = key.g;
-                                                            root.remap-source = key.usage;
-                                                            root.remap-source-label = key.label;
-                                                            root.refresh-binding(key.usage, key.g);
-                                                            root.inspector-open = true;
-                                                        }
+                                    // The diagram is authored in a fixed
+                                    // 740x300 coordinate space but scales down
+                                    // to the page width, so no right-hand key is
+                                    // clipped and the page never scrolls
+                                    // sideways. Key hit boxes multiply by the
+                                    // same scale as the artwork.
+                                    keyboard-board := Rectangle {
+                                        min-width: 0px;
+                                        max-width: 740px;
+                                        height: self.width * (300.0 / 740.0);
+                                        property <float> key-scale: self.width / 740px;
+                                        Image {
+                                            x: 0;
+                                            y: 0;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            source: @image-url("keyboard/corsair-k95-top.png");
+                                            image-fit: fill;
+                                            image-rendering: smooth;
+                                        }
+                                        for key in root.key-hits : Rectangle {
+                                            x: key.x * keyboard-board.key-scale;
+                                            y: key.y * keyboard-board.key-scale;
+                                            width: key.w * keyboard-board.key-scale;
+                                            height: key.h * keyboard-board.key-scale;
+                                            border-radius: 4px * keyboard-board.key-scale;
+                                            background: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? Theme.violet-soft : (key-hit.has-hover ? #ffffff10 : transparent);
+                                            border-width: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? 1px : 0px;
+                                            border-color: Theme.violet;
+                                            key-hit := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if root.capture-active {
+                                                        root.bind-target(key.usage, key.g);
+                                                    } else {
+                                                        root.bind-result = "";
+                                                        root.selected-key-label = key.label;
+                                                        root.selected-key-usage = key.usage;
+                                                        root.selected-key-g = key.g;
+                                                        root.remap-source = key.usage;
+                                                        root.remap-source-label = key.label;
+                                                        root.refresh-binding(key.usage, key.g);
+                                                        root.inspector-open = true;
                                                     }
                                                 }
                                             }
