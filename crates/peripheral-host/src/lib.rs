@@ -1,6 +1,7 @@
 //! Host integration: HIDAPI enumeration and transport, native device-change
 //! notifications, per-user profile storage and the one-writer session.
 
+pub mod appnap;
 pub mod discover;
 pub mod hid;
 pub mod hostkeymap;

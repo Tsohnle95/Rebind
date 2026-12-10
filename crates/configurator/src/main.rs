@@ -2203,6 +2203,12 @@ fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementActi
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // macOS App Nap coalesces timers for a background or occluded app, which
+    // stretched the brightness re-send's short pacing sleeps to ~40 ms each.
+    // Hold one user-initiated, latency-critical activity for the process
+    // lifetime before the window or the device worker exists. No-op elsewhere.
+    let _ = peripheral_host::appnap::opt_out_of_app_nap();
+
     // Design lab: a separate gallery window, no HID and no app state.
     if std::env::args().any(|arg| arg == "--design-lab") {
         let args: Vec<String> = std::env::args().collect();

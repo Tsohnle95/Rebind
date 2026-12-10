@@ -1203,8 +1203,8 @@ impl BurstWrites {
 }
 
 /// How one write burst is paced. The deliberate apply path uses the protocol's
-/// [`k95::COMMAND_GAP`] and no trailing settle; the brightness re-send uses a
-/// much smaller gap plus one settle after the whole burst.
+/// [`k95::COMMAND_GAP`] and no trailing settle; the brightness re-send injects
+/// no sleep at all (zero gap, zero settle), so no timer can be throttled.
 #[derive(Clone, Copy, Debug)]
 struct BurstTiming {
     gap: Duration,
@@ -1221,8 +1221,7 @@ impl BurstTiming {
     }
 
     /// The brightness re-send: no mode transition and an already-accepted
-    /// colour, so pay the large margin once after the burst instead of between
-    /// every packet.
+    /// colour, so it runs at transport speed with no injected sleeps at all.
     const fn brightness_resend() -> Self {
         Self {
             gap: k95::BRIGHTNESS_RESEND_GAP,
@@ -3393,7 +3392,9 @@ fn write_packets(
 ///
 /// Returns what the burst cost, measured per output report. The packet bytes
 /// and their order are the caller's; only the pacing lives here. `sleep` is
-/// injected so tests can assert the exact durations.
+/// injected so tests can assert the exact durations. A zero gap or settle is
+/// skipped rather than sleeping for zero: the brightness path must not enter
+/// the timer at all.
 fn write_packets_with(
     transport: &mut dyn Transport,
     packets: &[Report],
@@ -3407,7 +3408,7 @@ fn write_packets_with(
             .write(packet)
             .map_err(|error| format!("packet {index}: {error}"))?;
         writes.record(started.elapsed());
-        if index + 1 < packets.len() {
+        if index + 1 < packets.len() && !timing.gap.is_zero() {
             sleep(timing.gap);
         }
     }
@@ -5211,7 +5212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_brightness_resend_paces_with_the_fast_gap_and_one_settle() {
+    fn the_brightness_burst_injects_no_sleeps() {
         let color = Rgb::new(200, 120, 255);
         let runtime = BrightnessRuntime::new(color, scan_candidates(), "control".to_string());
         let recorder = Recorder::default();
@@ -5235,45 +5236,41 @@ mod tests {
             "the re-send must keep the exact scaled-colour packet stream"
         );
 
-        let sleeps = sleeps.lock().unwrap();
-        assert_eq!(
-            sleeps.len(),
-            12,
-            "eleven inter-packet gaps plus one settle, not twelve command gaps"
+        // The brightness timing itself carries no timer at all.
+        let timing = BurstTiming::brightness_resend();
+        assert!(
+            timing.gap.is_zero(),
+            "the brightness gap must be zero: {:?}",
+            timing.gap
         );
         assert!(
-            sleeps[..11]
-                .iter()
-                .all(|gap| *gap == k95::BRIGHTNESS_RESEND_GAP),
-            "every inter-packet gap must be the fast gap: {sleeps:?}"
+            timing.settle_after.is_zero(),
+            "the brightness burst must not settle: {:?}",
+            timing.settle_after
         );
-        assert_eq!(
-            sleeps[11],
-            k95::BRIGHTNESS_RESEND_SETTLE,
-            "the burst ends with exactly one settle"
+        assert_eq!(k95::BRIGHTNESS_RESEND_GAP, Duration::ZERO);
+        assert_eq!(k95::BRIGHTNESS_RESEND_SETTLE, Duration::ZERO);
+        assert_eq!(timing.sleep_budget(12), Duration::ZERO);
+
+        // The decisive assertion: the sleep injector is never called, so a
+        // twelve-write burst cannot be stretched by App-Napped timers.
+        let sleeps = sleeps.lock().unwrap();
+        assert!(
+            sleeps.is_empty(),
+            "the brightness path must inject no sleep calls at all: {sleeps:?}"
         );
 
-        let total = sleeps
-            .iter()
-            .copied()
-            .fold(Duration::ZERO, |sum, d| sum + d);
-        let budget = BurstTiming::brightness_resend().sleep_budget(12);
+        // The deliberate Apply/leave path is untouched and still paced.
+        let command = BurstTiming::command(k95::COMMAND_GAP);
+        assert_eq!(command.gap, k95::COMMAND_GAP);
         assert!(
-            total <= budget,
-            "one step must stay within packets x fast-gap + settle: {total:?} > {budget:?}"
-        );
-        assert!(
-            total < k95::COMMAND_GAP * 12,
-            "the fast path must not regress to twelve 10 ms sleeps: {total:?}"
-        );
-        assert!(
-            k95::BRIGHTNESS_RESEND_GAP < k95::COMMAND_GAP,
-            "the fast gap must actually be smaller than the deliberate gap"
+            !command.gap.is_zero(),
+            "Apply must keep the slow-but-safe command gap"
         );
 
         // The diagnostic line this test protects must carry the per-report
-        // totals, so the next owner log says whether hidapi write time fell.
-        let line = brightness_write_log(None, total, writes);
+        // totals, so the next owner log says whether hidden pacing is gone.
+        let line = brightness_write_log(None, Duration::ZERO, writes);
         assert!(
             line.contains(" per report), packets 12"),
             "the burst log must include per-report totals: {line}"
