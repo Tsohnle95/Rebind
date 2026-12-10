@@ -950,6 +950,47 @@ fn lighting_enabled_for(existing: Option<bool>, requested: Option<bool>) -> bool
     requested.or(existing).unwrap_or(true)
 }
 
+/// A new Sensei profile id. The historical `default-sensei-310` id belongs to
+/// the first profile of the model; if the store already owns that id under a
+/// different name, writing a new name over it would rename and overwrite that
+/// profile, so mint a distinct id instead.
+fn new_sensei_profile_id(store: &peripheral_core::profile::ProfileStore, name: &str) -> String {
+    if store
+        .profiles_for(peripheral_core::Model::Sensei310)
+        .next()
+        .is_none()
+    {
+        return "default-sensei-310".to_string();
+    }
+    let mut stem: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while stem.contains("--") {
+        stem = stem.replace("--", "-");
+    }
+    let stem = stem.trim_matches('-');
+    let stem = if stem.is_empty() { "profile" } else { stem };
+    let base = format!("sensei-310-{stem}");
+    if store.get(&base).is_none() {
+        return base;
+    }
+    let mut suffix = 2;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if store.get(&candidate).is_none() {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 /// `profile-save`: persist portable values to the per-user profile store. No
 /// device is opened and nothing is applied; the window loads these profiles.
 pub fn profile_save(options: &crate::Options) -> Result<(), String> {
@@ -989,9 +1030,10 @@ pub fn profile_save(options: &crate::Options) -> Result<(), String> {
             existing_settings.as_ref().map(|s| s.lighting_enabled),
             options.lighting,
         );
-        let id = existing
-            .map(|profile| profile.id.clone())
-            .unwrap_or_else(|| "default-sensei-310".to_string());
+        let id = match existing {
+            Some(profile) => profile.id.clone(),
+            None => new_sensei_profile_id(&store, &name),
+        };
         // Omitted values keep the existing profile's values. `--lighting off`
         // alone must only flip the switch, not wipe the stored colours with
         // black defaults.
@@ -1012,8 +1054,8 @@ pub fn profile_save(options: &crate::Options) -> Result<(), String> {
                 .dpi2
                 .or(existing_settings.as_ref().map(|s| s.dpi_preset_2))
                 .unwrap_or(1600),
-            dpi_preset_3: None,
-            dpi_preset_4: None,
+            dpi_preset_3: existing_settings.as_ref().and_then(|s| s.dpi_preset_3),
+            dpi_preset_4: existing_settings.as_ref().and_then(|s| s.dpi_preset_4),
             lighting_enabled,
         });
         let profile = Profile::new(id, name.clone(), settings);
@@ -1302,7 +1344,10 @@ pub fn k95_gkey_scan(seconds: u64, software: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::lighting_enabled_for;
+    use super::{lighting_enabled_for, profile_save};
+    use crate::Options;
+    use peripheral_core::profile::{Profile, ProfileStore, SenseiSettings, Settings};
+    use peripheral_core::{Model, Rgb};
 
     /// `profile-save` must not re-enable a disabled profile when it upserts
     /// without an explicit `--lighting` flag, while an explicit flag always
@@ -1315,5 +1360,98 @@ mod tests {
         assert!(lighting_enabled_for(Some(false), Some(true)));
         assert!(lighting_enabled_for(None, None));
         assert!(!lighting_enabled_for(None, Some(false)));
+    }
+
+    /// A different name must not steal the GUI's first-profile id. The save
+    /// also preserves the existing profile's switch and DPI presets 3/4.
+    #[test]
+    fn profile_save_does_not_overwrite_a_differently_named_default_id_profile() {
+        let dir =
+            std::env::temp_dir().join(format!("periferal-cli-profile-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let gaming = Profile::new(
+            "default-sensei-310",
+            "Gaming",
+            Settings::Sensei310(SenseiSettings {
+                logo: Rgb::RED,
+                wheel: Rgb::BLUE,
+                dpi_preset_1: 1000,
+                dpi_preset_2: 2000,
+                dpi_preset_3: Some(2400),
+                dpi_preset_4: Some(3200),
+                lighting_enabled: false,
+            }),
+        );
+        let mut store = ProfileStore::new();
+        store.upsert(gaming).unwrap();
+        std::fs::write(dir.join("profiles.json"), store.to_json().unwrap()).unwrap();
+
+        // Save a different name. It must get its own id and leave "Gaming",
+        // which owns the historical default id, untouched.
+        unsafe { std::env::set_var("PERIFERAL_CONFIG_DIR", &dir) };
+        let first = profile_save(&Options {
+            name: Some("Daily".into()),
+            lighting: Some(true),
+            ..Options::default()
+        });
+        unsafe { std::env::remove_var("PERIFERAL_CONFIG_DIR") };
+        first.expect("saving a new name must succeed");
+
+        let saved =
+            ProfileStore::from_json(&std::fs::read_to_string(dir.join("profiles.json")).unwrap())
+                .unwrap();
+        let gaming = saved
+            .find_named(Model::Sensei310, "Gaming")
+            .expect("the original differently-named profile must survive");
+        assert_eq!(gaming.id, "default-sensei-310");
+        let Settings::Sensei310(settings) = &gaming.settings else {
+            panic!("the fixture is a Sensei profile");
+        };
+        assert_eq!((settings.logo, settings.wheel), (Rgb::RED, Rgb::BLUE));
+        assert_eq!((settings.dpi_preset_1, settings.dpi_preset_2), (1000, 2000));
+        assert_eq!(
+            (settings.dpi_preset_3, settings.dpi_preset_4),
+            (Some(2400), Some(3200))
+        );
+        assert!(!settings.lighting_enabled);
+        let daily = saved
+            .find_named(Model::Sensei310, "Daily")
+            .expect("the new profile must exist");
+        assert_ne!(
+            daily.id, "default-sensei-310",
+            "a new name must not overwrite the profile that owns the default id"
+        );
+        assert_eq!(saved.profiles.len(), 2);
+
+        // Updating "Gaming" by name preserves its id, switch and DPI 3/4.
+        unsafe { std::env::set_var("PERIFERAL_CONFIG_DIR", &dir) };
+        let second = profile_save(&Options {
+            name: Some("Gaming".into()),
+            logo: Some(Rgb::GREEN),
+            ..Options::default()
+        });
+        unsafe { std::env::remove_var("PERIFERAL_CONFIG_DIR") };
+        second.expect("updating Gaming must succeed");
+
+        let saved =
+            ProfileStore::from_json(&std::fs::read_to_string(dir.join("profiles.json")).unwrap())
+                .unwrap();
+        let gaming = saved
+            .find_named(Model::Sensei310, "Gaming")
+            .expect("Gaming must still exist");
+        assert_eq!(gaming.id, "default-sensei-310");
+        let Settings::Sensei310(settings) = &gaming.settings else {
+            panic!("the fixture is a Sensei profile");
+        };
+        assert_eq!(settings.logo, Rgb::GREEN);
+        assert_eq!(settings.wheel, Rgb::BLUE);
+        assert_eq!(
+            (settings.dpi_preset_3, settings.dpi_preset_4),
+            (Some(2400), Some(3200))
+        );
+        assert!(!settings.lighting_enabled);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

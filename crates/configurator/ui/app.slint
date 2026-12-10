@@ -1228,6 +1228,13 @@ component LightingToggle inherits Rectangle {
     accessible-label: "Lighting enabled";
     accessible-checkable: true;
     accessible-checked <=> root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
 
     HorizontalBox {
         padding: 0px;
@@ -3046,6 +3053,7 @@ export component AppWindow inherits Window {
                                     width: SenseiLayout.stage-width;
                                     height: SenseiLayout.stage-height;
                                     selected-zone <=> root.mouse-zone;
+                                    lighting-enabled: root.sensei-lighting-enabled;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                     zone(z) => { root.mouse-zone = z; }
@@ -3176,6 +3184,7 @@ export component AppWindow inherits Window {
                                     width: SenseiLayout.stage-width;
                                     height: SenseiLayout.stage-height;
                                     selected-zone <=> root.mouse-zone;
+                                    lighting-enabled: root.sensei-lighting-enabled;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                     zone(z) => {
