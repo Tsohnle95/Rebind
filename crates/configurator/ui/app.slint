@@ -1313,8 +1313,10 @@ component MouseLightingCard inherits Panel {
 
     min-width: 0px;
     // Keeping the stored colour visible (dimmed) is what tells the user what
-    // will come back when they re-check the switch.
-    opacity: root.lighting-enabled ? 1.0 : 0.5;
+    // will come back when they re-check the switch. The fade, like every other
+    // off-state cue on this page, is opacity-only: nothing moves.
+    opacity: root.lighting-enabled ? 1.0 : 0.4;
+    animate opacity { duration: 150ms; }
 
     VerticalBox {
         padding: 12px;
@@ -1356,13 +1358,20 @@ component MouseLightingCard inherits Panel {
 
         // Persistent state line: the card still shows the stored colour, but
         // the user must never read it as the colour currently on the mouse.
-        if !root.lighting-enabled : Text {
+        // It is always in the layout with a fixed height and only fades, so
+        // toggling cannot change the card's preferred height or re-lay-out the
+        // page (the old conditional row grew and shrank the whole screen).
+        Text {
+            height: 14px;
             text: "LIGHTS OFF — STORED COLOUR, APPLY SENDS BLACK";
             color: Theme.muted;
             font-size: 8px;
             font-weight: 800;
             letter-spacing: 0.6px;
-            wrap: word-wrap;
+            vertical-alignment: center;
+            overflow: elide;
+            opacity: root.lighting-enabled ? 0.0 : 1.0;
+            animate opacity { duration: 150ms; }
         }
 
         VerticalBox {
@@ -1640,14 +1649,19 @@ component MouseBoard inherits Rectangle {
         image-fit: fill;
         image-rendering: smooth;
     }
+    // The two lightable zones keep their colour while the switch is off: the
+    // owner reads the stored colour in the indicator, and blacking the art was
+    // a second, harsher state change. Only the zone's brightness follows the
+    // switch, and it fades instead of snapping.
     Image {
         x: 0;
         y: 0;
         width: parent.width;
         height: parent.height;
         source: @image-url("mouse/rgb-wheel.png");
-        colorize: root.lighting-enabled ? root.wheel-color : #000000;
-        opacity: root.lighting-enabled ? 0.85 : 0.2;
+        colorize: root.wheel-color;
+        opacity: root.lighting-enabled ? 0.85 : 0.45;
+        animate opacity { duration: 150ms; }
         image-fit: fill;
         image-rendering: smooth;
     }
@@ -1657,8 +1671,9 @@ component MouseBoard inherits Rectangle {
         width: parent.width;
         height: parent.height;
         source: @image-url("mouse/rgb-logo.png");
-        colorize: root.lighting-enabled ? root.logo-color : #000000;
-        opacity: root.lighting-enabled ? 0.9 : 0.2;
+        colorize: root.logo-color;
+        opacity: root.lighting-enabled ? 0.9 : 0.45;
+        animate opacity { duration: 150ms; }
         image-fit: fill;
         image-rendering: smooth;
     }
@@ -1769,7 +1784,14 @@ component MouseCallout inherits Rectangle {
             overflow: elide;
         }
         if root.detail != "" : Text {
+            // A fixed readout slot: the hex fits on one line, and the longer
+            // off-state phrase wraps inside the same 52px box. The slot is
+            // sized on every state, so changing the words cannot resize or
+            // re-flow the chip.
+            width: 52px;
             text: root.detail;
+            wrap: word-wrap;
+            horizontal-alignment: right;
             // The live hex is a readout: the ice accent's one visible job.
             color: Theme.ice;
             font-size: 9px;
@@ -2953,10 +2975,10 @@ export component AppWindow inherits Window {
                                         label: "WHEEL";
                                         detail: root.sensei-lighting-enabled
                                             ? root.wheel-hex
-                                            : "OFF · STORED";
-                                        swatch: root.sensei-lighting-enabled
-                                            ? rgb(root.wheel-red, root.wheel-green, root.wheel-blue)
-                                            : #000000;
+                                            : "COLOUR DISABLED";
+                                        // The colour stays in the indicator in
+                                        // both states; only the words change.
+                                        swatch: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                         show-swatch: true;
                                         selected: root.palette-target == 2;
                                         clicked => { root.palette-target = 2; root.select-mouse-light(2); }
@@ -2970,10 +2992,10 @@ export component AppWindow inherits Window {
                                         label: "LOGO";
                                         detail: root.sensei-lighting-enabled
                                             ? root.logo-hex
-                                            : "OFF · STORED";
-                                        swatch: root.sensei-lighting-enabled
-                                            ? rgb(root.logo-red, root.logo-green, root.logo-blue)
-                                            : #000000;
+                                            : "COLOUR DISABLED";
+                                        // Same rule as WHEEL: keep the stored
+                                        // colour visible and fade the words.
+                                        swatch: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                         show-swatch: true;
                                         selected: root.palette-target == 1;
                                         clicked => { root.palette-target = 1; root.select-mouse-light(1); }

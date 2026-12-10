@@ -4002,7 +4002,8 @@ fn install_callbacks(
     // The LIGHTING ENABLED switch is both a staged per-profile value and a
     // live control: toggling it previews what it did at once (black for both
     // zones when off, the stored colours when back on), then marks the change
-    // dirty so APPLY owns the commit.
+    // dirty so APPLY owns the commit. The click is a property change only: the
+    // device/profile lists are never republished from this path.
     let lighting_ui = ui.as_weak();
     let lighting_state = Arc::clone(state);
     let lighting_tx = commands.clone();
@@ -4014,6 +4015,11 @@ fn install_callbacks(
         let mut state = lighting_state.lock().unwrap();
         if let Err(reason) = state.set_lighting_enabled(enabled) {
             drop(state);
+            // The switch is two-way bound, so the click already moved the
+            // visible value even though the state refused it. This is the one
+            // path that must resync: it restores the stored value and the
+            // derived enablement, otherwise the window would show a state the
+            // device cannot accept.
             sync_ui(&ui, &lighting_state);
             ui.set_status(reason.into());
             return;
@@ -4037,10 +4043,16 @@ fn install_callbacks(
             }
             Err(TrySendError::Disconnected(_)) => "Device worker stopped.",
         };
+        let toggle_enabled = state.lighting_toggle_enabled();
         drop(state);
-        // Publish the staged dirty state and the switch together; the window
-        // must not wait for the next tick to show what the click did.
-        sync_ui(&ui, &lighting_state);
+        // No sync_ui here. The switch's own two-way binding already carries the
+        // new value and the card/callouts/board derive from that one property,
+        // so a click only sets the property and queues the preview. Republishing
+        // the device and profile models on every click is what made the window
+        // flash. The switch's derived enablement is pushed directly so a preview
+        // in flight cannot be re-pressed; that is not a model publication.
+        ui.set_sensei_lighting_enabled(enabled);
+        ui.set_sensei_lighting_toggle_enabled(toggle_enabled);
         ui.set_status(status.into());
     });
 
@@ -5456,7 +5468,12 @@ fn event_confirms_apply(event: &Event) -> bool {
 /// again and another launch apply may be queued.
 fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<Event>) -> bool {
     let mut changed = false;
+    // A preview only acknowledges a queued lighting write; it changes no model
+    // and no applied state, so it must not drag the whole window through
+    // `sync_ui`. Every other event still does.
+    let mut needs_ui_sync = false;
     while let Ok(event) = events.try_recv() {
+        let preview_event = event.kind == Some(EventKind::Preview);
         let mut guard = state.lock().unwrap();
         guard.busy = false;
         changed = true;
@@ -5517,6 +5534,14 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
         // outside the `ok` arm.
         record_k95_active(&mut guard.k95_active, &event);
         drop(guard);
+        if preview_event {
+            // Two properties are all a preview owns; the switch's enablement
+            // must come back now that the worker is free again.
+            ui.set_busy(false);
+            ui.set_sensei_lighting_toggle_enabled(state.lock().unwrap().lighting_toggle_enabled());
+        } else {
+            needs_ui_sync = true;
+        }
         // The worker states the G-key session state explicitly. Trusting it
         // (instead of the optimistic click) is what makes a failed remap show
         // as failed and clears "active" instead of claiming to work.
@@ -5606,7 +5631,7 @@ fn drain_events(ui: &AppWindow, state: &Arc<Mutex<AppState>>, events: &Receiver<
             ui.set_status(format!("{line}{suffix}").into());
         }
     }
-    if changed {
+    if needs_ui_sync {
         sync_ui(ui, state);
     }
     changed
@@ -5725,22 +5750,7 @@ fn target_name_list() -> Vec<&'static str> {
 /// Build the current model snapshot and publish only the lists that differ
 /// from what Slint already has.
 fn publish_models(ui: &AppWindow, state: &mut AppState) {
-    let snapshot = {
-        let model = state.selected_model();
-        ModelSnapshot {
-            devices: device_entries(&state.inventory),
-            saved_profiles: model
-                .map(|model| state.profiles.names_for(model))
-                .unwrap_or_default(),
-            // The quick palette belongs to the selected device; switching
-            // devices swaps the whole saved set.
-            saved_colors: model
-                .map(|model| state.profiles.palette(model).to_vec())
-                .unwrap_or_default(),
-            target_names: target_name_list(),
-        }
-    };
-    let changes = state.published.publish(snapshot);
+    let changes = state.published.publish(model_snapshot(state));
     if let Some(entries) = changes.devices {
         let rows: Vec<crate::DeviceEntry> = entries.iter().map(DeviceListEntry::to_slint).collect();
         ui.set_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
@@ -5756,6 +5766,26 @@ fn publish_models(ui: &AppWindow, state: &mut AppState) {
     if let Some(names) = changes.target_names {
         let rows: Vec<slint::SharedString> = names.into_iter().map(Into::into).collect();
         ui.set_target_names(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+    }
+}
+
+/// The list contents the window should hold right now, with no Slint side
+/// effects. `publish_models` compares this against what was last published;
+/// the tests use it to prove a state change (such as the lighting switch) does
+/// not touch any model.
+fn model_snapshot(state: &AppState) -> ModelSnapshot {
+    let model = state.selected_model();
+    ModelSnapshot {
+        devices: device_entries(&state.inventory),
+        saved_profiles: model
+            .map(|model| state.profiles.names_for(model))
+            .unwrap_or_default(),
+        // The quick palette belongs to the selected device; switching
+        // devices swaps the whole saved set.
+        saved_colors: model
+            .map(|model| state.profiles.palette(model).to_vec())
+            .unwrap_or_default(),
+        target_names: target_name_list(),
     }
 }
 
@@ -9753,16 +9783,18 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// S1: while the switch is off the artwork and callouts must not look lit,
-    /// and the card has to say that the stored colour is not on the mouse.
+    /// S1: while the switch is off the callouts must not present the stored
+    /// colour as the live one, but the colour itself stays visible: the chip
+    /// swatch and the board keep their colour, and only the wording changes.
     #[test]
     fn the_lighting_page_marks_stored_colours_as_off() {
         let slint = include_str!("../ui/app.slint");
         for marker in [
-            "colorize: root.lighting-enabled ? root.wheel-color : #000000;",
-            "colorize: root.lighting-enabled ? root.logo-color : #000000;",
-            "\"OFF · STORED\"",
+            "opacity: root.lighting-enabled ? 1.0 : 0.4;",
+            "opacity: root.lighting-enabled ? 0.0 : 1.0;",
+            "\"COLOUR DISABLED\"",
             "\"LIGHTS OFF — STORED COLOUR, APPLY SENDS BLACK\"",
+            "animate opacity { duration: 150ms; }",
             "padding-left: 12px;",
             "cross-axis-alignment: center;",
             "accessible-enabled: root.enabled;",
@@ -9774,14 +9806,134 @@ mod tests {
                 "the lighting page is missing the off-state marker {marker}"
             );
         }
-        // The stage is blacked on every Sensei tab: LIGHTING, DPI and MOUSE
-        // BUTTONS all read the same switch.
+        // The board dims on every Sensei tab (LIGHTING, DPI and MOUSE BUTTONS
+        // all read the same switch), but it keeps its colour and never snaps
+        // to black.
         assert_eq!(
             slint
                 .matches("lighting-enabled: root.sensei-lighting-enabled;")
                 .count(),
             4,
             "the card and all three Sensei stages must consume the switch"
+        );
+        assert!(!slint.contains("colorize: root.lighting-enabled"));
+        assert!(!slint.contains("swatch: root.sensei-lighting-enabled"));
+    }
+
+    /// The owner's flicker report: clicking LIGHTING ENABLED must not insert,
+    /// remove or resize anything. The off state is carried by opacity, colour
+    /// and the callout wording alone, so the card is the same height either way.
+    #[test]
+    fn no_structural_change_on_the_lighting_toggle() {
+        let slint = include_str!("../ui/app.slint");
+        for forbidden in [
+            "if !root.lighting-enabled",
+            "if root.lighting-enabled",
+            "visible: root.lighting-enabled",
+            "visible: !root.lighting-enabled",
+            "height: root.lighting-enabled",
+            "width: root.lighting-enabled",
+            "padding: root.lighting-enabled",
+            "spacing: root.lighting-enabled",
+        ] {
+            assert!(
+                !slint.contains(forbidden),
+                "the toggle still changes layout through {forbidden}"
+            );
+        }
+        // The off-state line is always in the layout; it may only fade.
+        assert!(
+            slint.contains("opacity: root.lighting-enabled ? 0.0 : 1.0;"),
+            "the card's state line must fade in place"
+        );
+        // Both lighting callouts say the owner's words and keep their swatch.
+        assert_eq!(
+            slint.matches(": \"COLOUR DISABLED\";").count(),
+            2,
+            "WHEEL and LOGO must both read COLOUR DISABLED while off"
+        );
+        assert!(
+            slint.contains("? root.wheel-hex") && slint.contains("? root.logo-hex"),
+            "the callouts must show the live hex while on"
+        );
+        assert_eq!(
+            slint.matches("swatch: rgb(root.wheel-red").count(),
+            1,
+            "the wheel callout keeps its swatch"
+        );
+        assert_eq!(
+            slint.matches("swatch: rgb(root.logo-red").count(),
+            1,
+            "the logo callout keeps its swatch"
+        );
+    }
+
+    /// A switch click stages one boolean and queues a preview. It must not
+    /// rebuild the device list, the saved profiles or the palettes: those model
+    /// rebuilds are what used to repaint the whole window.
+    #[test]
+    fn toggling_the_lighting_switch_republishes_no_models() {
+        let dir = temp_dir("lighting-toggle-models");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let mut published = PublishedModels::default();
+        assert!(
+            published.publish(model_snapshot(&app)).rebuilds() > 0,
+            "the first publication has to seed every list"
+        );
+        app.set_lighting_enabled(false).unwrap();
+        assert_eq!(
+            published.publish(model_snapshot(&app)).rebuilds(),
+            0,
+            "turning the lights off must not rebuild a Slint model"
+        );
+        app.set_lighting_enabled(true).unwrap();
+        assert_eq!(
+            published.publish(model_snapshot(&app)).rebuilds(),
+            0,
+            "turning the lights back on must not rebuild a Slint model"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The accepted toggle path may set properties but must not resync the
+    /// window. Only the refusal needs `sync_ui`, because the switch is
+    /// two-way bound and the visible value has to be restored.
+    #[test]
+    fn the_lighting_toggle_does_not_resync_the_window_when_it_accepts() {
+        let source = include_str!("main.rs");
+        let start = source
+            .find("ui.on_set_sensei_lighting_enabled(move |enabled| {")
+            .expect("the lighting toggle handler must exist");
+        let handler = &source[start..];
+        let handler = &handler[..handler
+            .find("\n    let apply_ui")
+            .expect("the handler must end before on_apply")];
+        let (refusal, accepted) = handler
+            .split_once("let status = match")
+            .expect("the toggle handler must decide on the preview");
+        assert_eq!(
+            refusal.matches("sync_ui(").count(),
+            1,
+            "only the refusal path may resync the window"
+        );
+        assert!(
+            !accepted.contains("sync_ui("),
+            "the accepted path must set properties, not republish the UI"
+        );
+        assert!(
+            accepted.contains("ui.set_sensei_lighting_enabled(enabled);"),
+            "the accepted path sets the lighting property directly"
+        );
+        // The preview completion event must not trigger the full resync either:
+        // it is tagged and updates only the properties it owns.
+        assert!(
+            source.contains("let preview_event = event.kind == Some(EventKind::Preview);"),
+            "a preview event must be distinguishable from an apply event"
+        );
+        assert!(
+            source.contains("if needs_ui_sync {"),
+            "drain_events must gate its full sync on a non-preview event"
         );
     }
 
