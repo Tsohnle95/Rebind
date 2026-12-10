@@ -7,15 +7,20 @@
 //! focus. The pacing itself was correct; the OS was throttling the timer used
 //! to pay it.
 //!
-//! The root fix is to ask `NSProcessInfo` for one user-initiated,
-//! latency-critical activity at startup and hold the returned token for the
-//! whole process lifetime:
+//! The root fix is to ask `NSProcessInfo` for one latency-critical activity at
+//! startup and hold the returned token for the whole process lifetime:
 //!
 //! ```objc
 //! [[NSProcessInfo processInfo]
-//!     beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
+//!     beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep
+//!                                | NSActivityLatencyCritical)
 //!                       reason:@"…"];
 //! ```
+//!
+//! `NSActivityUserInitiatedAllowingIdleSystemSleep`, not plain
+//! `NSActivityUserInitiated`: the plain variant also sets
+//! `NSActivityIdleSystemSleepDisabled`, which would pin the machine awake for
+//! as long as the app runs. Timers only need the latency-critical bit.
 //!
 //! The Objective-C runtime is called through `objc_msgSend` declared here, so
 //! no new crate dependency is added. Other platforms have no App Nap and every
@@ -29,9 +34,20 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
     // NSProcessInfo.h, `NSActivityOptions` (macOS 10.9+):
-    //   NSActivityUserInitiated   = 0x00FFFFFFULL
-    //   NSActivityLatencyCritical = 0xFF00000000ULL
-    const NS_ACTIVITY_USER_INITIATED: u64 = 0x00FF_FFFF;
+    //   NSActivityIdleSystemSleepDisabled          = 1ULL << 20
+    //   NSActivityUserInitiated                    = 0x00FFFFFFULL
+    //                                             |= IdleSystemSleepDisabled
+    //   NSActivityUserInitiatedAllowingIdleSystemSleep
+    //                                              = 0x00FFFFFF & ~(1 << 20)
+    //                                              = 0x00EFFFFFULL
+    //   NSActivityLatencyCritical                  = 0xFF00000000ULL
+    //
+    // The allowing-idle-sleep variant is deliberate: plain
+    // `NSActivityUserInitiated` also sets `NSActivityIdleSystemSleepDisabled`,
+    // which shows up in `pmset -g assertions` as `PreventUserIdleSystemSleep`
+    // and keeps the whole machine awake while the app is open. Only the
+    // latency-critical bit is wanted here.
+    const NS_ACTIVITY_USER_INITIATED_ALLOWING_IDLE_SLEEP: u64 = 0x00EF_FFFF;
     const NS_ACTIVITY_LATENCY_CRITICAL: u64 = 0xFF_0000_0000;
 
     type Id = *mut c_void;
@@ -111,7 +127,7 @@ mod imp {
             )
         };
         let process_info = unsafe { send0(process_info_class, selector(c"processInfo")) };
-        let options = NS_ACTIVITY_USER_INITIATED | NS_ACTIVITY_LATENCY_CRITICAL;
+        let options = NS_ACTIVITY_USER_INITIATED_ALLOWING_IDLE_SLEEP | NS_ACTIVITY_LATENCY_CRITICAL;
         let activity = unsafe {
             send2_word(
                 process_info,
