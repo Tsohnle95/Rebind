@@ -4230,10 +4230,19 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
         }
         std::thread::sleep(sensei::COMMAND_GAP);
     }
+    let previewed = if settings.logo == Rgb::BLACK && settings.wheel == Rgb::BLACK {
+        "black for both zones".to_string()
+    } else {
+        format!(
+            "the stored colours (logo {}, wheel {})",
+            settings.logo.to_hex(),
+            settings.wheel.to_hex()
+        )
+    };
     Event {
         model: Model::Sensei310,
         ok: true,
-        message: "Preview sent (both zones, final colour only). Nothing was saved.".into(),
+        message: format!("Preview sent: {previewed}. Nothing was saved."),
         applied: None,
         k95_active: None,
         k95_color: None,
@@ -5989,6 +5998,48 @@ mod tests {
         assert_eq!(writes[3].payload[..3], [0x5b, 0x00, 0x01]);
         assert_eq!(writes[4].payload[0], 0x92);
         drop(writes);
+        worker.shutdown();
+    }
+
+    /// The preview completion line must say what was actually previewed:
+    /// black for both zones while the switch is off, or the stored colours.
+    #[test]
+    fn the_preview_message_names_the_previewed_state() {
+        let recorder = Recorder::default();
+        let (mut worker, events) = spawn_worker_with(factory(recorder)).unwrap();
+        worker
+            .sender()
+            .send(Command::SenseiPreview {
+                path: "test".into(),
+                settings: Settings {
+                    logo: Rgb::BLACK,
+                    wheel: Rgb::BLACK,
+                    ..sensei_settings()
+                },
+            })
+            .unwrap();
+        let black = next_event(&events);
+        assert!(black.ok, "{}", black.message);
+        assert!(
+            black.message.contains("black for both zones"),
+            "a black preview must say so: {:?}",
+            black.message
+        );
+
+        worker
+            .sender()
+            .send(Command::SenseiPreview {
+                path: "test".into(),
+                settings: sensei_settings(),
+            })
+            .unwrap();
+        let stored = next_event(&events);
+        assert!(stored.ok, "{}", stored.message);
+        assert!(
+            stored.message.contains("the stored colours"),
+            "a colour preview must name the stored colours: {:?}",
+            stored.message
+        );
         worker.shutdown();
     }
 

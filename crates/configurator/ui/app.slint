@@ -516,6 +516,7 @@ component GameSlider inherits Rectangle {
     // as it was. Sizes are static so the software renderer stays cheap.
     in property <length> track-height: 6px;
     in property <length> knob-size: 14px;
+    in property <bool> enabled: true;
     property <bool> dragging: false;
     callback changed(float);
     height: 22px;
@@ -570,6 +571,7 @@ component GameSlider inherits Rectangle {
         border-color: Theme.violet;
     }
     TouchArea {
+        enabled: root.enabled;
         width: parent.width;
         height: parent.height;
         mouse-cursor: pointer;
@@ -593,6 +595,7 @@ component GameSlider inherits Rectangle {
 component ColorSlider inherits VerticalBox {
     in property <string> channel;
     in property <int> value: 0;
+    in property <bool> enabled: true;
     callback value-changed(int);
     // One tight row: the cards hold three of these, so the track, knob and
     // padding are all smaller than the DPI slider while the language stays
@@ -611,6 +614,7 @@ component ColorSlider inherits VerticalBox {
             vertical-alignment: center;
         }
         GameSlider {
+            enabled: root.enabled;
             value: root.value * 1.0;
             minimum: 0.0;
             maximum: 255.0;
@@ -637,6 +641,7 @@ component ColorSlider inherits VerticalBox {
 // strengthens on hover so it never competes with the colour itself.
 component SavedSwatch inherits Rectangle {
     in property <color> swatch;
+    in property <bool> enabled: true;
     callback picked;
     callback forgotten;
 
@@ -649,6 +654,7 @@ component SavedSwatch inherits Rectangle {
     animate border-color { duration: 110ms; }
 
     body := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.picked(); }
     }
@@ -670,6 +676,7 @@ component SavedSwatch inherits Rectangle {
             vertical-alignment: center;
         }
         forget := TouchArea {
+            enabled: root.enabled;
             mouse-cursor: pointer;
             clicked => { root.forgotten(); }
         }
@@ -982,6 +989,9 @@ component SavedPalette inherits VerticalBox {
     // Names what the saved colours paint. The mouse's single colour card
     // passes "SAVED · LOGO"/"SAVED · WHEEL"; every other page keeps "SAVED".
     in property <string> label: "SAVED";
+    // The mouse card turns this off while lighting is disabled. Every keyboard
+    // palette keeps the default.
+    in property <bool> enabled: true;
     callback pick(color);
     callback save;
     callback forget(color);
@@ -1007,7 +1017,7 @@ component SavedPalette inherits VerticalBox {
             vertical-alignment: center;
         }
         AddSwatch {
-            enabled: !root.full;
+            enabled: root.enabled && !root.full;
             clicked => { root.save(); }
         }
     }
@@ -1024,6 +1034,7 @@ component SavedPalette inherits VerticalBox {
                 height: 28px;
                 if i < root.count : SavedSwatch {
                     swatch: root.saved-colors[i];
+                    enabled: root.enabled;
                     picked => { root.pick(root.saved-colors[i]); }
                     forgotten => { root.forget(root.saved-colors[i]); }
                 }
@@ -1038,6 +1049,7 @@ component SavedPalette inherits VerticalBox {
                 height: 28px;
                 if i + 5 < root.count : SavedSwatch {
                     swatch: root.saved-colors[i + 5];
+                    enabled: root.enabled;
                     picked => { root.pick(root.saved-colors[i + 5]); }
                     forgotten => { root.forget(root.saved-colors[i + 5]); }
                 }
@@ -1060,6 +1072,7 @@ component SavedPalette inherits VerticalBox {
 component ColorLens inherits Rectangle {
     in property <color> swatch;
     in property <length> lens-size: 44px;
+    in property <bool> enabled: true;
     callback clicked;
 
     width: root.lens-size;
@@ -1117,6 +1130,7 @@ component ColorLens inherits Rectangle {
         }
     }
     lens-ta := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -1198,6 +1212,77 @@ component ColorCard inherits Panel {
     }
 }
 
+// The mouse lighting switch: one square check target plus its label, sitting
+// directly above the colour card it governs. It is deliberately quiet (the
+// normal hairline/border language, no accent fill) and keeps the same height
+// whether checked or not so toggling cannot shift the card.
+component LightingToggle inherits Rectangle {
+    in-out property <bool> checked: true;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    height: 26px;
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+    accessible-role: checkbox;
+    accessible-label: "Lighting enabled";
+    accessible-checkable: true;
+    accessible-checked <=> root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalBox {
+        padding: 0px;
+        padding-left: 12px;
+        spacing: 8px;
+        alignment: start;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 5px;
+            background: root.checked ? Theme.violet-soft : Theme.surface-well;
+            border-width: 1px;
+            border-color: root.checked ? Theme.violet
+                : toggle-ta.has-hover ? Theme.border-hot
+                : Theme.border;
+            Text {
+                visible: root.checked;
+                text: "✓";
+                color: Theme.lime;
+                font-size: 11px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: "LIGHTING ENABLED";
+            color: !root.enabled ? Theme.faint
+                : root.checked ? Theme.text
+                : Theme.muted;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 1.1px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    toggle-ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
 // The mouse has two lightable areas but only one colour card. `part` is the
 // part selected on the diagram (1 = logo, 2 = wheel); each control writes the
 // selected part directly, so there is one lens, one readout, one set of
@@ -1211,6 +1296,9 @@ component MouseLightingCard inherits Panel {
     in-out property <int> wheel-green: 0;
     in-out property <int> wheel-blue: 0;
     in property <[color]> saved-colors;
+    // False while LIGHTING ENABLED is off: the card still shows the stored
+    // colour, but dimmed and with its sliders, lens and palette inert.
+    in property <bool> lighting-enabled: true;
     callback changed;
     callback pick-saved(color);
     callback save-saved;
@@ -1224,6 +1312,9 @@ component MouseLightingCard inherits Panel {
     out property <int> blue: root.part == 2 ? root.wheel-blue : root.logo-blue;
 
     min-width: 0px;
+    // Keeping the stored colour visible (dimmed) is what tells the user what
+    // will come back when they re-check the switch.
+    opacity: root.lighting-enabled ? 1.0 : 0.5;
 
     VerticalBox {
         padding: 12px;
@@ -1258,14 +1349,27 @@ component MouseLightingCard inherits Panel {
             }
             ColorLens {
                 swatch: rgb(root.red, root.green, root.blue);
+                enabled: root.lighting-enabled;
                 clicked => { root.open-picker(); }
             }
+        }
+
+        // Persistent state line: the card still shows the stored colour, but
+        // the user must never read it as the colour currently on the mouse.
+        if !root.lighting-enabled : Text {
+            text: "LIGHTS OFF — STORED COLOUR, APPLY SENDS BLACK";
+            color: Theme.muted;
+            font-size: 8px;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            wrap: word-wrap;
         }
 
         VerticalBox {
             spacing: 5px;
             ColorSlider {
                 channel: "R";
+                enabled: root.lighting-enabled;
                 value: root.red;
                 value-changed(v) => {
                     if root.part == 2 { root.wheel-red = v; } else { root.logo-red = v; }
@@ -1274,6 +1378,7 @@ component MouseLightingCard inherits Panel {
             }
             ColorSlider {
                 channel: "G";
+                enabled: root.lighting-enabled;
                 value: root.green;
                 value-changed(v) => {
                     if root.part == 2 { root.wheel-green = v; } else { root.logo-green = v; }
@@ -1282,6 +1387,7 @@ component MouseLightingCard inherits Panel {
             }
             ColorSlider {
                 channel: "B";
+                enabled: root.lighting-enabled;
                 value: root.blue;
                 value-changed(v) => {
                     if root.part == 2 { root.wheel-blue = v; } else { root.logo-blue = v; }
@@ -1296,6 +1402,7 @@ component MouseLightingCard inherits Panel {
         SavedPalette {
             label: "SAVED · " + root.part-name;
             saved-colors: root.saved-colors;
+            enabled: root.lighting-enabled;
             pick(c) => { root.pick-saved(c); }
             save => { root.save-saved(); }
             forget(c) => { root.forget-saved(c); }
@@ -1490,6 +1597,8 @@ component MouseBoard inherits Rectangle {
     // visible targets (ring + "+ LOGO/WHEEL" chip) and disables the parts that
     // have nothing to light, so the diagram itself is the selector.
     in property <bool> show-light-cues: false;
+    // Draw the two lightable zones black and faint while the switch is off.
+    in property <bool> lighting-enabled: true;
     callback zone(int);
 
     width: 250px;
@@ -1537,8 +1646,8 @@ component MouseBoard inherits Rectangle {
         width: parent.width;
         height: parent.height;
         source: @image-url("mouse/rgb-wheel.png");
-        colorize: root.wheel-color;
-        opacity: 0.85;
+        colorize: root.lighting-enabled ? root.wheel-color : #000000;
+        opacity: root.lighting-enabled ? 0.85 : 0.2;
         image-fit: fill;
         image-rendering: smooth;
     }
@@ -1548,8 +1657,8 @@ component MouseBoard inherits Rectangle {
         width: parent.width;
         height: parent.height;
         source: @image-url("mouse/rgb-logo.png");
-        colorize: root.logo-color;
-        opacity: 0.9;
+        colorize: root.lighting-enabled ? root.logo-color : #000000;
+        opacity: root.lighting-enabled ? 0.9 : 0.2;
         image-fit: fill;
         image-rendering: smooth;
     }
@@ -1685,6 +1794,9 @@ component SenseiStage inherits Rectangle {
     // Only the lighting page sets this. It turns the two lightable areas into
     // visible targets and draws their leaders under the artwork.
     in property <bool> show-light-cues: false;
+    // False while LIGHTING ENABLED is off: the two lightable zones go black
+    // on the artwork so the board cannot look lit when it is not.
+    in property <bool> lighting-enabled: true;
     callback zone(int);
 
     preferred-width: SenseiLayout.stage-width;
@@ -1731,6 +1843,7 @@ component SenseiStage inherits Rectangle {
         logo-color: root.logo-color;
         wheel-color: root.wheel-color;
         show-light-cues: root.show-light-cues;
+        lighting-enabled: root.lighting-enabled;
         zone(z) => { root.zone(z); }
     }
     // Per-page annotation (button leaders, callouts) drawn above the board.
@@ -2262,6 +2375,13 @@ export component AppWindow inherits Window {
     // the part they selected (1 = logo, 2 = wheel, the palette-target
     // contract) so Rust can keep the selection for its state-level contract.
     callback select-mouse-light(int);
+    // The LIGHTING ENABLED switch. Rust owns the per-profile value and previews
+    // black (off) or the stored colours (on) immediately; APPLY commits it.
+    in-out property <bool> sensei-lighting-enabled: true;
+    // False when the selected mouse has no writable control collection, or a
+    // device operation is in flight. The switch stays visible but inert.
+    in property <bool> sensei-lighting-toggle-enabled: false;
+    callback set-sensei-lighting-enabled(bool);
     // Hex strings the light callouts show. Rust writes them from the staged
     // colours, so a chip never names a colour the sliders do not.
     in property <string> logo-hex: "#000000";
@@ -2809,6 +2929,7 @@ export component AppWindow inherits Window {
                                     height: SenseiLayout.stage-height;
                                     selected-zone <=> root.palette-target;
                                     show-light-cues: true;
+                                    lighting-enabled: root.sensei-lighting-enabled;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                     zone(z) => {
@@ -2830,8 +2951,12 @@ export component AppWindow inherits Window {
                                         violet-hover: true;
                                         badge: "";
                                         label: "WHEEL";
-                                        detail: root.wheel-hex;
-                                        swatch: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                        detail: root.sensei-lighting-enabled
+                                            ? root.wheel-hex
+                                            : "OFF · STORED";
+                                        swatch: root.sensei-lighting-enabled
+                                            ? rgb(root.wheel-red, root.wheel-green, root.wheel-blue)
+                                            : #000000;
                                         show-swatch: true;
                                         selected: root.palette-target == 2;
                                         clicked => { root.palette-target = 2; root.select-mouse-light(2); }
@@ -2843,8 +2968,12 @@ export component AppWindow inherits Window {
                                         violet-hover: true;
                                         badge: "";
                                         label: "LOGO";
-                                        detail: root.logo-hex;
-                                        swatch: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                        detail: root.sensei-lighting-enabled
+                                            ? root.logo-hex
+                                            : "OFF · STORED";
+                                        swatch: root.sensei-lighting-enabled
+                                            ? rgb(root.logo-red, root.logo-green, root.logo-blue)
+                                            : #000000;
                                         show-swatch: true;
                                         selected: root.palette-target == 1;
                                         clicked => { root.palette-target = 1; root.select-mouse-light(1); }
@@ -2865,10 +2994,24 @@ export component AppWindow inherits Window {
                                         : min(root.sensei-content-width, SenseiLayout.column-max-width);
                                     height: self.preferred-height;
                                     alignment: start;
+                                    spacing: 8px;
+                                    // The switch sits directly above the
+                                    // colour card it governs: same column,
+                                    // same left edge, one compact row.
+                                    LightingToggle {
+                                        width: parent.width;
+                                        enabled: root.sensei-lighting-toggle-enabled;
+                                        checked <=> root.sensei-lighting-enabled;
+                                        toggled(checked) => {
+                                            root.dirty = true;
+                                            root.set-sensei-lighting-enabled(checked);
+                                        }
+                                    }
                                     MouseLightingCard {
                                         min-width: 0px;
                                         vertical-stretch: 0;
                                         part: root.palette-target;
+                                        lighting-enabled: root.sensei-lighting-enabled;
                                         logo-red <=> root.logo-red;
                                         logo-green <=> root.logo-green;
                                         logo-blue <=> root.logo-blue;
@@ -2910,6 +3053,7 @@ export component AppWindow inherits Window {
                                     width: SenseiLayout.stage-width;
                                     height: SenseiLayout.stage-height;
                                     selected-zone <=> root.mouse-zone;
+                                    lighting-enabled: root.sensei-lighting-enabled;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                     zone(z) => { root.mouse-zone = z; }
@@ -3040,6 +3184,7 @@ export component AppWindow inherits Window {
                                     width: SenseiLayout.stage-width;
                                     height: SenseiLayout.stage-height;
                                     selected-zone <=> root.mouse-zone;
+                                    lighting-enabled: root.sensei-lighting-enabled;
                                     logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                     wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                     zone(z) => {
@@ -3425,7 +3570,8 @@ export component AppWindow inherits Window {
                             label: "SAVE TO MOUSE…";
                             ghost: true;
                             btn-width: 152px;
-                            enabled: root.save-available && !root.busy && !root.dirty;
+                            enabled: root.save-available && !root.busy && !root.dirty
+                                && root.sensei-lighting-enabled;
                             clicked => { root.save-confirm-open = true; }
                         }
                         GameButton {
@@ -3469,7 +3615,8 @@ export component AppWindow inherits Window {
             x: max(root.width - self.width - 18px, 18px);
             // 67px is the pinned bar (1px seam + 66px bar) at the window edge.
             y: max(root.height - 67px - self.height - 10px, 10px);
-            ready: root.save-available && !root.busy;
+            ready: root.save-available && !root.busy && !root.dirty
+                && (!root.is-sensei || root.sensei-lighting-enabled);
             cancel => { root.save-confirm-open = false; }
             confirm => {
                 root.save-confirm-open = false;
