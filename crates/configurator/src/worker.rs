@@ -711,24 +711,81 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     )
 }
 
+/// One drain of the brightness signal: how many presses were waiting and when
+/// the first of them arrived.
+///
+/// `queued_at` is the measurement the worker logs: the time from the physical
+/// press to the start of the LED write is the part it can actually remove with
+/// a shorter poll, and the write time is the part only the pacing can remove.
+#[derive(Clone, Copy, Debug, Default)]
+struct BrightnessPressBatch {
+    presses: u64,
+    queued_at: Option<Instant>,
+}
+
 /// Brightness presses seen by whichever thread is reading the keyboard. The
 /// worker owns every write, so readers only count presses.
-#[derive(Default)]
 struct BrightnessSignal {
     presses: AtomicU64,
+    /// When the first un-drained press arrived. Protected by the mutex together
+    /// with the count swap so a batch can never pair a count with a timestamp
+    /// from a later press.
+    queued_at: Mutex<Option<Instant>>,
+}
+
+impl Default for BrightnessSignal {
+    fn default() -> Self {
+        Self {
+            presses: AtomicU64::new(0),
+            queued_at: Mutex::new(None),
+        }
+    }
 }
 
 impl BrightnessSignal {
     fn press(&self) {
+        let mut queued_at = self
+            .queued_at
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if queued_at.is_none() {
+            *queued_at = Some(Instant::now());
+        }
         self.presses.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Test helper: drain only the count. Production consumes the batch so it
+    /// can log the press's queue time.
+    #[cfg(test)]
     fn take(&self) -> u64 {
-        self.presses.swap(0, Ordering::SeqCst)
+        self.take_batch().presses
+    }
+
+    /// Drain the count and its first-press time together.
+    fn take_batch(&self) -> BrightnessPressBatch {
+        let mut queued_at = self
+            .queued_at
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let presses = self.presses.swap(0, Ordering::SeqCst);
+        BrightnessPressBatch {
+            presses,
+            queued_at: if presses == 0 {
+                // Nothing to measure; do not carry a stale timestamp forward.
+                None
+            } else {
+                queued_at.take()
+            },
+        }
     }
 
     fn clear(&self) {
+        let mut queued_at = self
+            .queued_at
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         self.presses.store(0, Ordering::SeqCst);
+        *queued_at = None;
     }
 }
 
@@ -950,7 +1007,11 @@ fn ensure_key_listener(
 /// The worker polls this often, whether or not a lighting session exists. A
 /// press observed by a reader must become a re-send (or an honest "not
 /// driving" report) within one interval, never sit in the signal.
-const BRIGHTNESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+///
+/// This is the queue bound for the brightness key. It was 50 ms; the complaint
+/// was seconds, so 10 ms is cheap insurance and the remaining cost is the write
+/// burst itself, which [`BurstTiming::brightness_resend`] paces.
+const BRIGHTNESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Upper bound on the listener setup handshake.
 const LISTENER_READY_TIMEOUT: Duration = Duration::from_secs(2);
 /// At most one brightness-press log line per this interval. Human presses are
@@ -997,16 +1058,32 @@ fn log_brightness_press(log: &mut BrightnessPressLog, message: &str) {
 /// the worker's handle can be gone or refused. Reopen the collection once
 /// (from the path the colour command carried) rather than ending the lighting
 /// session: the session is still valid, only the handle is not.
+///
+/// Returns how many packets were written. The brightness re-send is paced by
+/// [`BurstTiming::brightness_resend`], not the deliberate [`k95::COMMAND_GAP`].
 fn write_brightness(
     runtime: &BrightnessRuntime,
     k95_transport: &mut Option<Box<dyn Transport>>,
     factory: &TransportFactory,
     color: Rgb,
-) -> Result<(), String> {
+) -> Result<usize, String> {
+    write_brightness_with(runtime, k95_transport, factory, color, &std::thread::sleep)
+}
+
+/// [`write_brightness`] with an injectable sleep, so tests can prove the burst
+/// is paced with the fast gap without waiting for it.
+fn write_brightness_with(
+    runtime: &BrightnessRuntime,
+    k95_transport: &mut Option<Box<dyn Transport>>,
+    factory: &TransportFactory,
+    color: Rgb,
+    sleep: &dyn Fn(Duration),
+) -> Result<usize, String> {
     let packets = k95::encode_static_color(color);
+    let timing = BurstTiming::brightness_resend();
     if let Some(transport) = k95_transport.as_mut() {
-        match write_packets(transport.as_mut(), &packets, k95::COMMAND_GAP) {
-            Ok(()) => return Ok(()),
+        match write_packets_with(transport.as_mut(), &packets, timing, sleep) {
+            Ok(packets) => return Ok(packets),
             Err(error) => {
                 log_scan(&format!(
                     "brightness write: the worker's control transport was refused \
@@ -1025,7 +1102,62 @@ fn write_brightness(
     log_scan("brightness write: reopened the control collection for the brightness key");
     *k95_transport = Some(transport);
     let transport = k95_transport.as_mut().expect("transport just reopened");
-    write_packets(transport.as_mut(), &packets, k95::COMMAND_GAP)
+    write_packets_with(transport.as_mut(), &packets, timing, sleep)
+}
+
+/// The one diagnostic line that makes the next real press conclusive: how long
+/// the press waited in the signal, and how long the write itself took.
+fn brightness_write_log(
+    queued_for: Option<Duration>,
+    write_for: Duration,
+    packets: usize,
+) -> String {
+    format!(
+        "brightness write: queue {}ms, write {}ms, packets {packets}",
+        queued_for.map_or(0, |duration| duration.as_millis()),
+        write_for.as_millis()
+    )
+}
+
+/// How one write burst is paced. The deliberate apply path uses the protocol's
+/// [`k95::COMMAND_GAP`] and no trailing settle; the brightness re-send uses a
+/// much smaller gap plus one settle after the whole burst.
+#[derive(Clone, Copy, Debug)]
+struct BurstTiming {
+    gap: Duration,
+    settle_after: Duration,
+}
+
+impl BurstTiming {
+    /// The unchanged slow-but-safe deliberate write (`Apply`/`LIGHTING`).
+    const fn command(gap: Duration) -> Self {
+        Self {
+            gap,
+            settle_after: Duration::ZERO,
+        }
+    }
+
+    /// The brightness re-send: no mode transition and an already-accepted
+    /// colour, so pay the large margin once after the burst instead of between
+    /// every packet.
+    const fn brightness_resend() -> Self {
+        Self {
+            gap: k95::BRIGHTNESS_RESEND_GAP,
+            settle_after: k95::BRIGHTNESS_RESEND_SETTLE,
+        }
+    }
+
+    /// The most this burst may sleep: one gap between each pair of packets plus
+    /// a single settle. Kept as a helper so the invariant is testable.
+    #[cfg(test)]
+    fn sleep_budget(self, packets: usize) -> Duration {
+        if packets == 0 {
+            return Duration::ZERO;
+        }
+        self.gap
+            .saturating_mul((packets - 1) as u32)
+            .saturating_add(self.settle_after)
+    }
 }
 
 /// Turn observed presses into one re-send of the remembered colour at the new
@@ -1042,7 +1174,8 @@ fn consume_brightness_presses(
     signal: &BrightnessSignal,
     log: &mut BrightnessPressLog,
 ) {
-    let presses = signal.take();
+    let batch = signal.take_batch();
+    let presses = batch.presses;
     if presses == 0 {
         return;
     }
@@ -1067,8 +1200,20 @@ fn consume_brightness_presses(
     };
     let sent = runtime.controller.advance_by(presses);
     let level = runtime.controller.level();
+    let write_started = Instant::now();
+    // The press is stamped by the reader, so this is the real queue time: from
+    // the physical key event to the first byte of the write. Whatever is left
+    // of the complaint after this line is hidapi write time, not pacing.
+    let queued_for = batch
+        .queued_at
+        .map(|at| write_started.saturating_duration_since(at));
     match write_brightness(runtime, k95_transport, factory, sent) {
-        Ok(()) => {
+        Ok(packets) => {
+            log_scan(&brightness_write_log(
+                queued_for,
+                write_started.elapsed(),
+                packets,
+            ));
             log_brightness_press(
                 log,
                 &format!(
@@ -3111,29 +3256,67 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
 }
 
 fn apply_k95(transport: &mut dyn Transport, color: Rgb) -> Result<(), String> {
+    apply_k95_with(transport, color, &std::thread::sleep)
+}
+
+/// [`apply_k95`] with an injectable sleep, so a test can prove the deliberate
+/// path still paces every packet with [`k95::COMMAND_GAP`].
+fn apply_k95_with(
+    transport: &mut dyn Transport,
+    color: Rgb,
+    sleep: &dyn Fn(Duration),
+) -> Result<(), String> {
     let mut packets = k95::encode_enter_software_mode();
     packets.extend(k95::encode_static_color(color));
-    write_packets(transport, &packets, k95::COMMAND_GAP)
+    write_packets_with(
+        transport,
+        &packets,
+        BurstTiming::command(k95::COMMAND_GAP),
+        sleep,
+    )
+    .map(|_| ())
 }
 
 fn leave_k95(transport: &mut dyn Transport) -> Result<(), String> {
-    write_packets(transport, &k95::encode_leave_software_mode(), k95::MODE_GAP)
+    write_packets(transport, &k95::encode_leave_software_mode(), k95::MODE_GAP).map(|_| ())
 }
 
 fn write_packets(
     transport: &mut dyn Transport,
     packets: &[Report],
     gap: Duration,
-) -> Result<(), String> {
+) -> Result<usize, String> {
+    write_packets_with(
+        transport,
+        packets,
+        BurstTiming::command(gap),
+        &std::thread::sleep,
+    )
+}
+
+/// Write `packets` in order, sleeping between them and once after the burst, and
+/// return how many were written.
+///
+/// The packet bytes and their order are the caller's; only the pacing lives
+/// here. `sleep` is injected so tests can assert the exact durations.
+fn write_packets_with(
+    transport: &mut dyn Transport,
+    packets: &[Report],
+    timing: BurstTiming,
+    sleep: &dyn Fn(Duration),
+) -> Result<usize, String> {
     for (index, packet) in packets.iter().enumerate() {
         transport
             .write(packet)
             .map_err(|error| format!("packet {index}: {error}"))?;
         if index + 1 < packets.len() {
-            std::thread::sleep(gap);
+            sleep(timing.gap);
         }
     }
-    Ok(())
+    if !packets.is_empty() && !timing.settle_after.is_zero() {
+        sleep(timing.settle_after);
+    }
+    Ok(packets.len())
 }
 
 #[cfg(test)]
@@ -4698,6 +4881,159 @@ mod tests {
         );
         assert_eq!(signal.take(), 0);
         worker.shutdown();
+    }
+
+    #[test]
+    fn a_press_is_consumed_within_one_poll_interval() {
+        // The queue bound is the poll interval: a press can wait at most this
+        // long in the signal before the worker starts the write. 50 ms was the
+        // old bound; the complaint needs the small one.
+        assert!(
+            BRIGHTNESS_POLL_INTERVAL <= Duration::from_millis(10),
+            "the poll interval is the press queue bound and must stay small"
+        );
+
+        let (mut worker, events, signal) =
+            spawn_worker_with_signal(factory(Recorder::default())).unwrap();
+        // Align with the top of a poll: this answer means the worker has just
+        // looped back into recv_timeout, so the press below is a clean sample.
+        worker.sender().send(Command::K95LightingStatus).unwrap();
+        let _ = next_event(&events);
+
+        let pressed_at = Instant::now();
+        signal.press();
+        let event = next_event(&events);
+        let waited = pressed_at.elapsed();
+        assert!(
+            waited < BRIGHTNESS_POLL_INTERVAL + Duration::from_millis(40),
+            "one poll interval must consume the press, waited {waited:?}"
+        );
+        assert!(!event.ok, "{}", event.message);
+        assert_eq!(signal.take(), 0, "the press must not stay in the signal");
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_press_batch_carries_the_first_press_time() {
+        let signal = BrightnessSignal::default();
+        let empty = signal.take_batch();
+        assert_eq!(empty.presses, 0);
+        assert!(
+            empty.queued_at.is_none(),
+            "an empty batch has nothing to measure"
+        );
+
+        let before = Instant::now();
+        signal.press();
+        signal.press();
+        let batch = signal.take_batch();
+        assert_eq!(batch.presses, 2);
+        let queued_at = batch
+            .queued_at
+            .expect("a non-empty batch carries the first press time");
+        assert!(queued_at >= before, "the stamp is taken inside press()");
+        assert!(queued_at <= Instant::now());
+        assert_eq!(signal.take(), 0);
+    }
+
+    #[test]
+    fn the_brightness_write_line_reports_queue_write_and_packets() {
+        assert_eq!(
+            brightness_write_log(Some(Duration::from_millis(7)), Duration::from_millis(3), 12),
+            "brightness write: queue 7ms, write 3ms, packets 12",
+            "this line is the evidence the next real press is judged by"
+        );
+        // A press drained without a stamp still produces the same shape.
+        assert_eq!(
+            brightness_write_log(None, Duration::from_millis(1), 12),
+            "brightness write: queue 0ms, write 1ms, packets 12"
+        );
+    }
+
+    #[test]
+    fn a_brightness_resend_paces_with_the_fast_gap_and_one_settle() {
+        let color = Rgb::new(200, 120, 255);
+        let runtime = BrightnessRuntime::new(color, scan_candidates(), "control".to_string());
+        let recorder = Recorder::default();
+        let mut transport: Option<Box<dyn Transport>> = Some(Box::new(recorder.clone()));
+        let factory = factory(Recorder::default());
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&sleeps);
+        let sleep = move |duration: Duration| recorded.lock().unwrap().push(duration);
+
+        let packets = write_brightness_with(&runtime, &mut transport, &factory, color, &sleep)
+            .expect("the installed transport accepts the burst");
+        assert_eq!(packets, 12, "the protocol shape is still twelve packets");
+
+        // The bytes and their order are untouched: only pacing changed.
+        assert_eq!(
+            *recorder.writes.lock().unwrap(),
+            k95::encode_static_color(color),
+            "the re-send must keep the exact scaled-colour packet stream"
+        );
+
+        let sleeps = sleeps.lock().unwrap();
+        assert_eq!(
+            sleeps.len(),
+            12,
+            "eleven inter-packet gaps plus one settle, not twelve command gaps"
+        );
+        assert!(
+            sleeps[..11]
+                .iter()
+                .all(|gap| *gap == k95::BRIGHTNESS_RESEND_GAP),
+            "every inter-packet gap must be the fast gap: {sleeps:?}"
+        );
+        assert_eq!(
+            sleeps[11],
+            k95::BRIGHTNESS_RESEND_SETTLE,
+            "the burst ends with exactly one settle"
+        );
+
+        let total = sleeps
+            .iter()
+            .copied()
+            .fold(Duration::ZERO, |sum, d| sum + d);
+        let budget = BurstTiming::brightness_resend().sleep_budget(12);
+        assert!(
+            total <= budget,
+            "one step must stay within packets x fast-gap + settle: {total:?} > {budget:?}"
+        );
+        assert!(
+            total < k95::COMMAND_GAP * 12,
+            "the fast path must not regress to twelve 10 ms sleeps: {total:?}"
+        );
+        assert!(
+            k95::BRIGHTNESS_RESEND_GAP < k95::COMMAND_GAP,
+            "the fast gap must actually be smaller than the deliberate gap"
+        );
+    }
+
+    #[test]
+    fn the_deliberate_apply_still_paces_with_the_command_gap() {
+        let color = Rgb::new(10, 20, 30);
+        let recorder = Recorder::default();
+        let mut transport = recorder.clone();
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&sleeps);
+        let sleep = move |duration: Duration| recorded.lock().unwrap().push(duration);
+
+        apply_k95_with(&mut transport, color, &sleep).expect("the recorder accepts apply");
+
+        let mut expected = k95::encode_enter_software_mode();
+        expected.extend(k95::encode_static_color(color));
+        let writes = recorder.writes.lock().unwrap();
+        assert_eq!(*writes, expected, "apply packets are unchanged and ordered");
+        let sleeps = sleeps.lock().unwrap();
+        assert_eq!(
+            sleeps.len(),
+            writes.len() - 1,
+            "the deliberate path sleeps between every packet"
+        );
+        assert!(
+            sleeps.iter().all(|gap| *gap == k95::COMMAND_GAP),
+            "Apply/LIGHTING must keep the slow-but-safe 10 ms command gap: {sleeps:?}"
+        );
     }
 
     #[test]
