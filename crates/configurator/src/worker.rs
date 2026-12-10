@@ -221,6 +221,10 @@ pub enum EventKind {
     /// The colour-session listener opened a readable collection. Clears a
     /// stale Input Monitoring warning.
     ListenerReading,
+    /// A lighting preview finished. It acknowledges the toggle's queued write
+    /// and changes no model or applied state, so the window can update the two
+    /// properties it owns instead of resyncing the whole UI.
+    Preview,
 }
 
 #[derive(Clone, Debug)]
@@ -4208,7 +4212,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
-                kind: None,
+                kind: Some(EventKind::Preview),
                 gkey: None,
                 readback: None,
             };
@@ -4223,7 +4227,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
-                kind: None,
+                kind: Some(EventKind::Preview),
                 gkey: None,
                 readback: None,
             };
@@ -4246,7 +4250,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
         applied: None,
         k95_active: None,
         k95_color: None,
-        kind: None,
+        kind: Some(EventKind::Preview),
         gkey: None,
         readback: None,
     }
@@ -6020,6 +6024,11 @@ mod tests {
             .unwrap();
         let black = next_event(&events);
         assert!(black.ok, "{}", black.message);
+        assert_eq!(
+            black.kind,
+            Some(EventKind::Preview),
+            "a preview must be distinguishable from an apply so the window can update without a resync"
+        );
         assert!(
             black.message.contains("black for both zones"),
             "a black preview must say so: {:?}",
