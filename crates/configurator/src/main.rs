@@ -5069,7 +5069,7 @@ fn install_callbacks(
         if let Some(ui) = open_accessibility_ui.upgrade() {
             match open {
                 Ok(_) => ui.set_status(
-                    "Enable Peripheral Configurator under Privacy & Security > Accessibility, then start the remap again."
+                    "Enable Rebind under Privacy & Security > Accessibility, then start the remap again."
                         .into(),
                 ),
                 Err(error) => ui.set_status(format!("Could not open System Settings: {error}").into()),

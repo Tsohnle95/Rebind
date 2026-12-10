@@ -1,4 +1,6 @@
-# Peripheral Configurator
+# Rebind
+
+**Rebind** is the new name for the app previously released as Peripheral Configurator. The Cargo crates, the `periferal-ui` build target, the `periferal` CLI and the bundle identifier are unchanged.
 
 A small compiled desktop app for configuring wired Corsair and SteelSeries
 peripherals without iCUE or SteelSeries Engine/GG. One Slint window; stable
@@ -53,7 +55,7 @@ cargo test --workspace --locked          # hardware-free fixtures, all OSes
 cargo build --workspace --release --locked
 cargo run -p configurator                # the window
 ./target/release/periferal inventory --probe   # read-only diagnostics
-./scripts/package-macos.sh               # dist/Peripheral Configurator.app
+./scripts/package-macos.sh               # dist/Rebind.app
 HARDENED=1 ZIP=1 ./scripts/package-macos.sh   # hardened-runtime flag + zip
 ./scripts/verify.sh                      # fmt + clippy + tests + build + bundle
 ```

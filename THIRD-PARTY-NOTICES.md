@@ -1,6 +1,6 @@
 # Third-party notices
 
-Peripheral Configurator 0.1.0. This file is copied into the app bundle's
+Rebind 0.1.0. This file is copied into the app bundle's
 Resources as `THIRD-PARTY-NOTICES.md`.
 
 ## Slint (GUI toolkit)

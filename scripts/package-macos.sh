@@ -7,17 +7,24 @@
 # that step is pending an Apple developer identity (see evidence/packaging.md).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP="$ROOT/dist/Peripheral Configurator.app"
+APP_NAME="Rebind"
+APP="$ROOT/dist/$APP_NAME.app"
 BIN="$ROOT/target/release/periferal-ui"
+ICON="$ROOT/assets/branding/$APP_NAME.icns"
 
 if [[ ! -x "$BIN" ]]; then
   echo "error: $BIN is missing; run: cargo build --workspace --release --locked" >&2
   exit 1
 fi
+if [[ ! -f "$ICON" ]]; then
+  echo "error: $ICON is missing; the committed app icon is required" >&2
+  exit 1
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/periferal-ui"
+cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
+cp "$ICON" "$APP/Contents/Resources/$APP_NAME.icns"
 cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/LICENSES"
 cp "$ROOT"/LICENSES/*.txt "$APP/Contents/Resources/LICENSES/"
@@ -28,11 +35,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleDisplayName</key><string>Peripheral Configurator</string>
-  <key>CFBundleExecutable</key><string>periferal-ui</string>
+  <key>CFBundleDisplayName</key><string>Rebind</string>
+  <key>CFBundleExecutable</key><string>Rebind</string>
   <key>CFBundleIdentifier</key><string>dev.periferal.configurator</string>
+  <key>CFBundleIconFile</key><string>Rebind</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>Peripheral Configurator</string>
+  <key>CFBundleName</key><string>Rebind</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
@@ -65,6 +73,6 @@ else
   echo "unsigned local bundle (SIGN=0); macOS will invent an identity at launch"
 fi
 if [[ "${ZIP:-0}" == "1" ]]; then
-  ditto -c -k --norsrc --keepParent "$APP" "$ROOT/dist/Peripheral-Configurator-0.1.0-arm64.zip"
+  ditto -c -k --norsrc --keepParent "$APP" "$ROOT/dist/${APP_NAME}-0.1.0-arm64.zip"
 fi
 echo "packaged: $APP"

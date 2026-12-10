@@ -29,5 +29,5 @@ echo "== app bundle (ad-hoc signed) =="
 ./scripts/package-macos.sh
 
 echo "== bundle verification =="
-codesign --verify --verbose=2 "dist/Peripheral Configurator.app"
+codesign --verify --verbose=2 "dist/Rebind.app"
 echo "verify: ok"

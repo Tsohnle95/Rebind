@@ -123,7 +123,7 @@ mod imp {
             send1_char(
                 reason_alloc,
                 selector(c"initWithUTF8String:"),
-                c"Peripheral Configurator: keep K95 brightness writes on time".as_ptr(),
+                c"Rebind: keep K95 brightness writes on time".as_ptr(),
             )
         };
         let process_info = unsafe { send0(process_info_class, selector(c"processInfo")) };

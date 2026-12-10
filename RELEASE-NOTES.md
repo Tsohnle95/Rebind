@@ -1,4 +1,4 @@
-# Peripheral Configurator 0.1.0 — release notes
+# Rebind 0.1.0 — release notes
 
 Local macOS release for the owner's two wired peripherals. Built and tested on
 macOS 27.0.1 (26A434), Apple Silicon arm64.
@@ -12,7 +12,7 @@ The window is a dark gaming console: device cards in the sidebar, lighting cards
 
 ## Install and launch
 
-1. `open "dist/Peripheral Configurator.app"` (or double-click it).
+1. `open "dist/Rebind.app"` (or double-click it).
 2. The window lists the Sensei 310 first and selects it automatically, loading the
    saved “Daily” profile.
 3. Configure, press **Apply**; use **Undo changes** to revert to the last applied

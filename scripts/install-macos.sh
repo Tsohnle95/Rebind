@@ -3,7 +3,7 @@
 #
 #   ./scripts/install-macos.sh
 #
-# The installed app is copied to ~/Applications/Peripheral Configurator.app.
+# The installed app is copied to ~/Applications/Rebind.app.
 # Pass SIGN_IDENTITY="<a local signing identity>" to keep one stable code
 # identity across updates, so an Accessibility grant survives a reinstall:
 #
@@ -31,12 +31,12 @@ echo "==> packaging app (unsigned local build)"
 # new identity per build, which silently revokes Accessibility on every update.
 SIGN=1 ./scripts/package-macos.sh
 
-DEST="$HOME/Applications/Peripheral Configurator.app"
-DEST_BIN="$DEST/Contents/MacOS/periferal-ui"
+DEST="$HOME/Applications/Rebind.app"
+DEST_BIN="$DEST/Contents/MacOS/Rebind"
 BUNDLE_ID="dev.periferal.configurator"
 # The app's own executable inside the bundle. Matches the installed copy, a
 # dist/ copy, or any other copy of this app, but nothing else.
-APP_EXE="/Peripheral Configurator.app/Contents/MacOS/periferal-ui"
+APP_EXE="/Rebind.app/Contents/MacOS/Rebind"
 
 # --- stop the running instance before the bundle is replaced -----------------
 # `open` on a registered bundle whose app is already running does not start the
@@ -52,12 +52,12 @@ ere_escape() {
 }
 
 # PIDs of processes running this app's own executable. `pgrep -x` limits the
-# candidates to processes executed from a binary named periferal-ui, then the
+# candidates to processes executed from a binary named Rebind, then the
 # command line is checked for this app's bundle path as argv[0], so a shell or
 # tool that merely mentions the path is never a candidate (and never signalled).
 app_pids() {
   local pid cmd
-  for pid in $(pgrep -x periferal-ui 2>/dev/null || true); do
+  for pid in $(pgrep -x Rebind 2>/dev/null || true); do
     cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
     case "$cmd" in
       /*"$APP_EXE"|/*"$APP_EXE "*) printf '%s\n' "$pid" ;;
@@ -122,7 +122,7 @@ stop_running_instance
 
 mkdir -p "$HOME/Applications"
 rm -rf "$DEST"
-cp -R "$ROOT/dist/Peripheral Configurator.app" "$DEST"
+cp -R "$ROOT/dist/Rebind.app" "$DEST"
 
 # Re-register so LaunchServices does not keep a stale window record.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" >/dev/null 2>&1 || true
@@ -136,7 +136,7 @@ CDHASH="$(codesign -dvvv "$DEST_BIN" 2>&1 | sed -n 's/^CDHash=//p')" || true
 CDHASH="${CDHASH%%$'\n'*}"
 
 echo
-echo "build output : $ROOT/dist/Peripheral Configurator.app"
+echo "build output : $ROOT/dist/Rebind.app"
 echo "installed app: $DEST"
 echo "launch       : open \"$DEST\""
 echo

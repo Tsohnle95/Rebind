@@ -82,8 +82,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           ./scripts/package-macos.sh
-          codesign --verify --verbose=2 "dist/Peripheral Configurator.app"
-          test -f "dist/Peripheral Configurator.app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+          codesign --verify --verbose=2 "dist/Rebind.app"
+          test -f "dist/Rebind.app/Contents/Resources/THIRD-PARTY-NOTICES.md"
 
       - name: Inventory binary smoke test (metadata only, no device writes)
         if: runner.os == 'macOS'
