@@ -1976,6 +1976,13 @@ fn run(
     let mut lighting_owned: Option<String> = None;
     let mut scan_stop: Option<Arc<AtomicBool>> = None;
     let mut scan_join: Option<std::thread::JoinHandle<()>> = None;
+    // Shared with the one scan thread. Set when a replacement scan is queued
+    // over a live colour session, so the old scan keeps software input (and
+    // host lighting) latched instead of releasing it on the way out.
+    let handoff = Arc::new(ScanHandoff::default());
+    // The collection the live scan thread is using, so a replacement can tell
+    // whether the old session is being superseded on the same collection.
+    let mut scan_control_path: Option<String> = None;
     // A scan start waiting for the previous thread to finish and for the mode
     // settle deadline. Serviced by the poll loop, so a rebind does not park the
     // only writer in a sleep or a join.
@@ -2084,9 +2091,6 @@ fn run(
                         }
                         let still_running = scan_thread_running(&scan_join);
                         let had_scan = scan_stop.is_some() || scan_join.is_some();
-                        if !still_running {
-                            let _ = reap_finished_scan(&mut scan_stop, &mut scan_join);
-                        }
                         let not_before = if still_running {
                             Instant::now()
                         } else if had_scan {
@@ -2094,6 +2098,16 @@ fn run(
                         } else {
                             Instant::now()
                         };
+                        // The poll loop reaps the old thread (even a finished
+                        // one), which is where a released colour is re-asserted.
+                        // A replacement on the running scan's own collection
+                        // must not release input mode on its way out.
+                        let replacement_keeps_lighting = had_scan
+                            && lighting_owned.is_some()
+                            && scan_control_path.as_deref() == Some(control_path.as_str());
+                        if replacement_keeps_lighting {
+                            handoff.superseded.store(true, Ordering::SeqCst);
+                        }
                         let stop = Arc::new(AtomicBool::new(false));
                         pending_scan = Some(PendingScan {
                             not_before,
@@ -2106,6 +2120,7 @@ fn run(
                                 profile_signal: Arc::clone(&profile_signal),
                                 actions: None,
                                 heartbeat,
+                                handoff: Arc::clone(&handoff),
                             },
                         });
                     }
@@ -2131,6 +2146,16 @@ fn run(
                         // in a sleep or a join.
                         let had_old = scan_stop.is_some() || scan_join.is_some();
                         let still_running = scan_thread_running(&scan_join);
+                        // Mark the replacement before asking the old thread to
+                        // stop, so it sees the handoff and keeps software input
+                        // (and therefore the host's colour) latched. The new
+                        // session re-enters software mode anyway.
+                        let replacement_keeps_lighting = had_old
+                            && lighting_owned.is_some()
+                            && scan_control_path.as_deref() == Some(control_path.as_str());
+                        if replacement_keeps_lighting {
+                            handoff.superseded.store(true, Ordering::SeqCst);
+                        }
                         request_scan_stop(&mut scan_stop);
                         // Measure the settle from the join, not from this command.
                         let not_before = Instant::now();
@@ -2193,6 +2218,7 @@ fn run(
                                 profile_signal: Arc::clone(&profile_signal),
                                 actions: Some(actions),
                                 heartbeat,
+                                handoff: Arc::clone(&handoff),
                             },
                         });
                     }
@@ -2356,6 +2382,12 @@ fn run(
                                 k95_transport = None;
                                 k95_control_path = None;
                                 brightness = None;
+                                if lighting_owned.is_none() {
+                                    // No colour session is left to protect, so a
+                                    // queued replacement must not skip its exit
+                                    // and leave input mode latched.
+                                    handoff.superseded.store(false, Ordering::SeqCst);
+                                }
                                 stop_key_listener(&mut key_listener);
                                 signal.clear();
                                 let exit_text = match exit {
@@ -2501,13 +2533,32 @@ fn run(
             if brightness.is_none() {
                 stop_key_listener(&mut key_listener);
             }
-            service_pending_scan(
+            let reaped_exit = service_pending_scan(
                 &mut pending_scan,
                 &mut scan_stop,
                 &mut scan_join,
+                &handoff,
+                &mut scan_control_path,
                 &factory,
                 &tx,
             );
+            // On this firmware leaving software input mode releases host
+            // lighting implicitly, so a scan's input-only exit hands the LEDs
+            // back to the keyboard's onboard colour. The scan thread is gone
+            // now: re-claim and re-send the colour the session still owns. A
+            // session that skipped its exit kept the claim live, so nothing is
+            // sent twice and a rebind does not flash.
+            if reaped_exit == Some(false) {
+                reassert_lighting_after_scan(
+                    &mut k95_transport,
+                    &mut k95_control_path,
+                    &lighting_owned,
+                    &brightness,
+                    &factory,
+                    &signal,
+                    &tx,
+                );
+            }
             maintain_key_listener(
                 &mut key_listener,
                 &brightness,
@@ -2648,34 +2699,52 @@ fn reap_finished_scan(
 /// Start a queued scan once the previous thread is reaped and the mode-settle
 /// deadline has passed. Called from the poll loop, so no sleep or join blocks
 /// the writer.
+///
+/// Returns `Some(exit_skipped)` when a finished scan was reaped this call: the
+/// worker then re-asserts the live colour unless that scan deliberately kept
+/// software input. The answer is captured before a replacement is spawned,
+/// which resets the handoff.
 fn service_pending_scan(
     pending: &mut Option<PendingScan>,
     scan_stop: &mut Option<Arc<AtomicBool>>,
     scan_join: &mut Option<std::thread::JoinHandle<()>>,
+    handoff: &ScanHandoff,
+    running_path: &mut Option<String>,
     factory: &TransportFactory,
     tx: &Sender<Event>,
-) {
-    let reaped = reap_finished_scan(scan_stop, scan_join);
-    if reaped
+) -> Option<bool> {
+    let reaped = if reap_finished_scan(scan_stop, scan_join) {
+        *running_path = None;
+        Some(handoff.exit_skipped.load(Ordering::SeqCst))
+    } else {
+        None
+    };
+    if reaped.is_some()
         && let Some(queued) = pending.as_mut()
         && queued.settle_on_reap
     {
         queued.not_before = Instant::now() + SCAN_SETTLE;
         queued.settle_on_reap = false;
-        return;
+        return reaped;
     }
     let Some(queued) = pending.as_ref() else {
-        return;
+        return reaped;
     };
     if scan_join.is_some() || scan_stop.is_some() {
-        return;
+        return reaped;
     }
     if Instant::now() < queued.not_before {
-        return;
+        return reaped;
     }
     let queued = pending.take().expect("checked above");
+    // The replacement starts from a clean handoff: a skip belongs to the
+    // session that just ended, not to this one.
+    handoff.superseded.store(false, Ordering::SeqCst);
+    handoff.exit_skipped.store(false, Ordering::SeqCst);
+    *running_path = Some(queued.launch.control_path.clone());
     *scan_stop = Some(Arc::clone(&queued.launch.stop));
     *scan_join = Some(spawn_scan(Arc::clone(factory), queued.launch, tx.clone()));
+    reaped
 }
 
 fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> Event {
@@ -3036,6 +3105,9 @@ struct ScanLaunch {
     profile_signal: Arc<ProfileSignal>,
     actions: Option<[GAction; 6]>,
     heartbeat: Arc<RemapHeartbeat>,
+    /// Shared with the worker: the worker marks a replacement and the scan
+    /// records whether it skipped its input-mode exit.
+    handoff: Arc<ScanHandoff>,
 }
 
 /// A scan start waiting for the previous thread and the settle deadline.
@@ -3061,6 +3133,7 @@ fn spawn_scan(
         profile_signal,
         actions,
         heartbeat,
+        handoff,
     } = launch;
     std::thread::Builder::new()
         .name("k95-gkey-scan".into())
@@ -3081,6 +3154,7 @@ fn spawn_scan(
                     actions,
                     sink: &mut sink,
                     heartbeat: &heartbeat,
+                    handoff: Some(&handoff),
                 });
             }));
             match outcome {
@@ -3167,6 +3241,47 @@ fn enter_software_mode(
         std::thread::sleep(scan_entry_gap(index));
     }
     true
+}
+
+/// Shared handoff between the worker and the one scan thread, so a scan that
+/// is being replaced does not release input mode between the two sessions.
+///
+/// On this firmware leaving software mode (`07 04 01`) also releases host
+/// lighting implicitly, even though the exit encoder sends no `07 05 01`. A
+/// rebind would otherwise flash the onboard colour for the whole replacement
+/// scan. When the worker queues a replacement on the same collection the live
+/// scan is using, the scan skips its input exit and records that it did, so the
+/// worker does not re-assert a claim that was never dropped.
+#[derive(Default)]
+struct ScanHandoff {
+    /// The worker queued a replacement scan while a colour session owns the
+    /// collection: keep software input (and therefore host lighting) latched.
+    superseded: AtomicBool,
+    /// Set by the scan thread when it actually skipped the input exit.
+    exit_skipped: AtomicBool,
+}
+
+/// Leave software input mode for a scan, unless a replacement session is
+/// already queued. The replacement re-enters software input itself, so there is
+/// nothing to restore; skipping keeps the host's colour live on firmware that
+/// drops lighting on mode exit.
+fn leave_scan_mode(
+    control: &mut dyn Transport,
+    label: &str,
+    signal: Option<&Arc<BrightnessSignal>>,
+    handoff: Option<&Arc<ScanHandoff>>,
+) {
+    if let Some(handoff) = handoff
+        && handoff.superseded.load(Ordering::SeqCst)
+    {
+        handoff.exit_skipped.store(true, Ordering::SeqCst);
+        log_scan(&format!(
+            "G-key {label}: input-mode exit skipped; a replacement session is queued and the \
+             host still owns lighting"
+        ));
+        return;
+    }
+    leave_software_mode(control, label, signal);
 }
 
 /// Best-effort return to hardware input mode for a scan/remap.
@@ -3545,6 +3660,10 @@ struct ScanSession<'a> {
     actions: Option<[GAction; 6]>,
     sink: &'a mut dyn KeySink,
     heartbeat: &'a RemapHeartbeat,
+    /// Tells this session whether a replacement scan is queued, so it can keep
+    /// software input (and the host's colour) latched on the way out. `None` in
+    /// a direct test session, exactly like `signal`.
+    handoff: Option<&'a Arc<ScanHandoff>>,
 }
 
 fn scan_gkeys(session: ScanSession<'_>) {
@@ -3559,6 +3678,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
         actions,
         sink,
         heartbeat,
+        handoff,
     } = session;
     use peripheral_core::transport::ReportKind;
 
@@ -3631,7 +3751,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
     for attempt in 1..=ENTER_ATTEMPTS {
         heartbeat.beat();
         if !enter_software_mode(control.as_mut(), label, signal) {
-            leave_software_mode(control.as_mut(), label, signal);
+            leave_scan_mode(control.as_mut(), label, signal, handoff);
             let message =
                 format!("G-key {label}: could not enter software input mode; see the scan log.");
             log_scan(&message);
@@ -3672,7 +3792,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
                     "G-key {label}: stopped while probing candidate transports"
                 ));
                 heartbeat.record_exit(format!("G-key {label}: stopped while probing"));
-                leave_software_mode(control.as_mut(), label, signal);
+                leave_scan_mode(control.as_mut(), label, signal, handoff);
                 log_scan(STOPPED_MESSAGE);
                 let _ = tx.send(session(stopped, true, format!("{STOPPED_MESSAGE}.")));
                 return;
@@ -3682,7 +3802,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
                 // mode entry cannot make macOS grant Input Monitoring between
                 // two attempts. Report the distinct state immediately so the
                 // window can name the grant and open its pane.
-                leave_software_mode(control.as_mut(), label, signal);
+                leave_scan_mode(control.as_mut(), label, signal, handoff);
                 let message = format!("G-key {label}: {reasons}");
                 log_scan(&message);
                 heartbeat.record_exit(format!("G-key {label}: Input Monitoring required"));
@@ -3695,10 +3815,10 @@ fn scan_gkeys(session: ScanSession<'_>) {
                     log_scan(&format!(
                         "G-key {label}: {reasons}; retrying the software-mode enter sequence once"
                     ));
-                    leave_software_mode(control.as_mut(), label, signal);
+                    leave_scan_mode(control.as_mut(), label, signal, handoff);
                     std::thread::sleep(SCAN_SETTLE);
                 } else {
-                    leave_software_mode(control.as_mut(), label, signal);
+                    leave_scan_mode(control.as_mut(), label, signal, handoff);
                     let message = format!("G-key {label}: {reasons}");
                     log_scan(&message);
                     heartbeat.record_exit(format!("G-key {label}: no candidate transport"));
@@ -3853,7 +3973,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
         }
     }
 
-    leave_software_mode(control.as_mut(), label, signal);
+    leave_scan_mode(control.as_mut(), label, signal, handoff);
     if remap {
         release_held(&mut state, actions.as_ref(), sink);
     }
@@ -4188,6 +4308,10 @@ enum FailureExit {
     /// A live scan owns input routing, so restore lighting only. Writing the
     /// two `07 04 01` packets here would break the remap mid-session.
     LightingOnly,
+    /// Write nothing. Used by the post-scan re-assert: handing lighting back
+    /// (`07 05 01`) is the very loss the re-assert is repairing, so a failed
+    /// re-assert must leave the claim latched for Stop to retry instead.
+    Skip,
 }
 
 impl ApplyMode {
@@ -4275,26 +4399,29 @@ fn apply_k95_with(
             ApplyOutcome::Applied
         }
         Err(failure) => {
-            // Packet 0 failing in the entry mode means software mode was never
-            // entered, so there is nothing to undo. Every later failure left
-            // software input or lighting latched: hand lighting back on the
-            // same transport before the caller drops it.
-            let needs_exit = match failure_exit {
-                FailureExit::LightingOnly => true,
-                FailureExit::Full => match mode {
-                    ApplyMode::ClaimLighting => failure.index > 0,
-                    ApplyMode::Recolor => true,
-                },
-            };
-            let exit = needs_exit.then(|| match failure_exit {
-                FailureExit::LightingOnly => write_packets_with(
+            // A re-assert must never hand lighting back; every other mode has
+            // to decide whether the device was left latched.
+            let exit = match failure_exit {
+                FailureExit::Skip => None,
+                FailureExit::LightingOnly => Some(write_packets_with(
                     transport,
                     &[k95::encode_restore_hardware_lighting()],
                     BurstTiming::command(k95::MODE_GAP),
                     sleep,
-                ),
-                FailureExit::Full => leave_k95_with(transport, sleep),
-            });
+                )),
+                FailureExit::Full => {
+                    // Packet 0 failing in the entry mode means software mode was
+                    // never entered, so there is nothing to undo. Every later
+                    // failure left software input or lighting latched: hand
+                    // lighting back on the same transport before the caller
+                    // drops it.
+                    let needs_exit = match mode {
+                        ApplyMode::ClaimLighting => failure.index > 0,
+                        ApplyMode::Recolor => true,
+                    };
+                    needs_exit.then(|| leave_k95_with(transport, sleep))
+                }
+            };
             log_apply_line(mode, color, &failure.writes, Some((&failure, &exit)));
             ApplyOutcome::Failed { failure, exit }
         }
@@ -4336,6 +4463,140 @@ fn log_apply_line(
         ));
     }
     log_scan(&line);
+}
+
+/// Re-claim software lighting and re-send the session's colour after a
+/// scan/remap thread has ended.
+///
+/// The scan exits with the input-only encoder (two `07 04 01` packets), which
+/// the P0-3 fix deliberately keeps free of `07 05 01`. On this firmware leaving
+/// software input mode releases lighting implicitly, so the keyboard falls back
+/// to its onboard colour even though `lighting_owned` still says the host owns
+/// the LEDs. Re-send exactly the plan a claim apply uses (the 8-packet software
+/// mode entry including `07 05 02`, then the 12 colour packets) at the normal
+/// deliberate pacing, using the current brightness-scaled colour.
+///
+/// Nothing is sent without both a claim and a known colour, and nothing is sent
+/// for a superseded scan (it kept software input, so lighting never left). A
+/// failed re-assert is reported and leaves the claim and the window's STOP
+/// affordance intact: writing a restoring exit here would be the very loss this
+/// function repairs.
+fn reassert_lighting_after_scan(
+    transport: &mut Option<Box<dyn Transport>>,
+    control_path: &mut Option<String>,
+    lighting_owned: &Option<String>,
+    brightness: &Option<BrightnessRuntime>,
+    factory: &TransportFactory,
+    signal: &BrightnessSignal,
+    tx: &Sender<Event>,
+) {
+    let (Some(owned_path), Some(runtime)) = (lighting_owned.as_ref(), brightness.as_ref()) else {
+        return;
+    };
+    let colour = runtime.controller.sent_color();
+    let level = runtime.controller.level();
+    if transport.is_none() || control_path.as_deref() != Some(owned_path.as_str()) {
+        match factory(owned_path) {
+            Ok(opened) => {
+                *transport = Some(opened);
+                *control_path = Some(owned_path.clone());
+                log_scan(&format!(
+                    "K95 lighting re-assert: reopened the owned control collection {owned_path}"
+                ));
+            }
+            Err(error) => {
+                log_scan(&format!(
+                    "K95 lighting re-assert FAILED after remap stop: colour {} (level {}%); \
+                     could not reopen {owned_path}: {error}",
+                    colour.to_hex(),
+                    level.percent()
+                ));
+                let _ = tx.send(reassert_event(
+                    false,
+                    format!(
+                        "the G-key session stopped and the keyboard lighting could not be \
+                         re-claimed: the control collection {owned_path} did not reopen \
+                         ({error}); the colour may be lost. Press STOP G-KEYS and apply the \
+                         colour again."
+                    ),
+                ));
+                return;
+            }
+        }
+    }
+    let outcome = {
+        // The same LED gate every other burst takes: a reader must not start a
+        // blocking read in the middle of this repair.
+        let claim = signal.claim_led_write();
+        let outcome = apply_k95(
+            transport
+                .as_mut()
+                .expect("the transport exists or was reopened above")
+                .as_mut(),
+            colour,
+            ApplyMode::ClaimLighting,
+            // Never hand lighting back on failure: the colour is already
+            // suspect, and `07 05 01` would make the loss certain.
+            FailureExit::Skip,
+        );
+        drop(claim);
+        outcome
+    };
+    match outcome {
+        ApplyOutcome::Applied => {
+            log_scan(&format!(
+                "K95 lighting re-asserted after remap stop: colour {} (level {}%)",
+                colour.to_hex(),
+                level.percent()
+            ));
+            let _ = tx.send(reassert_event(
+                true,
+                format!(
+                    "keyboard colour {} re-sent after the G-key session stopped.",
+                    colour.to_hex()
+                ),
+            ));
+        }
+        ApplyOutcome::Failed { failure, .. } => {
+            log_scan(&format!(
+                "K95 lighting re-assert FAILED after remap stop: colour {} (level {}%); \
+                 packet {}: {}",
+                colour.to_hex(),
+                level.percent(),
+                failure.index,
+                failure.message
+            ));
+            let _ = tx.send(reassert_event(
+                false,
+                format!(
+                    "the G-key session stopped and the keyboard lighting could not be \
+                     re-asserted (packet {}: {}); the colour may be lost. Press STOP G-KEYS \
+                     and apply the colour again.",
+                    failure.index, failure.message
+                ),
+            ));
+        }
+    }
+}
+
+/// The status-line event for a post-scan lighting re-assert.
+///
+/// It carries no `k95_color`: this is a background repair of a colour the
+/// window already knows about, not an Apply, so it must never clear the owner's
+/// edits or record a staged colour as sent. `k95_active` keeps the session's
+/// claim visible even when the re-assert failed.
+fn reassert_event(ok: bool, message: String) -> Event {
+    Event {
+        model: Model::K95Platinum,
+        ok,
+        message,
+        applied: None,
+        k95_active: Some(true),
+        k95_color: None,
+        kind: None,
+        gkey: None,
+        readback: None,
+    }
 }
 
 /// Write the three-packet exit sequence, logging it as one line. `Ok` means
@@ -4802,6 +5063,7 @@ mod tests {
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
+                handoff: None,
             });
         });
 
@@ -4877,6 +5139,7 @@ mod tests {
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
+                handoff: None,
             });
         });
 
@@ -4921,6 +5184,7 @@ mod tests {
                 profile_signal: Arc::new(ProfileSignal::default()),
                 actions: Some(actions),
                 heartbeat: Arc::clone(&heartbeat),
+                handoff: Arc::new(ScanHandoff::default()),
             },
             tx,
         );
@@ -5162,6 +5426,7 @@ mod tests {
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
+                handoff: None,
             });
         });
 
@@ -5556,6 +5821,7 @@ mod tests {
                 actions: Some(actions),
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
+                handoff: None,
             });
         });
 
@@ -6361,6 +6627,7 @@ mod tests {
                 actions: None,
                 sink: &mut sink,
                 heartbeat: &thread_heartbeat,
+                handoff: None,
             });
         });
 
@@ -7210,6 +7477,21 @@ mod tests {
         assert_eq!(writes[11].payload[..3], [0x07, 0x04, 0x01]);
     }
 
+    /// Wait until the shared device has accepted `expected` reports. The worker
+    /// re-asserts after the scan thread is reaped, which is a separate poll
+    /// iteration from the terminal event, so counting writes needs a bound.
+    fn wait_for_writes(writes: &Arc<Mutex<Vec<Report>>>, expected: usize) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while writes.lock().unwrap().len() < expected {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {expected} writes; got {}",
+                writes.lock().unwrap().len()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_scan_exit_does_not_restore_hardware_lighting() {
         let device = SharedDevice::default();
@@ -7245,11 +7527,13 @@ mod tests {
             stopped.message
         );
 
-        // 20 apply + 7 scan entry + 2 scan exit; the lighting exit has not
-        // been sent yet.
+        // 20 apply + 7 scan entry + 2 scan exit, then the 20-packet re-assert
+        // the firmware's implicit lighting release forces. The re-assert is a
+        // claim, never the `07 05 01` hardware-light restore.
+        wait_for_writes(&device.writes, 49);
         {
             let writes = device.writes.lock().unwrap();
-            assert_eq!(writes.len(), 29);
+            assert_eq!(writes.len(), 49);
             assert!(
                 writes
                     .iter()
@@ -7261,13 +7545,321 @@ mod tests {
         }
 
         commands.send(Command::K95Stop).unwrap();
-        assert!(next_event(&events).ok);
+        wait_for_writes(&device.writes, 52);
         let writes = device.writes.lock().unwrap();
+        assert_eq!(writes.len(), 52);
+        assert_eq!(
+            writes[49].payload[..6],
+            [0x07, 0x05, 0x01, 0x00, 0x03, 0x00]
+        );
+        drop(writes);
+        worker.shutdown();
+    }
+
+    /// Owner report: a colour was live, a G-key rebind stopped the scan, and
+    /// the keyboard reverted to its onboard colour. The scan's input-only exit
+    /// makes this firmware release host lighting implicitly, so the worker must
+    /// re-claim and re-send the current colour once the thread is gone.
+    #[test]
+    fn a_remap_stop_re_asserts_the_live_colour() {
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        let colour = Rgb::new(0xe9, 0x00, 0x00);
+        k95_colour(&worker, "control", colour, k95_keyboard_candidate());
+        assert!(next_event(&events).ok, "the colour must apply first");
+
+        let next_gkey = |events: &Receiver<Event>| loop {
+            let event = next_event(events);
+            if event.gkey.is_some() {
+                return event;
+            }
+        };
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "control".into(),
+                candidates: k95_keyboard_candidate(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+
+        commands.send(Command::K95ScanStop).unwrap();
+        assert_eq!(
+            next_gkey(&events).gkey,
+            Some(GkeyState::ScanStopped),
+            "the exit must complete before the repair"
+        );
+
+        // 20 apply + 7 scan entry + 2 scan exit + 20 re-assert.
+        wait_for_writes(&device.writes, 49);
+        let writes = device.writes.lock().unwrap();
+        assert_eq!(writes.len(), 49, "the re-assert must follow the scan exit");
+        let repair = &writes[29..];
+        assert_eq!(repair.len(), 20, "the apply plan is 8 entry + 12 colour");
+        assert_eq!(
+            repair[7].payload[..6],
+            [0x07, 0x05, 0x02, 0x00, 0x03, 0x00],
+            "the re-assert must re-claim software lighting"
+        );
+        assert!(
+            repair
+                .iter()
+                .any(|report| report.payload.starts_with(&[0x07, 0x04, 0x02])),
+            "the re-assert entry must re-take software input mode"
+        );
+        let colour_packets = &repair[8..];
+        assert_eq!(colour_packets.len(), 12);
+        // The bulk packets carry 168 bytes of one channel each: #e90000.
+        assert!(
+            colour_packets[0].payload[4..]
+                .iter()
+                .all(|byte| *byte == 0xe9),
+            "the re-assert must send the live red channel"
+        );
+        assert!(
+            colour_packets[4].payload[4..]
+                .iter()
+                .all(|byte| *byte == 0x00)
+                && colour_packets[8].payload[4..]
+                    .iter()
+                    .all(|byte| *byte == 0x00),
+            "green and blue must stay off"
+        );
+        drop(writes);
+
+        // The repair reports itself so the status line does not keep claiming
+        // hardware input mode. Drain lighting-only events until it arrives.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut repaired = None;
+        while Instant::now() < deadline {
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(50))
+                && event
+                    .message
+                    .contains("re-sent after the G-key session stopped")
+            {
+                repaired = Some(event);
+                break;
+            }
+        }
+        let repaired = repaired.expect("the re-assert must report its outcome");
+        assert!(repaired.ok, "{}", repaired.message);
+        assert_eq!(
+            repaired.k95_color, None,
+            "a repair is not an Apply and must not clear the owner's edits"
+        );
+        worker.shutdown();
+    }
+
+    /// A rebind replaces the scan immediately. The old thread must not release
+    /// input mode (which drops host lighting on this firmware) when the
+    /// replacement is queued on the same collection: no extra colour plan, no
+    /// onboard flash between the sessions.
+    #[test]
+    fn a_rebind_does_not_flash_the_colour_between_scans() {
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        let colour = Rgb::new(0xe9, 0x00, 0x00);
+        k95_colour(&worker, "control", colour, k95_keyboard_candidate());
+        assert!(next_event(&events).ok);
+
+        let next_gkey = |events: &Receiver<Event>| loop {
+            let event = next_event(events);
+            if event.gkey.is_some() {
+                return event;
+            }
+        };
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "control".into(),
+                candidates: k95_keyboard_candidate(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+
+        // Rebind: stop and immediately queue the replacement on the same
+        // collection. The old session must skip its input-mode exit.
+        commands.send(Command::K95ScanStop).unwrap();
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "control".into(),
+                candidates: k95_keyboard_candidate(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStopped));
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+
+        // 20 apply + 7 first entry + 7 replacement entry. No exit, no second
+        // colour plan, no lighting restore.
+        wait_for_writes(&device.writes, 34);
+        let writes = device.writes.lock().unwrap();
+        assert_eq!(
+            writes.len(),
+            34,
+            "a rebind must not pay for an exit or a second colour plan"
+        );
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|report| report.payload.starts_with(&[0x07, 0x05, 0x02]))
+                .count(),
+            1,
+            "the colour plan must be sent at most once across the transition"
+        );
+        assert!(
+            writes
+                .iter()
+                .all(|report| !report.payload.starts_with(&[0x07, 0x05, 0x01])),
+            "the onboard colour must never be restored between scans"
+        );
+        assert_eq!(
+            writes[27].payload[..3],
+            [0x07, 0x04, 0x02],
+            "the replacement re-enters software input itself"
+        );
+        assert!(
+            writes[27..]
+                .iter()
+                .all(|report| !report.payload.starts_with(&[0x7f])),
+            "no colour burst may follow the replacement entry: the old one is still live"
+        );
+        drop(writes);
+        worker.shutdown();
+    }
+
+    /// With no colour session there is nothing to re-assert, and the scan must
+    /// still restore input mode. Only the two `07 04 01` exit packets are
+    /// allowed: no `07 05` claim and no colour burst.
+    #[test]
+    fn a_remap_stop_without_a_colour_session_writes_no_lighting() {
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        let next_gkey = |events: &Receiver<Event>| loop {
+            let event = next_event(events);
+            if event.gkey.is_some() {
+                return event;
+            }
+        };
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "control".into(),
+                candidates: k95_keyboard_candidate(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+
+        commands.send(Command::K95ScanStop).unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStopped));
+
+        // 7 entry + 2 exit, and nothing else.
+        wait_for_writes(&device.writes, 9);
+        let writes = device.writes.lock().unwrap();
+        assert_eq!(writes.len(), 9, "only the scan's own packets may be sent");
+        assert!(
+            writes
+                .iter()
+                .all(|report| !report.payload.starts_with(&[0x07, 0x05])),
+            "no lighting claim may be written without a colour session"
+        );
+        assert_eq!(writes[7].payload[..3], [0x07, 0x04, 0x01]);
+        assert_eq!(writes[8].payload[..3], [0x07, 0x04, 0x01]);
+        drop(writes);
+        worker.shutdown();
+    }
+
+    /// A failed re-assert must not pretend the colour is live, must keep the
+    /// claim so STOP stays available, and must never send the restoring exit as
+    /// its own failure handling. A later Stop still sends that exit.
+    #[test]
+    fn a_failed_re_assert_keeps_the_claim_and_reports_it() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        // 20 apply + 7 entry + 2 exit = 29 accepted reports; the re-assert's
+        // first packet is the one scripted failure.
+        let transport = FailingOnce::new(Arc::clone(&writes), 29);
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(transport.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        k95_colour(
+            &worker,
+            "control",
+            Rgb::new(0xe9, 0x00, 0x00),
+            k95_keyboard_candidate(),
+        );
+        assert!(next_event(&events).ok);
+
+        let next_gkey = |events: &Receiver<Event>| loop {
+            let event = next_event(events);
+            if event.gkey.is_some() {
+                return event;
+            }
+        };
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "control".into(),
+                candidates: k95_keyboard_candidate(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+        commands.send(Command::K95ScanStop).unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStopped));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut failure = None;
+        while Instant::now() < deadline {
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(50))
+                && event.message.contains("may be lost")
+            {
+                failure = Some(event);
+                break;
+            }
+        }
+        let failure = failure.expect("a failed re-assert must be reported");
+        assert!(!failure.ok);
+        assert_eq!(
+            failure.k95_active,
+            Some(true),
+            "the claim must survive a failed repair: {}",
+            failure.message
+        );
+        assert_eq!(failure.k95_color, None);
+        {
+            let writes = writes.lock().unwrap();
+            assert_eq!(writes.len(), 29, "the scripted packet was refused");
+            assert!(
+                writes
+                    .iter()
+                    .all(|report| !report.payload.starts_with(&[0x07, 0x05, 0x01])),
+                "a failed re-assert must not hand lighting back as its recovery"
+            );
+        }
+
+        // STOP still owns the session and still sends the exit.
+        commands.send(Command::K95Stop).unwrap();
+        wait_for_writes(&writes, 32);
+        let writes = writes.lock().unwrap();
         assert_eq!(writes.len(), 32);
         assert_eq!(
             writes[29].payload[..6],
-            [0x07, 0x05, 0x01, 0x00, 0x03, 0x00]
+            [0x07, 0x05, 0x01, 0x00, 0x03, 0x00],
+            "a later Stop must still send the exit"
         );
+        drop(writes);
         worker.shutdown();
     }
 
@@ -7591,6 +8183,7 @@ mod tests {
             profile_signal: Arc::new(ProfileSignal::default()),
             actions: None,
             heartbeat: Arc::new(RemapHeartbeat::new()),
+            handoff: Arc::new(ScanHandoff::default()),
         };
         let mut pending = Some(PendingScan {
             not_before: Instant::now() + Duration::from_millis(500),
@@ -7599,9 +8192,19 @@ mod tests {
         });
         let mut scan_stop = None;
         let mut scan_join = None;
+        let handoff = ScanHandoff::default();
+        let mut running_path = None;
 
         let started = Instant::now();
-        service_pending_scan(&mut pending, &mut scan_stop, &mut scan_join, &factory, &tx);
+        service_pending_scan(
+            &mut pending,
+            &mut scan_stop,
+            &mut scan_join,
+            &handoff,
+            &mut running_path,
+            &factory,
+            &tx,
+        );
         assert!(pending.is_some(), "the deadline has not arrived");
         assert!(
             scan_join.is_none(),
@@ -7613,7 +8216,15 @@ mod tests {
         );
 
         pending.as_mut().unwrap().not_before = Instant::now() - Duration::from_millis(1);
-        service_pending_scan(&mut pending, &mut scan_stop, &mut scan_join, &factory, &tx);
+        service_pending_scan(
+            &mut pending,
+            &mut scan_stop,
+            &mut scan_join,
+            &handoff,
+            &mut running_path,
+            &factory,
+            &tx,
+        );
         assert!(pending.is_none(), "a due start is consumed");
         assert!(scan_join.is_some(), "the due start spawns the scan thread");
         if let Some(stop) = &scan_stop {
