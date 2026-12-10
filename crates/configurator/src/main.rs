@@ -1557,6 +1557,15 @@ impl AppState {
         self.adopt_profile(&profile);
     }
 
+    /// Remember that the worker confirmed the launch apply for `model`. This is
+    /// deliberately success-driven: a queued command is not an applied one, and
+    /// a failed write must be retried on the next tick.
+    fn mark_launch_applied(&mut self, model: Model) {
+        if let Some(identity) = self.inventory.device(model).map(|row| row.identity.clone()) {
+            self.launch_applied.insert(identity);
+        }
+    }
+
     /// Remember an Apply command that was just queued.
     fn note_apply_queued(&mut self, model: Model, settings: Settings, launch: Option<String>) {
         self.pending_apply = Some(PendingApply {
@@ -1686,6 +1695,7 @@ impl AppState {
             return (None, None);
         };
         if let Some(name) = pending.launch {
+            self.mark_launch_applied(model);
             return (
                 Some(format!(
                     "Applied saved profile \"{name}\" for {}.",
@@ -2203,12 +2213,6 @@ fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementActi
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    // macOS App Nap coalesces timers for a background or occluded app, which
-    // stretched the brightness re-send's short pacing sleeps to ~40 ms each.
-    // Hold one user-initiated, latency-critical activity for the process
-    // lifetime before the window or the device worker exists. No-op elsewhere.
-    let _ = peripheral_host::appnap::opt_out_of_app_nap();
-
     // Design lab: a separate gallery window, no HID and no app state.
     if std::env::args().any(|arg| arg == "--design-lab") {
         let args: Vec<String> = std::env::args().collect();
@@ -2237,7 +2241,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // enumeration; its macOS backend binds a global IOHIDManager to this run
     // loop.
     if let Err(error) = peripheral_host::hid::initialize() {
-        eprintln!("warning: HIDAPI initialization failed: {error}");
+        let warning = format!("warning: HIDAPI initialization failed: {error}");
+        eprintln!("{warning}");
+        worker::log_scan(&format!("startup: {warning}"));
     }
     if let Some(path) = minimal_json {
         // Bare-window baseline: no HIDAPI, worker, profiles or diagnostics.
@@ -2263,6 +2269,20 @@ fn main() -> Result<(), slint::PlatformError> {
         let result = ui.run();
         drop(timer);
         return result;
+    }
+
+    // macOS App Nap coalesces timers for a background or occluded app, which
+    // stretched the brightness re-send's pacing and made press-to-light take
+    // ~500 ms. Hold one user-initiated, latency-critical activity for the
+    // process lifetime. This runs only on the real app path: design-lab,
+    // --list-displays and --bench-minimal-json have already returned. No-op
+    // elsewhere.
+    let app_nap_opted_out = peripheral_host::appnap::opt_out_of_app_nap();
+    if !app_nap_opted_out && cfg!(target_os = "macos") {
+        let warning = "warning: macOS did not grant the App Nap opt-out; \
+                       K95 brightness writes may be throttled when the window is inactive";
+        eprintln!("{warning}");
+        worker::log_scan(warning);
     }
 
     let ui = AppWindow::new()?;
@@ -5005,7 +5025,6 @@ fn request_launch_apply(
                 request.settings.clone(),
                 Some(request.profile_name.clone()),
             );
-            guard.launch_applied.insert(request.identity.clone());
             drop(guard);
             ui.set_status(message.into());
         }
@@ -5881,15 +5900,15 @@ mod tests {
                 request.settings.clone(),
                 Some(request.profile_name.clone()),
             );
-            app.launch_applied.insert(request.identity.clone());
             app.busy = false;
             tx.try_send(command).expect("the test channel has room");
         }
         decision
     }
 
-    /// Drive the launch auto-apply until it has queued every eligible device.
-    /// The real window gets the same effect from its 200 ms tick: one apply per
+    /// Drive the launch auto-apply until it has queued every eligible device,
+    /// simulating the worker's success event after each queued command. The
+    /// real window gets the same effect from its 200 ms tick: one apply per
     /// tick because the worker holds one at a time.
     fn run_all_launch_applies(
         app: &mut AppState,
@@ -5903,8 +5922,48 @@ mod tests {
             if !applied {
                 break;
             }
+            let Some(LaunchApplyDecision::Apply(request)) = decisions.last() else {
+                break;
+            };
+            complete_launch_success(app, request);
         }
         decisions
+    }
+
+    /// Simulate the worker confirming one queued launch apply, exactly as
+    /// `complete_apply` does when the success event lands.
+    fn complete_launch_success(app: &mut AppState, request: &LaunchApplyRequest) {
+        let (message, error) = match request.model {
+            Model::Sensei310 => {
+                let Settings::Sensei310(profile) = &request.settings else {
+                    panic!("a Sensei apply must carry Sensei settings");
+                };
+                let applied = SenseiSettings {
+                    logo: profile.logo,
+                    wheel: profile.wheel,
+                    dpi_preset_1: profile.dpi_preset_1,
+                    dpi_preset_2: profile.dpi_preset_2,
+                    buttons: None,
+                };
+                app.complete_apply(Model::Sensei310, Some(&applied), None, None)
+            }
+            Model::K95Platinum => {
+                let Settings::K95Platinum(profile) = &request.settings else {
+                    panic!("a K95 apply must carry K95 settings");
+                };
+                app.complete_apply(
+                    Model::K95Platinum,
+                    None,
+                    Some(true),
+                    Some(profile.static_color),
+                )
+            }
+        };
+        assert!(
+            error.is_none(),
+            "the launch step must never save a profile: {error:?}"
+        );
+        assert!(message.is_some(), "the launch step must report its apply");
     }
 
     /// One measured K95 collection, enough to exercise the candidate builder
@@ -8780,6 +8839,59 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A failed K95 apply must not spend the launch attempt: the marker is
+    /// recorded only when the worker's success event arrives, so the next tick
+    /// retries the saved profile instead of leaving the keyboard dark.
+    #[test]
+    fn a_failed_apply_is_retried_on_the_next_tick() {
+        let dir = temp_dir("launch-failed-retry");
+        let mut app = AppState::new_at(dir.clone());
+        let colour = Rgb::new(34, 230, 255);
+        saved_k95_profile(&mut app, "Daily", colour);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Apply(_)
+        ));
+        let (_, queued) = queued_applies(&rx);
+        assert_eq!(queued, vec![colour], "the first attempt queues the colour");
+
+        // The worker failed before the success event: pending is cleared,
+        // busy is freed, and nothing was marked applied.
+        app.pending_apply = None;
+        app.busy = false;
+        assert!(
+            !app.launch_applied.contains(
+                &app.inventory
+                    .device(Model::K95Platinum)
+                    .expect("the keyboard is attached")
+                    .identity
+            ),
+            "a queued command is not an applied one"
+        );
+
+        let retried = run_launch_apply(&mut app, &tx);
+        assert!(
+            matches!(retried, LaunchApplyDecision::Apply(_)),
+            "the failed apply must be retried on the next tick: {retried:?}"
+        );
+        let (_, queued) = queued_applies(&rx);
+        assert_eq!(queued, vec![colour], "the retry queues exactly one colour");
+
+        // Once the success event is simulated, the attempt is spent.
+        let (_, error) = app.complete_apply(Model::K95Platinum, None, Some(true), Some(colour));
+        assert!(error.is_none());
+        assert!(matches!(
+            run_launch_apply(&mut app, &tx),
+            LaunchApplyDecision::Skip(
+                LaunchApplySkip::AlreadyAttempted | LaunchApplySkip::AlreadyApplied
+            )
+        ));
+        assert!(rx.try_recv().is_err(), "a confirmed apply is not re-sent");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The auto-apply must not depend on a profile having been loaded into the
     /// window first. The window keeps one profile name for every device, so a
     /// keyboard selected before anything adopted its profile names either the
@@ -9011,43 +9123,7 @@ mod tests {
     /// Queue every eligible device and simulate the worker answering each one
     /// before the next, which is the ordering the real device worker enforces.
     fn run_and_complete_launch_applies(app: &mut AppState, tx: &SyncSender<Command>) {
-        for _ in 0..8 {
-            let decision = run_launch_apply(app, tx);
-            let LaunchApplyDecision::Apply(request) = decision else {
-                break;
-            };
-            let (message, error) = match request.model {
-                Model::Sensei310 => {
-                    let Settings::Sensei310(profile) = &request.settings else {
-                        panic!("a Sensei apply must carry Sensei settings");
-                    };
-                    let applied = SenseiSettings {
-                        logo: profile.logo,
-                        wheel: profile.wheel,
-                        dpi_preset_1: profile.dpi_preset_1,
-                        dpi_preset_2: profile.dpi_preset_2,
-                        buttons: None,
-                    };
-                    app.complete_apply(Model::Sensei310, Some(&applied), None, None)
-                }
-                Model::K95Platinum => {
-                    let Settings::K95Platinum(profile) = &request.settings else {
-                        panic!("a K95 apply must carry K95 settings");
-                    };
-                    app.complete_apply(
-                        Model::K95Platinum,
-                        None,
-                        Some(true),
-                        Some(profile.static_color),
-                    )
-                }
-            };
-            assert!(
-                error.is_none(),
-                "the launch step must never save a profile: {error:?}"
-            );
-            assert!(message.is_some(), "the launch step must report its apply");
-        }
+        let _ = run_all_launch_applies(app, tx);
     }
 
     /// The owner's launch requirement: both attached devices come up wearing
