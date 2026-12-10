@@ -33,8 +33,18 @@ window (the full eight-button codec exists and is fixture-tested but its physica
 check is pending). The CLI can apply a button map for that check.
 
 K95 software lighting is host-owned RAM state: it is shown only while the app
-runs, and the app sends the documented exit sequence when it quits. If the
-process is killed, unplug/replug the keyboard or run `periferal k95-leave --yes`.
+runs, and the app sends the three-packet documented exit sequence when it quits
+or when STOP LIGHTING is pressed. A SIGKILL, a crash before the exit is written,
+or a refused exit write can leave the keyboard in software lighting; replug it
+or run `periferal k95-leave --yes` (the window's lighting panel says the same).
+The exit sequence is 20 apply packets plus three exit packets: `07 05 01` to
+restore onboard lighting, then two `07 04 01` routing packets.
+
+Set `PERIFERAL_K95_DEBUG=1` before launching to log every changed key identity
+to `/tmp/periferal-k95-keys.log` and stderr. That log is how the keyboard's own
+lighting key was identified as `0x03` bit 71; without the variable the release
+path does no per-key synchronous file I/O. Brightness-write timing lines are
+always logged.
 
 ## Build and test
 
