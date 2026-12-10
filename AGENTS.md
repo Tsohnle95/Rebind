@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This is the Rust workspace for **Peripheral Configurator**: one Slint desktop
+This is the Rust workspace for **Rebind**: one Slint desktop
 window (`periferal-ui`) that configures a wired SteelSeries Sensei 310 and/or
 Corsair K95 RGB Platinum, plus a `periferal` CLI for read-only inventory,
 diagnostics and explicit reversible hardware writes. macOS Apple Silicon is the

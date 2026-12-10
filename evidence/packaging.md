@@ -7,9 +7,10 @@ Built with `scripts/package-macos.sh` from `target/release/periferal-ui`
 
 | Property | Value |
 |---|---|
-| Path | `dist/Peripheral Configurator.app` |
+| Path | `dist/Rebind.app` |
 | Bundle identifier | `dev.periferal.configurator` |
-| Executable | `Contents/MacOS/periferal-ui` |
+| Icon | `Contents/Resources/Rebind.icns` |
+| Executable | `Contents/MacOS/Rebind` |
 | Format | app bundle, Mach-O thin (arm64) |
 | Minimum macOS | 14.0 (built and tested on macOS 27.0.1, 26A434) |
 | Signature (local) | ad-hoc (`codesign --sign -`) |
@@ -43,9 +44,9 @@ A Developer ID Application identity is not available in this environment, so
 the external-distribution path is not exercised. Before distributing outside
 this Mac:
 
-1. `codesign --force --options runtime --sign "Developer ID Application: ..." "dist/Peripheral Configurator.app"`
+1. `codesign --force --options runtime --sign "Developer ID Application: ..." "dist/Rebind.app"`
 2. `xcrun notarytool submit ... --wait` with an app-specific password/profile.
-3. `xcrun stapler staple "dist/Peripheral Configurator.app"` and verify with
+3. `xcrun stapler staple "dist/Rebind.app"` and verify with
    `spctl --assess --type execute --verbose`.
 4. Re-run the acceptance matrix from a fresh user profile on a clean Mac.
 

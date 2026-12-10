@@ -31,7 +31,7 @@ export global Lab {
     }
     public pure function kicker(page: string) -> string {
         if page == "bind" || page == "kbl" { return "K95 RGB PLATINUM"; }
-        if page == "none" { return "PERIPHERAL CONFIGURATOR"; }
+        if page == "none" { return "REBIND"; }
         return "SENSEI 310";
     }
     public pure function title(page: string) -> string {
@@ -1043,7 +1043,7 @@ component Sidebar inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.violet-line;
                 Text {
-                    text: "P";
+                    text: "R";
                     color: Theme.violet;
                     font-size: 15px;
                     font-weight: 800;
@@ -1055,7 +1055,7 @@ component Sidebar inherits Rectangle {
                 horizontal-stretch: 1;
                 spacing: 1px;
                 Text {
-                    text: "PERIFERAL";
+                    text: "REBIND";
                     color: Theme.text;
                     font-size: 13px;
                     font-weight: 800;
@@ -2884,7 +2884,7 @@ component Layout10 inherits Rectangle {
 // ── window ────────────────────────────────────────────────────────────────
 
 export component LayoutLabWindow inherits Window {
-    title: "Layout Lab — " + root.tag;
+    title: "Rebind Layout Lab — " + root.tag;
     preferred-width: 1180px;
     preferred-height: 912px;
     min-width: 1180px;

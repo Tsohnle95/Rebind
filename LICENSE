@@ -1,4 +1,4 @@
-Peripheral Configurator is distributed under a component licence layout:
+Rebind is distributed under a component licence layout:
 
 * `crates/configurator` — the GUI binary, which links Slint under its GPLv3
   option — is licensed **GPL-3.0-only**. The full licence text is in

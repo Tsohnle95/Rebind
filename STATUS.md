@@ -65,7 +65,7 @@ Outstanding uncertainty or blocker:
   - macOS host remap lifetime and TCC behaviour must be recorded on the tested OS; the first attempt had no typing effect.
   - Minimal shell is 25.61 MiB; full window 35.8 MiB median; proposed budget 40 MiB. Physical 50x attach/detach and first-launch-after-boot are not measured.
 Checked this round (evidence already recorded): card 03 Requires (owner-agreed temporary colour, K95 harmless query, mode/exit identified), card 07 Persist (atomic versioned profiles, separation of portable/local state, partial/step reporting, no automatic flash retry; tests), card 08 termination (window close -> zero processes, persistence documented), card 09 Requires (release app + configure-and-quit/no-agent modes).
-Release state: the app and CLI are usable now. `open "dist/Peripheral Configurator.app"`; the saved "Daily" profile (green mouse, blue keyboard) loads on selection. Hardware rows that are not ticked are recorded as awaiting hardware in GAPS.md; they are not release blockers for the released controls.
+Release state: the app and CLI are usable now. `open "dist/Rebind.app"`; the saved "Daily" profile (green mouse, blue keyboard) loads on selection. Hardware rows that are not ticked are recorded as awaiting hardware in GAPS.md; they are not release blockers for the released controls.
 Next concrete action, expected observation, and fallback if it fails:
   1) Do not ask the owner to improvise physical movement again. Remaining rows are documented as awaiting hardware and can be revisited only with a proper fixture or when the owner chooses.
   2) Independent work: keep the evidence and release docs current, keep CI green, and leave the DPI raw-count check explicitly unmeasured.
