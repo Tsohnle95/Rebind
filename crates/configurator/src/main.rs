@@ -6823,6 +6823,117 @@ mod tests {
         }
     }
 
+    /// The Sensei page row must never depend on a flex layout's own wrap
+    /// decision. The window width is compared with one declared breakpoint and
+    /// the stage is pinned at (0,0) on every page, so the mouse cannot move
+    /// between the side-by-side and stacked forms. The threshold is the sum of
+    /// the real frame widths: 300px sidebar + 2 * 16px page padding
+    /// + 480px stage + 20px gutter + 320px column basis = 1152px.
+    #[test]
+    fn sensei_pages_share_one_explicit_breakpoint() {
+        let slint = include_str!("../ui/app.slint");
+
+        // State the arithmetic the constant encodes, and check its parts.
+        let sidebar = 300;
+        let page_padding = 16;
+        let stage = 480;
+        let gutter = 20;
+        let column = 320;
+        assert_eq!(
+            sidebar + 2 * page_padding + stage + gutter + column,
+            1152,
+            "the breakpoint must be the exact sum of the frame widths"
+        );
+        for constant in [
+            "out property <length> split-width: 1152px;",
+            "out property <length> stage-width: 480px;",
+            "out property <length> stage-height: 338px;",
+            "out property <length> column-width: 320px;",
+            "out property <length> column-max-width: 380px;",
+            "out property <length> column-gap: 20px;",
+            "width: 300px;",
+            "padding: 16px;",
+        ] {
+            assert!(
+                slint.contains(constant),
+                "the breakpoint arithmetic lost {constant}"
+            );
+        }
+
+        // One derived boolean, so no page can invent its own threshold.
+        assert_eq!(
+            slint
+                .matches(
+                    "out property <bool> sensei-side-by-side: root.width >= SenseiLayout.split-width;"
+                )
+                .count(),
+            1,
+            "the breakpoint must be derived once in AppWindow"
+        );
+
+        // Flex must not be allowed to make the wrap decision again.
+        assert!(
+            !slint.contains("FlexboxLayout"),
+            "the Sensei rows must not fall back on FlexboxLayout's automatic wrap"
+        );
+
+        // Every page still draws through the one shared stage, and every stage
+        // is pinned at the same origin and size in both forms.
+        assert_eq!(slint.matches("SenseiStage {").count(), 3);
+        for block in slint.split("SenseiStage {").skip(1) {
+            let head = block
+                .split("selected-zone")
+                .next()
+                .expect("the pinned stage declares its zone");
+            for pin in [
+                "x: 0;",
+                "y: 0;",
+                "width: SenseiLayout.stage-width;",
+                "height: SenseiLayout.stage-height;",
+            ] {
+                assert!(head.contains(pin), "a SenseiStage is not pinned with {pin}");
+            }
+        }
+
+        // Each page places its column with the same breakpoint expression.
+        assert_eq!(
+            slint
+                .matches(
+                    "x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;"
+                )
+                .count(),
+            3,
+            "all three Sensei pages must share the column x rule"
+        );
+        assert_eq!(
+            slint
+                .matches(
+                    "y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;"
+                )
+                .count(),
+            3,
+            "all three Sensei pages must share the column y rule"
+        );
+        for page_column in ["lighting-column", "dpi-column", "buttons-column"] {
+            assert!(
+                slint.contains(&format!("{page_column} := VerticalBox {{")),
+                "{page_column} must be the page's explicit column"
+            );
+            assert!(
+                slint.contains(&format!(
+                    "? max(SenseiLayout.stage-height, {page_column}.height)"
+                )),
+                "{page_column} must define the side-by-side row height"
+            );
+            assert!(
+                slint.contains(&format!(
+                    ": SenseiLayout.stage-height + SenseiLayout.column-gap + {page_column}.height;"
+                )),
+                "{page_column} must define the stacked row height"
+            );
+        }
+    }
+
     /// Presentation contract for the design pass. `Theme` must stay the
     /// layered near-black + single-hairline system with exactly the three
     /// chosen accents, and the removed gold accent family must never come
