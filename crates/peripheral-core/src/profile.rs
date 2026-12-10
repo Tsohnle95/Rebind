@@ -54,6 +54,13 @@ pub enum Settings {
     K95Platinum(K95Settings),
 }
 
+/// The stored colour is preserved when the lights are off, so the default for
+/// a store written before this field existed is "enabled": an older profile
+/// must keep lighting the mouse exactly as it did.
+fn lighting_enabled_by_default() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SenseiSettings {
     pub logo: Rgb,
@@ -64,6 +71,10 @@ pub struct SenseiSettings {
     pub dpi_preset_3: Option<u16>,
     #[serde(default)]
     pub dpi_preset_4: Option<u16>,
+    /// Per-profile lighting switch. When false the stored `logo`/`wheel`
+    /// colours are kept for when it is turned back on, but Apply sends black.
+    #[serde(default = "lighting_enabled_by_default")]
+    pub lighting_enabled: bool,
 }
 
 impl Default for SenseiSettings {
@@ -75,6 +86,7 @@ impl Default for SenseiSettings {
             dpi_preset_2: 1600,
             dpi_preset_3: None,
             dpi_preset_4: None,
+            lighting_enabled: lighting_enabled_by_default(),
         }
     }
 }
@@ -369,6 +381,7 @@ mod tests {
                 dpi_preset_2: dpi2,
                 dpi_preset_3: None,
                 dpi_preset_4: None,
+                lighting_enabled: true,
             }),
         )
     }
@@ -554,6 +567,12 @@ mod tests {
         let store = ProfileStore::from_json(json).expect("pre-palette store must load");
         assert_eq!(store.schema_version, SCHEMA_VERSION);
         assert_eq!(store.profiles.len(), 1);
+        // A store written before the lighting switch existed must load as
+        // enabled, otherwise upgrading would silently turn every old mouse off.
+        match &store.profiles[0].settings {
+            Settings::Sensei310(settings) => assert!(settings.lighting_enabled),
+            Settings::K95Platinum(_) => panic!("the fixture is a Sensei profile"),
+        }
         assert!(store.palettes.is_empty());
         assert!(store.palette(Model::Sensei310).is_empty());
         assert!(store.palette(Model::K95Platinum).is_empty());

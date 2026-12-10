@@ -61,8 +61,13 @@ impl Applied {
     fn matches_profile(&self, model: Model, settings: &Settings) -> bool {
         match (self, model, settings) {
             (Self::Sensei(applied), Model::Sensei310, Settings::Sensei310(profile)) => {
-                applied.logo == profile.logo
-                    && applied.wheel == profile.wheel
+                // Compare against what the profile would actually send, so a
+                // profile saved with lighting off matches the black apply and
+                // is not re-sent on every tick.
+                let (logo, wheel) =
+                    lighting_colours(profile.logo, profile.wheel, profile.lighting_enabled);
+                applied.logo == logo
+                    && applied.wheel == wheel
                     && applied.dpi_preset_1 == profile.dpi_preset_1
                     && applied.dpi_preset_2 == profile.dpi_preset_2
             }
@@ -512,6 +517,11 @@ struct AppState {
     /// their part through `select-mouse-light`; the page's default is the
     /// logo, matching `palette-target: 1`.
     mouse_light: MouseLight,
+    /// Whether the mouse's lighting is enabled for the staged profile. This is
+    /// a per-profile value: `adopt_profile` restores it and `staged_settings`
+    /// records it. The stored `logo`/`wheel` colours are kept while it is off
+    /// so re-enabling restores exactly what was there.
+    sensei_lighting_enabled: bool,
     dpi1: u16,
     dpi2: u16,
     dpi3: Option<u16>,
@@ -746,6 +756,7 @@ impl AppState {
             logo: Rgb::BLACK,
             wheel: Rgb::BLACK,
             mouse_light: MouseLight::Logo,
+            sensei_lighting_enabled: true,
             dpi1: 800,
             dpi2: 1600,
             dpi3: None,
@@ -865,6 +876,25 @@ impl AppState {
         }
     }
 
+    /// The Sensei settings as they must go on the wire: the stored colours
+    /// when lighting is enabled, black for both zones when it is off. The
+    /// staged `logo`/`wheel` fields are deliberately left untouched so the
+    /// card can keep showing (dimmed) what will come back.
+    fn sensei_send_settings(&self) -> SenseiSettings {
+        let mut settings = self.sensei_settings();
+        (settings.logo, settings.wheel) =
+            lighting_colours(self.logo, self.wheel, self.sensei_lighting_enabled);
+        settings
+    }
+
+    /// The value the window's `sensei-lighting-enabled` property carries. The
+    /// RGB sliders, lens and palette actions are disabled when this is false;
+    /// keeping it a projection of the one state field means the window cannot
+    /// drift from the persisted value.
+    fn lighting_controls_enabled(&self) -> bool {
+        self.sensei_lighting_enabled
+    }
+
     /// Why a flash save must not be queued, or `None` when it may be.
     ///
     /// The transport never acknowledges writes, so the only safe gate is an
@@ -930,6 +960,7 @@ impl AppState {
                 self.dpi2 = settings.dpi_preset_2;
                 self.dpi3 = settings.dpi_preset_3;
                 self.dpi4 = settings.dpi_preset_4;
+                self.sensei_lighting_enabled = settings.lighting_enabled;
             }
             Settings::K95Platinum(settings) => {
                 self.keyboard = settings.static_color;
@@ -964,6 +995,7 @@ impl AppState {
             self.wheel = Rgb::BLACK;
             self.dpi1 = 800;
             self.dpi2 = 1600;
+            self.sensei_lighting_enabled = true;
             self.keyboard = Rgb::BLACK;
             self.profile_name = "Default".to_string();
             self.loaded_profile = None;
@@ -1259,6 +1291,7 @@ impl AppState {
                 dpi_preset_2: self.dpi2,
                 dpi_preset_3: self.dpi3,
                 dpi_preset_4: self.dpi4,
+                lighting_enabled: self.sensei_lighting_enabled,
             }),
             Model::K95Platinum => Settings::K95Platinum(K95Settings {
                 static_color: self.keyboard,
@@ -1354,8 +1387,13 @@ impl AppState {
         if let Some(applied) = self.selected_applied().cloned() {
             match applied {
                 Applied::Sensei(settings) => {
-                    self.logo = settings.logo;
-                    self.wheel = settings.wheel;
+                    // The wire record is black while the switch is off; the
+                    // stored colours were never replaced, so Undo must not
+                    // turn them black as a side effect.
+                    if self.sensei_lighting_enabled {
+                        self.logo = settings.logo;
+                        self.wheel = settings.wheel;
+                    }
                     self.dpi1 = settings.dpi_preset_1;
                     self.dpi2 = settings.dpi_preset_2;
                 }
@@ -1651,13 +1689,30 @@ impl AppState {
         match model {
             Model::Sensei310 => {
                 if let Some(applied) = applied {
+                    // The applied record holds exactly what reached the wire:
+                    // black for both zones while lighting is disabled.
                     self.device_applied
                         .insert(model, Applied::Sensei(applied.clone()));
                     if selected && !newer_edits {
-                        self.logo = applied.logo;
-                        self.wheel = applied.wheel;
-                        self.dpi1 = applied.dpi_preset_1;
-                        self.dpi2 = applied.dpi_preset_2;
+                        // The staged values come from the queued profile
+                        // snapshot, not the wire record: a disabled apply sent
+                        // black but must leave the stored colour (and the
+                        // switch) ready for re-enabling.
+                        match sent {
+                            Settings::Sensei310(stored) => {
+                                self.logo = stored.logo;
+                                self.wheel = stored.wheel;
+                                self.dpi1 = stored.dpi_preset_1;
+                                self.dpi2 = stored.dpi_preset_2;
+                                self.sensei_lighting_enabled = stored.lighting_enabled;
+                            }
+                            Settings::K95Platinum(_) => {
+                                self.logo = applied.logo;
+                                self.wheel = applied.wheel;
+                                self.dpi1 = applied.dpi_preset_1;
+                                self.dpi2 = applied.dpi_preset_2;
+                            }
+                        }
                         self.dirty = false;
                     }
                 }
@@ -1772,10 +1827,16 @@ impl AppState {
         if self.dirty {
             return ColourClaim::StagedNotSent;
         }
+        // The claim compares what the device was sent, so a disabled switch
+        // makes the effective staged colours black for the mouse. The
+        // keyboard's colour is unaffected by the mouse's lighting switch.
+        let (logo, wheel) = if model == Model::Sensei310 {
+            lighting_colours(self.logo, self.wheel, self.sensei_lighting_enabled)
+        } else {
+            (self.logo, self.wheel)
+        };
         match self.device_applied.get(&model) {
-            Some(applied)
-                if applied.staged_matches(model, self.logo, self.wheel, self.keyboard) =>
-            {
+            Some(applied) if applied.staged_matches(model, logo, wheel, self.keyboard) => {
                 ColourClaim::SentMatchesStaged
             }
             Some(_) => ColourClaim::StagedNotSent,
@@ -1848,13 +1909,35 @@ fn profile_id_for(profiles: &ProfileStore, model: Model, name: &str) -> String {
     }
 }
 
+/// The colours Apply must send for the staged lighting switch. With the lights
+/// off both zones go through the existing static-lighting encoder as black;
+/// the stored colours are never overwritten, so turning them back on restores
+/// exactly what the card still shows.
+fn lighting_colours(logo: Rgb, wheel: Rgb, enabled: bool) -> (Rgb, Rgb) {
+    if enabled {
+        (logo, wheel)
+    } else {
+        (Rgb::BLACK, Rgb::BLACK)
+    }
+}
+
 /// Validate and build the one Sensei Apply command. The APPLY button and the
 /// launch auto-apply both go through here, so there is a single packet path.
-fn sensei_apply_command(path: String, settings: &SenseiSettings) -> Result<Command, String> {
-    settings.encode_apply().map_err(|error| error.to_string())?;
+///
+/// `lighting_enabled` decides only the two zone colours: disabled turns both
+/// into `Rgb::BLACK`, which is encoded by the ordinary lighting codec, not a
+/// separate "lights off" packet.
+fn sensei_apply_command(
+    path: String,
+    settings: &SenseiSettings,
+    lighting_enabled: bool,
+) -> Result<Command, String> {
+    let mut send = settings.clone();
+    (send.logo, send.wheel) = lighting_colours(settings.logo, settings.wheel, lighting_enabled);
+    send.encode_apply().map_err(|error| error.to_string())?;
     Ok(Command::SenseiApply {
         path,
-        settings: settings.clone(),
+        settings: send,
     })
 }
 
@@ -1923,6 +2006,7 @@ fn profile_apply_command(
                 dpi_preset_2: profile.dpi_preset_2,
                 buttons: None,
             },
+            profile.lighting_enabled,
         ),
         (Model::K95Platinum, Settings::K95Platinum(profile)) => {
             Ok(k95_apply_command(path, profile.static_color, candidates))
@@ -3780,7 +3864,7 @@ fn install_callbacks(
         if state.busy {
             return;
         }
-        let settings = state.sensei_settings();
+        let settings = state.sensei_send_settings();
         if settings.encode_preview().len() != 2 {
             ui.set_status("Preview construction failed.".into());
             return;
@@ -3796,6 +3880,56 @@ fn install_callbacks(
             }
             Err(TrySendError::Full(_)) => {
                 ui.set_status("Worker busy; preview not queued.".into());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                ui.set_status("Device worker stopped.".into());
+            }
+        }
+    });
+
+    // The LIGHTING ENABLED switch is both a staged per-profile value and a
+    // live control: toggling it previews what it did at once (black for both
+    // zones when off, the stored colours when back on), then marks the change
+    // dirty so APPLY owns the commit.
+    let lighting_ui = ui.as_weak();
+    let lighting_state = Arc::clone(state);
+    let lighting_tx = commands.clone();
+    let lighting_counter = Arc::clone(worker_commands);
+    ui.on_set_sensei_lighting_enabled(move |enabled| {
+        let Some(ui) = lighting_ui.upgrade() else {
+            return;
+        };
+        let mut state = lighting_state.lock().unwrap();
+        if state.selected_model() != Some(Model::Sensei310) {
+            return;
+        }
+        state.sensei_lighting_enabled = enabled;
+        state.dirty = true;
+        state.edit_revision = state.edit_revision.wrapping_add(1);
+        let Some(path) = state.control_path() else {
+            ui.set_status(
+                "Lighting change staged; no writable control collection for a preview.".into(),
+            );
+            return;
+        };
+        let settings = state.sensei_send_settings();
+        match lighting_tx.try_send(Command::SenseiPreview { path, settings }) {
+            Ok(()) => {
+                lighting_counter.fetch_add(1, Ordering::Relaxed);
+                state.busy = true;
+                ui.set_status(
+                    if enabled {
+                        "Lighting enabled: previewing the stored colours. Press APPLY to commit."
+                    } else {
+                        "Lighting disabled: previewing black. Press APPLY to commit."
+                    }
+                    .into(),
+                );
+            }
+            Err(TrySendError::Full(_)) => {
+                ui.set_status(
+                    "Worker busy; lighting preview not queued. Press APPLY to commit.".into(),
+                );
             }
             Err(TrySendError::Disconnected(_)) => {
                 ui.set_status("Device worker stopped.".into());
@@ -3829,13 +3963,16 @@ fn install_callbacks(
         let (command, sent_settings) = match model {
             Model::Sensei310 => {
                 let settings = state.sensei_settings();
-                let command = match sensei_apply_command(path, &settings) {
+                let lighting_enabled = state.sensei_lighting_enabled;
+                let command = match sensei_apply_command(path, &settings, lighting_enabled) {
                     Ok(command) => command,
                     Err(error) => {
                         ui.set_status(format!("Value rejected: {error}").into());
                         return;
                     }
                 };
+                // The snapshot keeps the stored colours and the switch itself;
+                // the command above carries black for the zones while off.
                 let sent = Settings::Sensei310(SenseiProfileSettings {
                     logo: settings.logo,
                     wheel: settings.wheel,
@@ -3843,6 +3980,7 @@ fn install_callbacks(
                     dpi_preset_2: settings.dpi_preset_2,
                     dpi_preset_3: state.dpi3,
                     dpi_preset_4: state.dpi4,
+                    lighting_enabled,
                 });
                 (command, sent)
             }
@@ -4991,6 +5129,7 @@ fn sync_from_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     let channel = |value: i32| value.clamp(0, 255) as u8;
     let dpi = |value: i32| (value.clamp(100, 12_000) as u16 / 100 * 100).clamp(100, 12_000);
     let mut state = state.lock().unwrap();
+    state.sensei_lighting_enabled = ui.get_sensei_lighting_enabled();
     state.logo = Rgb::new(
         channel(ui.get_logo_red()),
         channel(ui.get_logo_green()),
@@ -5341,6 +5480,9 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_is_k95(model == Some(Model::K95Platinum));
     ui.set_busy(state.busy);
     ui.set_selected_index(state.selected.map(|index| index as i32).unwrap_or(-1));
+    // The switch is the same per-profile flag the profile store loads and
+    // saves; the card's sliders, lens and palette read this one property.
+    ui.set_sensei_lighting_enabled(state.lighting_controls_enabled());
     ui.set_logo_red(i32::from(state.logo.r));
     ui.set_logo_green(i32::from(state.logo.g));
     ui.set_logo_blue(i32::from(state.logo.b));
@@ -6075,9 +6217,11 @@ mod tests {
                 let Settings::Sensei310(profile) = &request.settings else {
                     panic!("a Sensei apply must carry Sensei settings");
                 };
+                let (logo, wheel) =
+                    lighting_colours(profile.logo, profile.wheel, profile.lighting_enabled);
                 let applied = SenseiSettings {
-                    logo: profile.logo,
-                    wheel: profile.wheel,
+                    logo,
+                    wheel,
                     dpi_preset_1: profile.dpi_preset_1,
                     dpi_preset_2: profile.dpi_preset_2,
                     buttons: None,
@@ -8859,6 +9003,286 @@ mod tests {
         assert_eq!(app.logo, Rgb::new(12, 34, 56));
         assert_eq!(app.sensei_settings().buttons, None);
         assert_eq!(app.sensei_settings().encode_apply().unwrap().len(), 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lighting_is_enabled_by_default_and_survives_a_profile_round_trip() {
+        let dir = temp_dir("lighting-round-trip");
+        let mut app = AppState::new_at(dir.clone());
+        assert!(
+            app.sensei_lighting_enabled,
+            "a fresh state must start with the mouse lit"
+        );
+        select_device(&mut app, Model::Sensei310);
+        let logo = Rgb::new(10, 20, 30);
+        let wheel = Rgb::new(40, 50, 60);
+        app.logo = logo;
+        app.wheel = wheel;
+        app.save_profile_for(Model::Sensei310).unwrap();
+
+        let mut reopened = AppState::new_at(dir.clone());
+        select_device(&mut reopened, Model::Sensei310);
+        reopened.load_profile(Model::Sensei310);
+        assert!(
+            reopened.sensei_lighting_enabled,
+            "a profile saved with lighting on must load as enabled"
+        );
+        assert_eq!(reopened.logo, logo);
+        assert_eq!(reopened.wheel, wheel);
+
+        // Save the same profile with the switch off; a fresh state must load
+        // the switch off with its stored colours intact.
+        reopened.sensei_lighting_enabled = false;
+        reopened.save_profile_for(Model::Sensei310).unwrap();
+        let mut reopened_off = AppState::new_at(dir.clone());
+        select_device(&mut reopened_off, Model::Sensei310);
+        reopened_off.load_profile(Model::Sensei310);
+        assert!(
+            !reopened_off.sensei_lighting_enabled,
+            "a profile saved with lighting off must load as disabled"
+        );
+        assert_eq!(
+            (reopened_off.logo, reopened_off.wheel),
+            (logo, wheel),
+            "the stored colours must survive the round trip even while off"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn turning_the_mouse_lighting_off_sends_black_for_both_lights() {
+        let dir = temp_dir("lighting-apply-black");
+        let mut app = AppState::new_at(dir.clone());
+        let logo = Rgb::new(200, 10, 20);
+        let wheel = Rgb::new(30, 180, 90);
+        app.logo = logo;
+        app.wheel = wheel;
+
+        let path = "test-sensei-control".to_string();
+        app.sensei_lighting_enabled = false;
+        let command = sensei_apply_command(path.clone(), &app.sensei_settings(), false)
+            .expect("a disabled apply is still a valid transaction");
+        let Command::SenseiApply { settings, .. } = &command else {
+            panic!("the Sensei apply path must build a SenseiApply command");
+        };
+        assert_eq!(
+            (settings.logo, settings.wheel),
+            (Rgb::BLACK, Rgb::BLACK),
+            "the wire settings must be black for both zones"
+        );
+        let plan = settings.encode_apply().unwrap();
+        assert_eq!(plan.len(), 4);
+        assert_eq!(
+            &plan[2].payload[28..31],
+            &Rgb::BLACK.channels()[..],
+            "the logo lighting frame must carry black"
+        );
+        assert_eq!(
+            &plan[3].payload[28..31],
+            &Rgb::BLACK.channels()[..],
+            "the wheel lighting frame must carry black"
+        );
+
+        // Re-enabling sends the stored colours again through the same encoder.
+        app.sensei_lighting_enabled = true;
+        let command = sensei_apply_command(path, &app.sensei_settings(), true)
+            .expect("an enabled apply is a valid transaction");
+        let Command::SenseiApply { settings, .. } = &command else {
+            panic!("the Sensei apply path must build a SenseiApply command");
+        };
+        assert_eq!((settings.logo, settings.wheel), (logo, wheel));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_disabled_profile_applies_black_at_launch() {
+        let dir = temp_dir("lighting-launch-off");
+        let mut saved = AppState::new_at(dir.clone());
+        push_test_device(&mut saved, Model::Sensei310);
+        saved.profile_name = "Mouse".into();
+        saved.logo = Rgb::new(9, 8, 7);
+        saved.wheel = Rgb::new(6, 5, 4);
+        saved.sensei_lighting_enabled = false;
+        saved.save_profile_for(Model::Sensei310).unwrap();
+
+        // Fresh process: the saved profile is adopted by the selection, then
+        // the launch auto-apply must send black instead of the stored colours.
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        app.integrate_refresh(Some(0), true, true, false);
+        assert!(
+            !app.sensei_lighting_enabled,
+            "the adopted profile must disable the switch"
+        );
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_all_launch_applies(&mut app, &tx);
+        let (sensei, _) = queued_applies(&rx);
+        assert_eq!(sensei.len(), 1, "the launch apply must be queued once");
+        assert_eq!(
+            (sensei[0].logo, sensei[0].wheel),
+            (Rgb::BLACK, Rgb::BLACK),
+            "a disabled profile must apply black, not its stored colour"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_reconnect_with_lighting_off_applies_black() {
+        let dir = temp_dir("lighting-reconnect-off");
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        app.selected = Some(0);
+        app.profile_name = "Mouse".into();
+        app.logo = Rgb::new(70, 80, 90);
+        app.wheel = Rgb::new(20, 30, 40);
+        app.sensei_lighting_enabled = false;
+        app.save_profile_for(Model::Sensei310).unwrap();
+        app.load_profile(Model::Sensei310);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        run_all_launch_applies(&mut app, &tx);
+        let (first, _) = queued_applies(&rx);
+        assert_eq!(
+            (first[0].logo, first[0].wheel),
+            (Rgb::BLACK, Rgb::BLACK),
+            "the first launch apply must be black"
+        );
+
+        // Unplug and replug the same mouse. Its RAM state did not survive, so
+        // the saved disabled profile must be re-applied as black.
+        app.inventory.devices.clear();
+        app.integrate_refresh(None, true, true, false);
+        assert_eq!(app.selected, None);
+        let index = push_test_device(&mut app, Model::Sensei310);
+        app.integrate_refresh(Some(index), true, true, false);
+        assert_eq!(app.selected_model(), Some(Model::Sensei310));
+        assert!(!app.sensei_lighting_enabled);
+
+        let decision = run_launch_apply(&mut app, &tx);
+        assert!(
+            matches!(decision, LaunchApplyDecision::Apply(_)),
+            "a reconnect must re-apply the saved profile, got {decision:?}"
+        );
+        match rx.try_recv() {
+            Ok(Command::SenseiApply { settings, .. }) => assert_eq!(
+                (settings.logo, settings.wheel),
+                (Rgb::BLACK, Rgb::BLACK),
+                "a reconnect with lighting off must send black"
+            ),
+            Ok(_) => panic!("the reconnect queued a non-apply command"),
+            Err(error) => panic!("the reconnect must queue one apply: {error}"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_colour_controls_are_disabled_while_lighting_is_off() {
+        let dir = temp_dir("lighting-controls");
+        let mut app = AppState::new_at(dir.clone());
+        assert!(
+            app.lighting_controls_enabled(),
+            "the sliders, lens and palette must start enabled"
+        );
+        app.sensei_lighting_enabled = false;
+        assert!(
+            !app.lighting_controls_enabled(),
+            "the switch-off state must project disabled controls"
+        );
+
+        // Adopting a profile restores the flag the profile was saved with, and
+        // the projection follows it.
+        let off = Profile::new(
+            "off",
+            "Off",
+            Settings::Sensei310(SenseiProfileSettings {
+                logo: Rgb::RED,
+                wheel: Rgb::BLUE,
+                dpi_preset_1: 800,
+                dpi_preset_2: 1600,
+                dpi_preset_3: None,
+                dpi_preset_4: None,
+                lighting_enabled: false,
+            }),
+        );
+        app.adopt_profile(&off);
+        assert!(!app.lighting_controls_enabled());
+        let on = Profile::new(
+            "on",
+            "On",
+            Settings::Sensei310(SenseiProfileSettings {
+                logo: Rgb::GREEN,
+                wheel: Rgb::WHITE,
+                dpi_preset_1: 800,
+                dpi_preset_2: 1600,
+                dpi_preset_3: None,
+                dpi_preset_4: None,
+                lighting_enabled: true,
+            }),
+        );
+        app.adopt_profile(&on);
+        assert!(app.lighting_controls_enabled());
+
+        // The Slint side consumes exactly that one property: the checkbox is
+        // bound to it and the card forwards it to every editable control.
+        let slint = include_str!("../ui/app.slint");
+        assert!(slint.contains("in-out property <bool> sensei-lighting-enabled: true;"));
+        assert!(slint.contains("lighting-enabled: root.sensei-lighting-enabled;"));
+        assert!(slint.contains("text: \"LIGHTING ENABLED\""));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn editing_a_colour_while_disabled_does_not_turn_the_lights_on() {
+        let dir = temp_dir("lighting-disabled-edit");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        app.wheel = Rgb::new(40, 50, 60);
+        app.sensei_lighting_enabled = false;
+        let edited = Rgb::new(200, 10, 10);
+        app.set_color(ColorTarget::Logo, edited);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+
+        // The staged edit still applies black while the switch is off.
+        let command =
+            sensei_apply_command("test-sensei-control".into(), &app.sensei_settings(), false)
+                .unwrap();
+        let Command::SenseiApply { settings, .. } = &command else {
+            panic!("the Sensei apply path must build a SenseiApply command");
+        };
+        let applied = settings.clone();
+        assert_eq!(
+            (applied.logo, applied.wheel),
+            (Rgb::BLACK, Rgb::BLACK),
+            "a staged edit must not sneak past the disabled switch"
+        );
+
+        // Completing that black apply keeps the edited colour staged for when
+        // the lights are re-enabled.
+        let sent = app.staged_settings(Model::Sensei310);
+        app.note_apply_queued(Model::Sensei310, sent, None);
+        let (_, error) = app.complete_apply(Model::Sensei310, Some(&applied), None, None);
+        assert!(error.is_none(), "the profile auto-save must succeed");
+        assert_eq!(
+            app.logo, edited,
+            "the stored edit must survive the black apply"
+        );
+        assert!(!app.sensei_lighting_enabled);
+        assert!(!app.dirty);
+
+        app.sensei_lighting_enabled = true;
+        let command =
+            sensei_apply_command("test-sensei-control".into(), &app.sensei_settings(), true)
+                .unwrap();
+        let Command::SenseiApply { settings, .. } = &command else {
+            panic!("the Sensei apply path must build a SenseiApply command");
+        };
+        assert_eq!(
+            (settings.logo, settings.wheel),
+            (edited, Rgb::new(40, 50, 60)),
+            "re-enabling must apply the edited colour, not black"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
