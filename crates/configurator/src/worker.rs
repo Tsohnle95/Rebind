@@ -211,6 +211,18 @@ pub enum Command {
     Shutdown,
 }
 
+/// Why a lighting-only event was emitted, so the window never has to infer a
+/// transaction from a combination of flags.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    /// A brightness-key step re-sent the colour. It is not an Apply and must
+    /// never clear edits or record a staged colour as sent.
+    BrightnessStep,
+    /// The colour-session listener opened a readable collection. Clears a
+    /// stale Input Monitoring warning.
+    ListenerReading,
+}
+
 #[derive(Clone, Debug)]
 pub struct Event {
     pub model: Model,
@@ -219,6 +231,10 @@ pub struct Event {
     pub applied: Option<Settings>,
     pub k95_active: Option<bool>,
     pub k95_color: Option<Rgb>,
+    /// Explicit lighting-only event discriminator; `None` for apply/status
+    /// events. Kept separate from `k95_color` so a future writer cannot make a
+    /// brightness step look like an Apply (M6).
+    pub kind: Option<EventKind>,
     pub readback: Option<Readback>,
     /// Set only by the G-key scan thread. It carries the session state
     /// explicitly so the window never has to guess "active" from message text,
@@ -718,7 +734,7 @@ fn log_key_line(line: &str) {
         if let Ok(mut file) = file {
             let _ = writeln!(file, "{} {line}", utc_timestamp());
         }
-        eprintln!("K95 keys: {line}");
+        let _ = writeln!(std::io::stderr(), "K95 keys: {line}");
     }
 }
 
@@ -1011,6 +1027,9 @@ struct KeyListener {
     /// worker can handshake on instead of sleeping.
     ready: Receiver<ListenerReady>,
     ready_result: Option<ListenerReady>,
+    /// Whether the maintained poll already consumed and acted on the ready
+    /// report, so it is not reported twice.
+    ready_reported: bool,
     join: Option<JoinHandle<()>>,
 }
 
@@ -1021,20 +1040,56 @@ impl KeyListener {
         self.join.as_ref().is_some_and(|join| !join.is_finished())
     }
 
-    /// Wait for the listener thread to finish setup. Returns `None` if it never
-    /// reported; a thread that already ended reads as unavailable.
+    /// Non-blocking peek at the thread's setup result. Never parks the worker.
+    fn peek_ready(&mut self) -> Option<ListenerReady> {
+        if let Some(result) = self.ready_result {
+            return Some(result);
+        }
+        match self.ready.try_recv() {
+            Ok(ready) => {
+                self.ready_result = Some(ready);
+                Some(ready)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            // The sender is gone. Any final report was already queued and is
+            // consumed by the `Ok` case above; otherwise the thread died before
+            // reporting, which `maintain_key_listener` treats as unavailable.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        }
+    }
+
+    /// Consume a setup result for the poll-loop event, once.
+    fn take_ready_report(&mut self) -> Option<ListenerReady> {
+        if self.ready_reported {
+            return None;
+        }
+        let ready = self.peek_ready();
+        if ready.is_some() {
+            self.ready_reported = true;
+        }
+        ready
+    }
+
+    /// Explicit `K95LightingStatus` handshake: the only place a caller waits,
+    /// and only because it asked for an answer. Returns `None` if the thread
+    /// never reported within the bound.
     fn wait_ready(&mut self) -> Option<ListenerReady> {
         if !self.alive() {
-            return Some(ListenerReady::Unavailable {
+            let ready = self.peek_ready().unwrap_or(ListenerReady::Unavailable {
                 access_denied: false,
             });
+            self.ready_result = Some(ready);
+            self.ready_reported = true;
+            return Some(ready);
         }
         if let Some(result) = self.ready_result {
+            self.ready_reported = true;
             return Some(result);
         }
         match self.ready.recv_timeout(LISTENER_READY_TIMEOUT) {
             Ok(ready) => {
                 self.ready_result = Some(ready);
+                self.ready_reported = true;
                 Some(ready)
             }
             Err(_) => None,
@@ -1173,6 +1228,7 @@ fn spawn_key_listener(
         stop,
         ready: ready_rx,
         ready_result: None,
+        ready_reported: false,
         join: Some(join),
     }
 }
@@ -1231,18 +1287,41 @@ fn ensure_key_listener(
     if candidates.is_empty() {
         return false;
     }
-    let mut spawned = spawn_key_listener(
+    *listener = Some(spawn_key_listener(
         Arc::clone(wiring.factory),
         candidates,
         Arc::clone(wiring.signal),
         Arc::clone(wiring.profile_signal),
-    );
-    // One handshake: a listener that could not open a readable collection is
-    // the Input Monitoring case, and the window must say so instead of silently
-    // claiming the brightness key is readable.
-    let unreadable = match spawned.wait_ready() {
-        Some(ListenerReady::Reading) | None => false,
-        Some(ListenerReady::Unavailable { access_denied }) => {
+    ));
+    // The setup handshake is polled by `maintain_key_listener`; never wait on
+    // it here, because this is the only writer's thread.
+    false
+}
+
+/// Emit the listener's one setup report and update the budget.
+fn report_listener_ready(
+    ready: ListenerReady,
+    wiring: &ListenerWiring<'_>,
+    budget: &mut ListenerBudget,
+) {
+    match ready {
+        ListenerReady::Reading => {
+            budget.unreadable = false;
+            log_scan("K95 keys: listener is reading");
+            let _ = wiring.tx.send(Event {
+                model: Model::K95Platinum,
+                ok: true,
+                message: "K95 brightness listener is reading.".into(),
+                applied: None,
+                k95_active: None,
+                k95_color: None,
+                kind: Some(EventKind::ListenerReading),
+                gkey: None,
+                readback: None,
+            });
+        }
+        ListenerReady::Unavailable { access_denied } => {
+            budget.unreadable = true;
             if access_denied {
                 log_scan(
                     "K95 keys: every readable collection was denied; the brightness and profile keys need Input Monitoring",
@@ -1255,12 +1334,11 @@ fn ensure_key_listener(
                     applied: None,
                     k95_active: None,
                     k95_color: None,
+                    kind: None,
                     gkey: Some(GkeyState::InputMonitoringRequired),
                     readback: None,
                 });
             } else {
-                // A transient Busy/Io failure is a lighting problem, never the
-                // Input Monitoring grant: do not disable the G-key remap.
                 log_scan(
                     "K95 keys: listener could not open a collection after bounded retries; the brightness key is unavailable until the next colour",
                 );
@@ -1272,15 +1350,13 @@ fn ensure_key_listener(
                     applied: None,
                     k95_active: None,
                     k95_color: None,
+                    kind: None,
                     gkey: None,
                     readback: None,
                 });
             }
-            true
         }
-    };
-    *listener = Some(spawned);
-    unreadable
+    }
 }
 
 /// Backoff before respawning a listener that exited on its own.
@@ -1297,6 +1373,14 @@ fn maintain_key_listener(
     wiring: &ListenerWiring<'_>,
     budget: &mut ListenerBudget,
 ) {
+    // Poll the setup handshake once per worker iteration. No wait here: the
+    // worker is the only writer, and a 2 s handshake would delay Stop, the
+    // exit and every brightness press.
+    if let Some(existing) = listener.as_mut()
+        && let Some(ready) = existing.take_ready_report()
+    {
+        report_listener_ready(ready, wiring, budget);
+    }
     if budget.unreadable {
         // The last open attempt found nothing readable. Respawning would spin
         // on the same failure; wait for the next colour command, which resets
@@ -1307,16 +1391,28 @@ fn maintain_key_listener(
     if let Some(listener_ref) = listener.as_ref()
         && !listener_ref.alive()
     {
-        // A listener that never opened a readable collection is a permission
-        // problem, not a crash: report it once and wait for a new colour
-        // command rather than respawning in a loop.
+        let report = listener_ref.ready_result;
+        let never_reported = report.is_none();
         let permission_failure = matches!(
-            listener_ref.ready_result,
+            report,
             Some(ListenerReady::Unavailable {
                 access_denied: true
             })
         );
         stop_key_listener(listener);
+        if never_reported {
+            // A thread that died before reporting is not a crash loop: treat
+            // it as unavailable so the window gets the Busy guidance and the
+            // worker does not respawn on every poll.
+            report_listener_ready(
+                ListenerReady::Unavailable {
+                    access_denied: false,
+                },
+                wiring,
+                budget,
+            );
+            return;
+        }
         if permission_failure {
             budget.unreadable = true;
             return;
@@ -1338,6 +1434,7 @@ fn maintain_key_listener(
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             });
@@ -1352,6 +1449,7 @@ fn maintain_key_listener(
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         });
@@ -1636,6 +1734,7 @@ fn consume_brightness_presses(
             applied: None,
             k95_active: Some(false),
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         });
@@ -1683,6 +1782,7 @@ fn consume_brightness_presses(
                 applied: None,
                 k95_active: Some(true),
                 k95_color: None,
+                kind: Some(EventKind::BrightnessStep),
                 gkey: None,
                 readback: None,
             });
@@ -1703,6 +1803,7 @@ fn consume_brightness_presses(
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             });
@@ -1975,6 +2076,7 @@ fn run(
                             k95_color: None,
                             // Nothing started or stopped here, so leave the window's
                             // active state untouched (a remap may still be running).
+                            kind: None,
                             gkey: None,
                             readback: None,
                         });
@@ -2044,6 +2146,7 @@ fn run(
                                 applied: None,
                                 k95_active: None,
                                 k95_color: None,
+                                kind: None,
                                 gkey: Some(GkeyState::RemapFailed),
                                 readback: None,
                             });
@@ -2072,6 +2175,7 @@ fn run(
                         applied: None,
                         k95_active: None,
                         k95_color: None,
+                        kind: None,
                         gkey: Some(GkeyState::RemapFailed),
                         readback: None,
                     });
@@ -2142,6 +2246,7 @@ fn run(
                                         applied: None,
                                         k95_active: Some(claimed),
                                         k95_color: None,
+                                        kind: None,
                                         gkey: None,
                                         readback: None,
                                     });
@@ -2213,6 +2318,7 @@ fn run(
                                     applied: None,
                                     k95_active: Some(true),
                                     k95_color: Some(color),
+                                    kind: None,
                                     gkey: None,
                                     readback: None,
                                 }
@@ -2233,7 +2339,12 @@ fn run(
                                     drop(claim);
                                 }
                                 let exit_ok = matches!(exit, Some(Ok(_)));
-                                if exit_ok {
+                                let lighting_restored = match &exit {
+                                    Some(Ok(_)) => true,
+                                    Some(Err(error)) => error.writes.packets >= 1,
+                                    None => false,
+                                };
+                                if exit_ok || lighting_restored {
                                     lighting_owned = None;
                                 } else if commit_written || had_claim {
                                     // The exit was not accepted: never clear the claim
@@ -2262,6 +2373,7 @@ fn run(
                                     applied: None,
                                     k95_active: Some(lighting_owned.is_some()),
                                     k95_color: None,
+                                    kind: None,
                                     gkey: None,
                                     readback: None,
                                 }
@@ -2294,6 +2406,7 @@ fn run(
                             applied: None,
                             k95_active: Some(exit.claim_kept()),
                             k95_color: None,
+                            kind: None,
                             gkey: None,
                             readback: None,
                         });
@@ -2320,6 +2433,7 @@ fn run(
                             applied: None,
                             k95_active: None,
                             k95_color: None,
+                            kind: None,
                             gkey: None,
                             readback: None,
                         });
@@ -2341,6 +2455,7 @@ fn run(
                             applied: None,
                             k95_active: None,
                             k95_color: None,
+                            kind: None,
                             gkey: None,
                             readback: None,
                         });
@@ -2396,7 +2511,10 @@ fn run(
             maintain_key_listener(
                 &mut key_listener,
                 &brightness,
-                scan_thread_running(&scan_join),
+                // A pending start already owns the reader slot: the old scan
+                // is exiting and the replacement will start as soon as the
+                // settle expires. The colour listener must not slip in.
+                scan_thread_running(&scan_join) || pending_scan.is_some(),
                 listener_paused,
                 &ListenerWiring {
                     factory: &factory,
@@ -2439,6 +2557,7 @@ fn run(
                     applied: None,
                     k95_active: Some(exit.claim_kept()),
                     k95_color: None,
+                    kind: None,
                     gkey: None,
                     readback: None,
                 });
@@ -2570,6 +2689,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             };
@@ -2585,6 +2705,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             };
@@ -2607,6 +2728,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             };
@@ -2657,6 +2779,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             applied: Some(settings),
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: readback_values,
         }
@@ -2676,6 +2799,7 @@ fn sensei_apply(path: &str, settings: Settings, factory: &TransportFactory) -> E
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         }
@@ -2703,6 +2827,7 @@ fn write_button_map(
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     };
@@ -2724,6 +2849,7 @@ fn write_button_map(
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     }
@@ -2763,6 +2889,7 @@ fn k95_map(src: u32, dst: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -2773,6 +2900,7 @@ fn k95_map(src: u32, dst: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -2788,6 +2916,7 @@ fn k95_map(_src: u32, _dst: u32) -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     }
@@ -2804,6 +2933,7 @@ fn k95_map_reset() -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -2814,6 +2944,7 @@ fn k95_map_reset() -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -2829,6 +2960,7 @@ fn k95_map_reset() -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     }
@@ -2857,7 +2989,7 @@ pub(crate) fn log_scan(message: &str) {
         {
             let _ = writeln!(file, "{message}");
         }
-        eprintln!("{message}");
+        let _ = writeln!(std::io::stderr(), "{message}");
     }
 }
 
@@ -2971,6 +3103,7 @@ fn spawn_scan(
                         applied: None,
                         k95_active: None,
                         k95_color: None,
+                        kind: None,
                         gkey: Some(if remap {
                             GkeyState::RemapFailed
                         } else {
@@ -3457,6 +3590,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
         k95_active: None,
         k95_color: None,
         readback: None,
+        kind: None,
         gkey: Some(state),
     };
     let report_event = |message: String| Event {
@@ -3467,6 +3601,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
         k95_active: None,
         k95_color: None,
         readback: None,
+        kind: None,
         gkey: None,
     };
     const STOPPED_MESSAGE: &str = "G-key scan/remap stopped; hardware input mode restored";
@@ -3746,6 +3881,7 @@ fn k95_unmap(src: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -3756,6 +3892,7 @@ fn k95_unmap(src: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -3766,6 +3903,7 @@ fn k95_unmap(src: u32) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -3781,6 +3919,7 @@ fn k95_unmap(_src: u32) -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     }
@@ -3794,6 +3933,7 @@ fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     };
@@ -3815,6 +3955,7 @@ fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: Some(Readback {
                 active_preset: settings.active_preset,
@@ -3833,6 +3974,7 @@ fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Ev
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     };
@@ -3887,6 +4029,7 @@ fn sensei_set_active_dpi(path: &str, dpi: u16, factory: &TransportFactory) -> Ev
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: Some(Readback {
             active_preset: after.active_preset,
@@ -3945,6 +4088,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             };
@@ -3959,6 +4103,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             };
@@ -3972,6 +4117,7 @@ fn sensei_preview(path: &str, settings: Settings, factory: &TransportFactory) ->
         applied: None,
         k95_active: None,
         k95_color: None,
+        kind: None,
         gkey: None,
         readback: None,
     }
@@ -3988,6 +4134,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
                 applied: None,
                 k95_active: None,
                 k95_color: None,
+                kind: None,
                 gkey: None,
                 readback: None,
             };
@@ -4006,6 +4153,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -4016,6 +4164,7 @@ fn sensei_save(path: &str, factory: &TransportFactory) -> Event {
             applied: None,
             k95_active: None,
             k95_color: None,
+            kind: None,
             gkey: None,
             readback: None,
         },
@@ -4189,12 +4338,6 @@ fn log_apply_line(
     log_scan(&line);
 }
 
-fn leave_k95(transport: &mut dyn Transport) -> Result<(), String> {
-    leave_k95_with(transport, &std::thread::sleep)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
 /// Write the three-packet exit sequence, logging it as one line. `Ok` means
 /// every packet was accepted.
 fn leave_k95_with(
@@ -4292,13 +4435,16 @@ fn static_colour_status(original: Rgb, sent: Rgb, level: BrightnessLevel) -> Str
 struct LightingExit {
     claimed: bool,
     ok: bool,
+    /// The `07 05 01` packet was accepted, so hardware lighting is back even if
+    /// a later routing packet failed. The lighting claim ends here.
+    lighting_restored: bool,
     error: Option<String>,
 }
 
 impl LightingExit {
     /// Whether the host still owes the keyboard an exit sequence.
     fn claim_kept(&self) -> bool {
-        self.claimed && !self.ok
+        self.claimed && !self.ok && !self.lighting_restored
     }
 
     fn message(&self) -> String {
@@ -4309,6 +4455,12 @@ impl LightingExit {
             return "Sent the exit sequence; onboard lighting should be back.".to_string();
         }
         let detail = self.error.as_deref().unwrap_or("unknown error");
+        if self.lighting_restored {
+            return format!(
+                "exit sequence partially failed after restoring onboard lighting: {detail}; \
+                 input routing may remain in software mode."
+            );
+        }
         format!(
             "exit sequence failed: {detail}; the keyboard may still be in software lighting; \
              replug it or run `periferal k95-leave --yes`."
@@ -4334,6 +4486,7 @@ fn exit_owned_lighting(
         return LightingExit {
             claimed: false,
             ok: true,
+            lighting_restored: true,
             error: None,
         };
     };
@@ -4352,6 +4505,7 @@ fn exit_owned_lighting(
                 return LightingExit {
                     claimed: true,
                     ok: false,
+                    lighting_restored: false,
                     error: Some(format!(
                         "could not reopen the control collection {path}: {error}"
                     )),
@@ -4361,30 +4515,42 @@ fn exit_owned_lighting(
     }
     let written = {
         let claim = signal.claim_led_write();
-        let written = leave_k95(
+        let written = leave_k95_with(
             transport
                 .as_mut()
                 .expect("the transport exists or was reopened above")
                 .as_mut(),
+            &std::thread::sleep,
         );
         drop(claim);
         written
     };
     *transport = None;
     match written {
-        Ok(()) => {
+        Ok(_) => {
             *lighting_owned = None;
             LightingExit {
                 claimed: true,
                 ok: true,
+                lighting_restored: true,
                 error: None,
             }
         }
-        Err(error) => LightingExit {
-            claimed: true,
-            ok: false,
-            error: Some(error),
-        },
+        Err(error) => {
+            // Packet 0 is `07 05 01`. Once it is accepted, onboard lighting is
+            // back and only routing remains; keeping the claim would leave STOP
+            // on for a keyboard that is already out of software lighting.
+            let lighting_restored = error.writes.packets >= 1;
+            if lighting_restored {
+                *lighting_owned = None;
+            }
+            LightingExit {
+                claimed: true,
+                ok: false,
+                lighting_restored,
+                error: Some(error.to_string()),
+            }
+        }
     }
 }
 
@@ -4405,35 +4571,41 @@ fn exit_after_panic(
         if lighting_owned.is_some() {
             return exit_owned_lighting(transport, lighting_owned, factory, signal);
         }
-        // Take the handle so a panicking transport is never reused for a
-        // second write, even if the exit attempt itself unwinds.
+        // Take the handle; whatever happens next, the potentially panicking
+        // transport is dropped instead of being reused.
         let Some(mut handle) = transport.take() else {
             return LightingExit {
                 claimed: false,
                 ok: true,
+                lighting_restored: true,
                 error: None,
             };
         };
         let claim = signal.claim_led_write();
-        let written = leave_k95(handle.as_mut());
+        let written = leave_k95_with(handle.as_mut(), &std::thread::sleep);
         drop(claim);
         match written {
-            Ok(()) => LightingExit {
+            Ok(_) => LightingExit {
                 claimed: true,
                 ok: true,
+                lighting_restored: true,
                 error: None,
             },
             Err(error) => {
-                // The exit was attempted but not accepted. The keyboard may
-                // still be in software lighting, so record a claim on the path
-                // the worker was using; the next Stop must retry it.
-                if let Some(path) = control_path {
+                let lighting_restored = error.writes.packets >= 1;
+                // Only an exit that did not restore lighting leaves a claim to
+                // retry. A routing-only failure does not keep the LEDs latched.
+                if !lighting_restored
+                    && lighting_owned.is_none()
+                    && let Some(path) = control_path
+                {
                     *lighting_owned = Some(path.to_string());
                 }
                 LightingExit {
                     claimed: true,
                     ok: false,
-                    error: Some(error),
+                    lighting_restored,
+                    error: Some(error.to_string()),
                 }
             }
         }
@@ -4449,6 +4621,7 @@ fn exit_after_panic(
         LightingExit {
             claimed: true,
             ok: false,
+            lighting_restored: false,
             error: Some("panic while sending the exit".into()),
         }
     })
@@ -7962,6 +8135,156 @@ mod tests {
             exit.writes.lock().unwrap().len(),
             3,
             "the retry must reopen the claim and send the exit"
+        );
+        worker.shutdown();
+    }
+
+    // ── delta review pass ─────────────────────────────────────────────────
+
+    #[test]
+    fn a_colour_command_does_not_block_on_the_listener_handshake() {
+        let block = Arc::new(AtomicBool::new(true));
+        let thread_block = Arc::clone(&block);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            if path == "control" {
+                return Ok(Box::new(Recorder::default()) as Box<dyn Transport>);
+            }
+            // This listener never reports ready while the flag is set. The old
+            // synchronous wait_ready would park the only writer for 2 s.
+            while thread_block.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Box::new(TimeoutTransport) as Box<dyn Transport>)
+        });
+        let (mut worker, events, signal) = spawn_worker_with_signal(factory).unwrap();
+
+        let sent = Instant::now();
+        k95_colour(&worker, "control", Rgb::RED, k95_keyboard_candidate());
+        let applied = next_event(&events);
+        assert!(applied.ok, "{}", applied.message);
+        assert!(
+            sent.elapsed() < Duration::from_millis(600),
+            "the colour command must not wait on the listener handshake: {:?}",
+            sent.elapsed()
+        );
+
+        let pressed = Instant::now();
+        signal.press();
+        let brightness = next_event(&events);
+        assert!(brightness.ok, "{}", brightness.message);
+        assert!(
+            pressed.elapsed() < Duration::from_millis(500),
+            "a brightness press must still be served while setup is pending: {:?}",
+            pressed.elapsed()
+        );
+
+        block.store(false, Ordering::SeqCst);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_pending_scan_keeps_the_colour_listener_from_starting() {
+        let keyboard_opens = Arc::new(Mutex::new(0usize));
+        let opened = Arc::clone(&keyboard_opens);
+        let factory: TransportFactory = Arc::new(move |path: &str| match path {
+            "control" | "scan-control" => Ok(Box::new(Recorder::default()) as Box<dyn Transport>),
+            "keyboard" => {
+                *opened.lock().unwrap() += 1;
+                Ok(Box::new(TimeoutTransport) as Box<dyn Transport>)
+            }
+            "scan-keyboard" => Ok(Box::new(TimeoutTransport) as Box<dyn Transport>),
+            _ => Err(TransportError::Io("unexpected path".into())),
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        // Lighting-only events (listener reading) may interleave with the
+        // G-key lifecycle; scan for the state under test.
+        let next_gkey = |events: &Receiver<Event>| loop {
+            let event = next_event(events);
+            if event.gkey.is_some() {
+                return event;
+            }
+        };
+        let scan_candidates = vec![ScanCandidate {
+            path: "scan-keyboard".into(),
+            label: "scan keyboard".into(),
+            declares_report: true,
+        }];
+
+        k95_colour(&worker, "control", Rgb::RED, k95_keyboard_candidate());
+        assert!(next_event(&events).ok);
+        // The explicit handshake proves the colour listener opened.
+        commands.send(Command::K95LightingStatus).unwrap();
+        assert!(next_event(&events).ok);
+        assert_eq!(*keyboard_opens.lock().unwrap(), 1);
+
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "scan-control".into(),
+                candidates: scan_candidates.clone(),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+
+        // Stop and immediately queue a replacement, so it waits out the settle
+        // with pending_scan set. No colour listener may slip into that window.
+        commands.send(Command::K95ScanStop).unwrap();
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "scan-control".into(),
+                candidates: scan_candidates,
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStopped));
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+        assert_eq!(
+            *keyboard_opens.lock().unwrap(),
+            1,
+            "a pending scan must keep the colour listener from opening a second reader"
+        );
+
+        commands.send(Command::K95ScanStop).unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStopped));
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_partial_exit_after_the_lighting_packet_clears_the_claim() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let transport = FailingOnce::new(Arc::clone(&writes), 21);
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(transport.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        k95_colour(&worker, "control", Rgb::RED, Vec::new());
+        assert!(next_event(&events).ok);
+        assert_eq!(writes.lock().unwrap().len(), 20);
+
+        // Exit packet 0 (`07 05 01`) is accepted; the first routing packet
+        // fails. Onboard lighting is back, so STOP must disappear.
+        worker.sender().send(Command::K95Stop).unwrap();
+        let failed = next_event(&events);
+        assert!(!failed.ok, "{}", failed.message);
+        assert_eq!(
+            failed.k95_active,
+            Some(false),
+            "a restored lighting packet ends the claim even if routing failed"
+        );
+        assert!(
+            failed.message.contains("partially failed"),
+            "{}",
+            failed.message
+        );
+        assert_eq!(writes.lock().unwrap().len(), 21);
+
+        worker.sender().send(Command::K95Stop).unwrap();
+        let again = next_event(&events);
+        assert!(again.ok, "{}", again.message);
+        assert!(
+            again.message.contains("No software lighting session"),
+            "{}",
+            again.message
         );
         worker.shutdown();
     }

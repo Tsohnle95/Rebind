@@ -209,13 +209,14 @@ fn map_error(err: hidapi::HidError, timeout: Duration) -> TransportError {
         "permission",
         "not permitted",
         "access denied",
-        "exclusive access",
         "insufficient",
     ];
     if denied.iter().any(|needle| lower.contains(needle)) {
         return TransportError::AccessDenied;
     }
-    if lower.contains("busy") || lower.contains("claimed") {
+    // Contention is transient, not a TCC grant failure: "exclusive access"
+    // belongs here, not in the Input Monitoring path.
+    if lower.contains("busy") || lower.contains("claimed") || lower.contains("exclusive access") {
         return TransportError::Busy;
     }
     if lower.contains("no such device")
@@ -270,6 +271,15 @@ mod tests {
             message: "failed to open device: permission denied".into(),
         };
         assert_eq!(map_error(err, Duration::ZERO), TransportError::AccessDenied);
+
+        let err = hidapi::HidError::HidApiError {
+            message: "failed to open device: exclusive access".into(),
+        };
+        assert_eq!(
+            map_error(err, Duration::ZERO),
+            TransportError::Busy,
+            "contention must not be reported as a missing Input Monitoring grant"
+        );
 
         let err = hidapi::HidError::HidApiError {
             message: "The device is gone".into(),
