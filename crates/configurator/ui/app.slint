@@ -261,10 +261,12 @@ component PageHeader inherits Rectangle {
         y: 0;
         width: parent.width;
         height: self.preferred-height;
+        padding: 0px;
         spacing: root.description-gap;
         alignment: start;
 
         VerticalBox {
+            padding: 0px;
             spacing: root.kicker-gap;
             alignment: start;
             Text {
@@ -277,6 +279,7 @@ component PageHeader inherits Rectangle {
                 overflow: elide;
             }
             HorizontalBox {
+                padding: 0px;
                 spacing: 9px;
                 cross-axis-alignment: center;
                 Text {
@@ -294,6 +297,7 @@ component PageHeader inherits Rectangle {
                 // word the way a fixed 6x6 Rectangle in a stretched row did.
                 status-row := HorizontalBox {
                     height: 16px;
+                    padding: 0px;
                     spacing: 6px;
                     cross-axis-alignment: center;
                     Text {
@@ -2338,11 +2342,6 @@ export component AppWindow inherits Window {
         page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,
         0px
     );
-    // The column's x inside the Sensei row. The row already starts at the page
-    // content origin (the layout applies PageLayout.inset), so this is stage +
-    // gutter only: adding the inset again would put the column at 832 instead
-    // of 816 on a 1180px window.
-    out property <length> sensei-column-x: SenseiLayout.stage-width + SenseiLayout.column-gap;
     in-out property <string> selected-key-label: "A";
     in-out property <int> selected-key-usage: 4;
     in-out property <int> selected-key-g: 0;
@@ -2634,9 +2633,20 @@ export component AppWindow inherits Window {
         { label: "G6", usage: 125, key-width: 54px, available: true },
     ];
 
-    VerticalBox {
-        HorizontalBox {
+    root-column := VerticalBox {
+        // std-widgets' VerticalBox/HorizontalBox carry StyleMetrics padding
+        // (8px) and spacing (8px) by default. They are NOT zero, and the page
+        // arithmetic below assumes the declared frame only: remove the
+        // horizontal ones here and leave the vertical 16px window margin. The
+        // sidebar therefore starts at x=0 and the main viewport is exactly
+        // window - sidebar = 880 at 1180.
+        padding-left: 0px;
+        padding-right: 0px;
+        root-row := HorizontalBox {
             vertical-stretch: 1;
+            padding-left: 0px;
+            padding-right: 0px;
+            spacing: 0px;
             // ── sidebar ───────────────────────────────────────────────────
             Rectangle {
                 width: PageLayout.sidebar;
@@ -2751,11 +2761,15 @@ export component AppWindow inherits Window {
 
                     if root.is-sensei : VerticalBox {
                         // Fills the viewport so every page starts at the same
-                        // y; the tabs keep their own height.
+                        // y; the tabs keep their own height. std-widgets'
+                        // layouts default to 8px padding: zero it so the page
+                        // content origin is exactly PageLayout.inset.
+                        padding: 0px;
                         vertical-stretch: 1;
                         spacing: SenseiLayout.page-spacing;
                         alignment: start;
                         HorizontalBox {
+                            padding: 0px;
                             vertical-stretch: 0;
                             alignment: start;
                             TabWell {
@@ -2770,6 +2784,7 @@ export component AppWindow inherits Window {
                         // per-page column after the stage differs. That is why
                         // the mouse occupies identical pixels on every tab.
                         if root.sensei-page == 0 : VerticalBox {
+                            padding: 0px;
                             spacing: SenseiLayout.page-spacing;
                             alignment: start;
                             PageHeader {
@@ -2783,6 +2798,7 @@ export component AppWindow inherits Window {
                             // it, stacked below. The stage is pinned at (0,0)
                             // in both modes, so the mouse never moves.
                             Rectangle {
+                                width: root.sensei-content-width;
                                 height: root.sensei-side-by-side
                                     ? max(SenseiLayout.stage-height, lighting-column.height)
                                     : SenseiLayout.stage-height + SenseiLayout.column-gap + lighting-column.height;
@@ -2839,9 +2855,10 @@ export component AppWindow inherits Window {
                                 // saved palette all belong to whichever part is
                                 // selected on the mouse.
                                 lighting-column := VerticalBox {
+                                    padding: 0px;
                                     // The one placement rule: beside the stage
                                     // at/above the breakpoint, below it otherwise.
-                                    x: root.sensei-side-by-side ? root.sensei-column-x : 0px;
+                                    x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;
                                     y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
                                     width: root.sensei-side-by-side
                                         ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
@@ -2869,6 +2886,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.sensei-page == 1 : VerticalBox {
+                            padding: 0px;
                             spacing: SenseiLayout.page-spacing;
                             alignment: start;
                             PageHeader {
@@ -2882,6 +2900,7 @@ export component AppWindow inherits Window {
                             // it, stacked below. The stage is pinned at (0,0)
                             // in both modes, so the mouse never moves.
                             Rectangle {
+                                width: root.sensei-content-width;
                                 height: root.sensei-side-by-side
                                     ? max(SenseiLayout.stage-height, dpi-column.height)
                                     : SenseiLayout.stage-height + SenseiLayout.column-gap + dpi-column.height;
@@ -2899,7 +2918,8 @@ export component AppWindow inherits Window {
                                 // presets it writes, so the stage row above
                                 // cannot be pushed down by page extras.
                                 dpi-column := VerticalBox {
-                                    x: root.sensei-side-by-side ? root.sensei-column-x : 0px;
+                                    padding: 0px;
+                                    x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;
                                     y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
                                     width: root.sensei-side-by-side
                                         ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
@@ -2908,8 +2928,10 @@ export component AppWindow inherits Window {
                                     spacing: 14px;
                                     alignment: start;
                                     VerticalBox {
+                                        padding: 0px;
                                         spacing: 2px;
                                         HorizontalBox {
+                                            padding: 0px;
                                             height: 16px;
                                             Text { text: "CURRENT DPI"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
                                             Rectangle { horizontal-stretch: 1; }
@@ -2922,26 +2944,33 @@ export component AppWindow inherits Window {
                                         // SET CURRENT read as the field's
                                         // actions instead of a stray column.
                                         HorizontalBox {
-                                            spacing: 8px;
+                                            padding: 0px;
+                                            spacing: 6px;
                                             cross-axis-alignment: center;
                                             // Same input frame as the preset
                                             // cards so the current value reads
                                             // as a device readout.
                                             InputFrame {
-                                                width: 132px;
+                                                width: 120px;
                                                 height: 46px;
                                                 focused: current-dpi-input.has-focus;
                                                 current-dpi-input := DpiInput {
                                                     x: 7px;
                                                     y: 5px;
                                                     value: root.current-dpi;
-                                                    input-width: 118px;
+                                                    input-width: 106px;
                                                     changed(v) => { root.current-dpi = v; }
                                                 }
                                             }
                                             Rectangle { horizontal-stretch: 1; }
-                                            GameButton { label: "READ"; ghost: true; btn-width: 62px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
-                                            GameButton { label: "SET CURRENT"; primary: true; btn-width: 100px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                                            HorizontalBox {
+                                                padding: 0px;
+                                                spacing: 6px;
+                                                alignment: end;
+                                                cross-axis-alignment: center;
+                                                GameButton { label: "READ"; ghost: true; btn-width: 56px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                                                GameButton { label: "SET CURRENT"; primary: true; btn-width: 96px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                                            }
                                         }
                                     }
                                     DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
@@ -2987,6 +3016,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.sensei-page == 2 : VerticalBox {
+                            padding: 0px;
                             spacing: SenseiLayout.page-spacing;
                             alignment: start;
                             PageHeader {
@@ -3000,6 +3030,7 @@ export component AppWindow inherits Window {
                             // it, stacked below. The stage is pinned at (0,0)
                             // in both modes, so the mouse never moves.
                             Rectangle {
+                                width: root.sensei-content-width;
                                 height: root.sensei-side-by-side
                                     ? max(SenseiLayout.stage-height, buttons-column.height)
                                     : SenseiLayout.stage-height + SenseiLayout.column-gap + buttons-column.height;
@@ -3036,7 +3067,8 @@ export component AppWindow inherits Window {
                                     MouseCallout { x: SenseiLayout.callout-x; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
                                 }
                                 buttons-column := VerticalBox {
-                                    x: root.sensei-side-by-side ? root.sensei-column-x : 0px;
+                                    padding: 0px;
+                                    x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;
                                     y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
                                     width: root.sensei-side-by-side
                                         ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
@@ -3057,9 +3089,13 @@ export component AppWindow inherits Window {
                     }
 
                     if root.is-k95 : VerticalBox {
+                        // Match the Sensei page origin: std-widgets layouts
+                        // default to 8px padding, so zero it here too.
+                        padding: 0px;
                         spacing: 16px;
                         alignment: start;
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 6px;
                             alignment: start;
                             TabWell {
@@ -3068,6 +3104,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.k95-page == 0 : VerticalBox {
+                            padding: 0px;
                             spacing: 16px;
                             alignment: start;
                             // Page purpose first: the header names the page and
@@ -3270,6 +3307,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.k95-page == 1 : VerticalBox {
+                            padding: 0px;
                             spacing: 16px;
                             alignment: start;
                             PageHeader {
@@ -3279,6 +3317,7 @@ export component AppWindow inherits Window {
                                 state-ok: !root.busy;
                             }
                             HorizontalBox {
+                                padding: 0px;
                                 spacing: 16px;
                                 ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } open-picker => { root.open-picker(3); } }
                                 Panel {

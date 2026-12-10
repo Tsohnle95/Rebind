@@ -6917,7 +6917,6 @@ mod tests {
             "min-width: 0px;",
             "out property <length> sensei-content-width: max(",
             "page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,",
-            "out property <length> sensei-column-x: SenseiLayout.stage-width + SenseiLayout.column-gap;",
         ] {
             assert!(
                 slint.contains(constant),
@@ -6925,19 +6924,22 @@ mod tests {
             );
         }
 
-        // The column's width comes from the derived content rect, not from the
-        // ScrollView's transient content width (which is what pushed the
-        // column past the frame), and its x is the named stage+gutter offset.
+        // The column is right-aligned inside the row: its right edge IS the
+        // row's right edge, whatever the origin turns out to be. The row is
+        // explicitly the page content rect.
         assert_eq!(
             slint
-                .matches("x: root.sensei-side-by-side ? root.sensei-column-x : 0px;")
+                .matches(
+                    "x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;"
+                )
                 .count(),
             3,
-            "all three columns must share the named content-relative x"
+            "all three columns must be right-aligned in the row"
         );
-        assert!(
-            !slint.contains("x: 500px;") && !slint.contains("? 500px"),
-            "the column x must not fall back to a bare 500"
+        assert_eq!(
+            slint.matches("width: root.sensei-content-width;").count(),
+            3,
+            "all three row Rectangles must be the explicit content rect"
         );
         assert_eq!(
             slint
@@ -6949,6 +6951,14 @@ mod tests {
             "all three columns must derive their width from the content rect"
         );
         assert!(
+            !slint.contains("sensei-column-x"),
+            "the column must be placed by right-alignment, not a fixed offset"
+        );
+        assert!(
+            !slint.contains("x: 500px;") && !slint.contains("? 500px"),
+            "the column x must not fall back to a bare 500"
+        );
+        assert!(
             !slint.contains("? min(max(parent.width - SenseiLayout.stage-width"),
             "the column width must not read the parent's transient width"
         );
@@ -6956,6 +6966,22 @@ mod tests {
             slint.contains("page-scroll := ScrollView {"),
             "the page must be anchored to the ScrollView rather than its content width"
         );
+
+        // The std-widgets layouts default to 8px padding + 8px spacing. The
+        // page chain must zero the ones the arithmetic assumes are zero, and
+        // the root frame must be explicit so the main viewport is exactly
+        // window - sidebar.
+        for (zeroed, minimum) in [
+            ("padding-left: 0px;", 2),
+            ("padding-right: 0px;", 2),
+            ("spacing: 0px;", 3),
+            ("padding: 0px;", 12),
+        ] {
+            assert!(
+                slint.matches(zeroed).count() >= minimum,
+                "the page chain must explicitly zero the std-widgets default {zeroed}"
+            );
+        }
 
         // One page frame for every screen: the page must read the shared
         // constants instead of carrying a second hard-coded padding, and it
@@ -7179,7 +7205,7 @@ mod tests {
         // description, well above the 14px minimum before KEYBOARD.
         assert!(
             slint.contains(
-                "if root.k95-page == 0 : VerticalBox {\n                            spacing: 16px;"
+                "if root.k95-page == 0 : VerticalBox {\n                            padding: 0px;\n                            spacing: 16px;"
             ),
             "the K95 page must separate the header from KEYBOARD by 16px"
         );
@@ -7216,6 +7242,31 @@ mod tests {
         assert!(
             !row.contains("VerticalBox"),
             "READ and SET CURRENT must not be stacked under each other again"
+        );
+
+        // Fitted to the card. The row has field | stretch spacer | actions,
+        // and the actions box holds READ | SET: three 6px gaps.
+        // 120 + 56 + 96 + 3 * 6 = 290, inside the 320px column floor minus the
+        // DpiCard's 14px padding on each side (292); at the 1180 default the
+        // column is 332 (inner 304), leaving 14px. The old 132+62+100 row was
+        // 318 against 292.
+        let row_min = 120 + 56 + 96 + 3 * 6;
+        let card_inner_at_floor = 320 - 2 * 14;
+        assert_eq!(row_min, 290);
+        assert_eq!(card_inner_at_floor, 292);
+        assert!(
+            row_min <= card_inner_at_floor,
+            "the DPI action row must fit the card's inner width at the column floor"
+        );
+        for width in ["width: 120px;", "btn-width: 56px;", "btn-width: 96px;"] {
+            assert!(
+                row.contains(width),
+                "the DPI action row lost its fitted width {width}"
+            );
+        }
+        assert!(
+            row.matches("spacing: 6px;").count() >= 2,
+            "the field and the action pair must use the 6px gap"
         );
     }
 
