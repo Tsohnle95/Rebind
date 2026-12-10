@@ -1221,6 +1221,7 @@ fn maintain_key_listener(
     paused: bool,
     wiring: &ListenerWiring<'_>,
     unreadable: bool,
+    restarts: &mut u32,
 ) -> bool {
     if let Some(listener_ref) = listener.as_ref()
         && !listener_ref.alive()
@@ -1233,6 +1234,13 @@ fn maintain_key_listener(
         if permission_failure {
             return true;
         }
+        if *restarts >= 1 {
+            log_scan(
+                "K95 keys: listener exited again; not respawning until the next colour command",
+            );
+            return true;
+        }
+        *restarts += 1;
         log_scan("K95 keys: listener exited; reaping and restarting it once");
         let _ = wiring.tx.send(Event {
             model: Model::K95Platinum,
@@ -1785,6 +1793,9 @@ fn run(
     // Set when the listener proved no readable collection exists; cleared by a
     // new colour command so Input Monitoring can be fixed and retried.
     let mut listener_unreadable = false;
+    // One automatic respawn per colour session; a listener that keeps dying is
+    // a fault to report, not a loop to spin.
+    let mut listener_restarts = 0u32;
     let mut brightness_log = BrightnessPressLog::default();
 
     loop {
@@ -1831,6 +1842,7 @@ fn run(
                         tx: &tx,
                     },
                     listener_unreadable,
+                    &mut listener_restarts,
                 );
             }
             continue;
@@ -2264,7 +2276,7 @@ fn run(
                 let reason = panic_message(payload.as_ref());
                 log_scan(&format!("device worker: command panicked: {reason}"));
                 let exit =
-                    exit_owned_lighting(&mut k95_transport, &mut lighting_owned, &factory, &signal);
+                    exit_after_panic(&mut k95_transport, &mut lighting_owned, &factory, &signal);
                 let message = if exit.claimed {
                     format!("device worker command failed: {reason}; {}", exit.message())
                 } else {
@@ -2319,6 +2331,7 @@ fn run(
                 tx: &tx,
             },
             listener_unreadable,
+            &mut listener_restarts,
         );
     }
 
@@ -4190,6 +4203,53 @@ fn exit_owned_lighting(
             error: Some(error),
         },
     }
+}
+
+/// Best-effort exit after a command panicked.
+///
+/// A panic can land after the `07 05 02` commit but before the worker records
+/// the claim, so a live handle is enough reason to try. The attempt itself is
+/// wrapped: a transport that panicked once must not panic the worker again
+/// while it is trying to hand the keyboard back.
+fn exit_after_panic(
+    transport: &mut Option<Box<dyn Transport>>,
+    lighting_owned: &mut Option<String>,
+    factory: &TransportFactory,
+    signal: &BrightnessSignal,
+) -> LightingExit {
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if lighting_owned.is_some() {
+            return exit_owned_lighting(transport, lighting_owned, factory, signal);
+        }
+        let Some(handle) = transport.as_mut() else {
+            return LightingExit {
+                claimed: false,
+                ok: true,
+                error: None,
+            };
+        };
+        let claim = signal.claim_led_write();
+        let written = leave_k95(handle.as_mut());
+        drop(claim);
+        *transport = None;
+        match written {
+            Ok(()) => LightingExit {
+                claimed: true,
+                ok: true,
+                error: None,
+            },
+            Err(error) => LightingExit {
+                claimed: true,
+                ok: false,
+                error: Some(error),
+            },
+        }
+    }));
+    attempt.unwrap_or_else(|_| LightingExit {
+        claimed: true,
+        ok: false,
+        error: Some("panic while sending the exit".into()),
+    })
 }
 
 #[cfg(test)]
