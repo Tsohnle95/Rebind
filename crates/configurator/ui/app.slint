@@ -97,6 +97,9 @@ export global Theme {
 // the inset twice because Slint's vertical scrollbar is a 14px overlay: a card
 // must never end under the bar or against the window frame.
 export global PageLayout {
+    // The device rail is part of the frame arithmetic, not a loose literal in
+    // the breakpoint test.
+    out property <length> sidebar: 300px;
     out property <length> inset: 16px;
     out property <length> right-inset: 32px;
 }
@@ -2328,6 +2331,18 @@ export component AppWindow inherits Window {
     // Everything that must change at the breakpoint reads this, so there is no
     // second copy of the threshold anywhere in the pages.
     out property <bool> sensei-side-by-side: root.width >= SenseiLayout.split-width;
+    // The Sensei row's usable width: the ScrollView viewport minus the one
+    // page frame. The column uses this (not the flickable content element's
+    // width) so its right edge always lands at window - right-inset.
+    out property <length> sensei-content-width: max(
+        page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,
+        0px
+    );
+    // The column's x inside the Sensei row. The row already starts at the page
+    // content origin (the layout applies PageLayout.inset), so this is stage +
+    // gutter only: adding the inset again would put the column at 832 instead
+    // of 816 on a 1180px window.
+    out property <length> sensei-column-x: SenseiLayout.stage-width + SenseiLayout.column-gap;
     in-out property <string> selected-key-label: "A";
     in-out property <int> selected-key-usage: 4;
     in-out property <int> selected-key-g: 0;
@@ -2624,7 +2639,7 @@ export component AppWindow inherits Window {
             vertical-stretch: 1;
             // ── sidebar ───────────────────────────────────────────────────
             Rectangle {
-                width: 300px;
+                width: PageLayout.sidebar;
                 background: @linear-gradient(180deg, #0e131a 0%, #0b0f15 58%, #080b10 100%);
                 // Chassis seam between the device rail and the work area.
                 Rectangle {
@@ -2697,7 +2712,7 @@ export component AppWindow inherits Window {
             }
 
             // ── main ──────────────────────────────────────────────────────
-            ScrollView {
+            page-scroll := ScrollView {
                 vertical-stretch: 1;
                 // The page never scrolls horizontally; hiding that bar also
                 // keeps the content anchored left instead of drifting right
@@ -2708,12 +2723,19 @@ export component AppWindow inherits Window {
                 horizontal-scrollbar-policy: always-off;
                 vertical-scrollbar-policy: as-needed;
                 VerticalBox {
-                    // The page is exactly as wide as the viewport: without this
-                    // the ScrollView derives its content width from the row,
-                    // and a no-wrap row that derives its width from the page
-                    // would be a binding loop. Horizontal scrolling is off, so
-                    // the page never needs to be wider than the viewport.
-                    width: parent.width;
+                    // Anchor the page to the ScrollView's visible width, not its
+                    // content width. The flickable's content element exposes
+                    // `width <=> content-width`, so `width: parent.width` was a
+                    // circular content-width binding that resolved to the
+                    // page's preferred width: the page ended up narrower than
+                    // the viewport and the right-hand column was pushed ~48px
+                    // past the frame. visible-width is the viewport itself.
+                    width: page-scroll.visible-width;
+                    // A zero minimum keeps any child's intrinsic minimum from
+                    // widening the flickable content past the viewport (which
+                    // would leave a horizontal scroll range and let the page
+                    // drift sideways even with the bar hidden).
+                    min-width: 0px;
                     // One frame on every screen. The left/top inset is the
                     // stage row's 16px reference; the right side reserves it
                     // twice so the 14px overlay scrollbar always has its own
@@ -2819,11 +2841,11 @@ export component AppWindow inherits Window {
                                 lighting-column := VerticalBox {
                                     // The one placement rule: beside the stage
                                     // at/above the breakpoint, below it otherwise.
-                                    x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;
+                                    x: root.sensei-side-by-side ? root.sensei-column-x : 0px;
                                     y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
                                     width: root.sensei-side-by-side
-                                        ? min(max(parent.width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
-                                        : min(parent.width, SenseiLayout.column-max-width);
+                                        ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                        : min(root.sensei-content-width, SenseiLayout.column-max-width);
                                     height: self.preferred-height;
                                     alignment: start;
                                     MouseLightingCard {
@@ -2877,11 +2899,11 @@ export component AppWindow inherits Window {
                                 // presets it writes, so the stage row above
                                 // cannot be pushed down by page extras.
                                 dpi-column := VerticalBox {
-                                    x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;
+                                    x: root.sensei-side-by-side ? root.sensei-column-x : 0px;
                                     y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
                                     width: root.sensei-side-by-side
-                                        ? min(max(parent.width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
-                                        : min(parent.width, SenseiLayout.column-max-width);
+                                        ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                        : min(root.sensei-content-width, SenseiLayout.column-max-width);
                                     height: self.preferred-height;
                                     spacing: 14px;
                                     alignment: start;
@@ -3014,11 +3036,11 @@ export component AppWindow inherits Window {
                                     MouseCallout { x: SenseiLayout.callout-x; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
                                 }
                                 buttons-column := VerticalBox {
-                                    x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;
+                                    x: root.sensei-side-by-side ? root.sensei-column-x : 0px;
                                     y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
                                     width: root.sensei-side-by-side
-                                        ? min(max(parent.width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
-                                        : min(parent.width, SenseiLayout.column-max-width);
+                                        ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                        : min(root.sensei-content-width, SenseiLayout.column-max-width);
                                     height: self.preferred-height;
                                     alignment: start;
                                     if root.button-card-open : BindingCard {

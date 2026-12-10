@@ -6830,6 +6830,12 @@ mod tests {
     /// the real frame widths: 300px sidebar + 16px left inset + 32px right
     /// inset (page frame plus the scrollbar lane) + 480px stage + 20px gutter
     /// + 320px column basis = 1168px.
+    ///
+    /// The column is placed inside the page content rect, not from a
+    /// stage-relative literal: at the 1180 default the content is 832 wide, the
+    /// column starts at 316 + 480 + 20 = 816 and is 332 wide, so it ends at
+    /// 1148 = 1180 - 32. The 380px cap needs 1228px of window and only binds
+    /// above that.
     #[test]
     fn sensei_pages_share_one_explicit_breakpoint() {
         let slint = include_str!("../ui/app.slint");
@@ -6840,9 +6846,12 @@ mod tests {
         let page_right = 32;
         let stage = 480;
         let gutter = 20;
-        let column = 320;
+        let column_min = 320;
+        let column_max = 380;
+        let default_width = 1180;
+        let min_width = 980;
         assert_eq!(
-            sidebar + page_left + page_right + stage + gutter + column,
+            sidebar + page_left + page_right + stage + gutter + column_min,
             1168,
             "the breakpoint must be the exact sum of the frame widths"
         );
@@ -6851,7 +6860,50 @@ mod tests {
             page_left * 2,
             "the right side reserves the page inset twice for the scrollbar lane"
         );
+
+        // The default window fits the side-by-side frame with the column
+        // between its floor and its cap; the cap needs 1228px.
+        let content_at_default = default_width - sidebar - page_left - page_right;
+        assert_eq!(content_at_default, 832);
+        let column_at_default = (content_at_default - stage - gutter).clamp(column_min, column_max);
+        assert_eq!(column_at_default, 332);
+        assert_eq!(
+            sidebar + page_left + stage + gutter + column_at_default + page_right,
+            default_width,
+            "the column's right edge must land exactly on window - right-inset"
+        );
+        assert_eq!(
+            sidebar + page_left + stage + gutter + column_max + page_right,
+            1228,
+            "the 380px cap only fits once the window is 1228px wide"
+        );
+        // The whole frame at the column cap fits inside a 1440-wide window;
+        // narrower windows clamp the column between its 320px floor and the
+        // space that is actually left.
+        let window_max = 1440;
+        assert!(
+            sidebar + page_left + stage + gutter + column_max + page_right <= window_max,
+            "the capped Sensei frame must fit within the widest supported window"
+        );
+        assert!(
+            1168 <= default_width,
+            "the declared breakpoint must be usable at the default width"
+        );
+
+        // At the 980 minimum the row stacks: full content width, 380px column.
+        assert!(
+            min_width < 1168,
+            "the 980 minimum must use the stacked form"
+        );
+        let content_at_min = min_width - sidebar - page_left - page_right;
+        assert_eq!(content_at_min, 632);
+        assert!(
+            column_max <= content_at_min,
+            "the stacked column must stay inside the 632px content rect"
+        );
+
         for constant in [
+            "out property <length> sidebar: 300px;",
             "out property <length> inset: 16px;",
             "out property <length> right-inset: 32px;",
             "out property <length> split-width: 1168px;",
@@ -6860,13 +6912,50 @@ mod tests {
             "out property <length> column-width: 320px;",
             "out property <length> column-max-width: 380px;",
             "out property <length> column-gap: 20px;",
-            "width: 300px;",
+            "width: PageLayout.sidebar;",
+            "width: page-scroll.visible-width;",
+            "min-width: 0px;",
+            "out property <length> sensei-content-width: max(",
+            "page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,",
+            "out property <length> sensei-column-x: SenseiLayout.stage-width + SenseiLayout.column-gap;",
         ] {
             assert!(
                 slint.contains(constant),
                 "the breakpoint arithmetic lost {constant}"
             );
         }
+
+        // The column's width comes from the derived content rect, not from the
+        // ScrollView's transient content width (which is what pushed the
+        // column past the frame), and its x is the named stage+gutter offset.
+        assert_eq!(
+            slint
+                .matches("x: root.sensei-side-by-side ? root.sensei-column-x : 0px;")
+                .count(),
+            3,
+            "all three columns must share the named content-relative x"
+        );
+        assert!(
+            !slint.contains("x: 500px;") && !slint.contains("? 500px"),
+            "the column x must not fall back to a bare 500"
+        );
+        assert_eq!(
+            slint
+                .matches(
+                    "min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)"
+                )
+                .count(),
+            3,
+            "all three columns must derive their width from the content rect"
+        );
+        assert!(
+            !slint.contains("? min(max(parent.width - SenseiLayout.stage-width"),
+            "the column width must not read the parent's transient width"
+        );
+        assert!(
+            slint.contains("page-scroll := ScrollView {"),
+            "the page must be anchored to the ScrollView rather than its content width"
+        );
 
         // One page frame for every screen: the page must read the shared
         // constants instead of carrying a second hard-coded padding, and it
@@ -6932,15 +7021,6 @@ mod tests {
         }
 
         // Each page places its column with the same breakpoint expression.
-        assert_eq!(
-            slint
-                .matches(
-                    "x: root.sensei-side-by-side ? SenseiLayout.stage-width + SenseiLayout.column-gap : 0px;"
-                )
-                .count(),
-            3,
-            "all three Sensei pages must share the column x rule"
-        );
         assert_eq!(
             slint
                 .matches(
