@@ -1,0 +1,3105 @@
+// Layout lab: a standalone layout-study window for the configurator.
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+//
+// Opened with `--layout-lab <layout>-<page>` (for example `7-bind`); the normal
+// configurator never imports this file. Every proposal is one static 1180x912
+// frame at a fixed size, painted with the same near-black surfaces, hairlines,
+// radii and three accents as the app. There is no HID access, no AppState and
+// no device worker: the mouse and keyboard are neutral blocks and every value
+// is illustrative.
+//
+// Ten layout systems share one parameterised PageContent component. The page
+// ids are lit (mouse lighting), dpi, btn (mouse buttons), bind (K95 key
+// bindings), kbl (K95 lighting) and none (no-device empty state).
+
+export global Lab {
+    // Surfaces, dark to light: page < card < raised < hover.
+    out property <color> bg: #05070a;
+    out property <color> bg-2: #090c11;
+    out property <color> panel: #0e131a;
+    out property <color> panel-2: #131a22;
+    out property <color> panel-3: #1a222c;
+    out property <color> well: #04060a;
+
+    // One hairline family.
+    out property <color> border-soft: #121820;
+    out property <color> border: #1c242e;
+    out property <color> border-hot: #2c3542;
+    out property <color> hairline: #ffffff0d;
+
+    // Text tiers.
+    out property <color> text: #eff2f6;
+    out property <color> muted: #99a3b0;
+    out property <color> dim: #78808c;
+    out property <color> faint: #4a5460;
+
+    // Exactly three accents, used the same way as the app.
+    out property <color> ice: #4fd8ff;
+    out property <color> ice-soft: #4fd8ff14;
+    out property <color> ice-line: #4fd8ff66;
+    out property <color> violet: #a78bfa;
+    out property <color> violet-text: #cbc3ff;
+    out property <color> violet-soft: #a78bfa14;
+    out property <color> violet-line: #a78bfa66;
+    out property <color> violet-ink: #0d0a18;
+    out property <color> lime: #b8f24a;
+    out property <color> lime-soft: #b8f24a14;
+    out property <color> amber: #ffb257;
+    out property <color> coral: #ff6b74;
+
+    // One radius scale.
+    out property <length> radius: 14px;
+    out property <length> radius-control: 10px;
+    out property <length> radius-well: 8px;
+
+    // Static card surfaces.
+    out property <brush> surface-card: @linear-gradient(158deg, #0f141b 0%, #0a0e14 58%, #080b10 100%);
+    out property <brush> surface-raised: @linear-gradient(158deg, #151a22 0%, #10141b 55%, #0b0e13 100%);
+    out property <brush> surface-selected: @linear-gradient(158deg, #1a1730 0%, #15122a 55%, #100e21 100%);
+    out property <brush> surface-well: @linear-gradient(180deg, #05070a 0%, #080b10 55%, #0a0e13 100%);
+    out property <brush> surface-bar: @linear-gradient(180deg, #12171e 0%, #0d1117 62%, #090c10 100%);
+    out property <brush> surface-key: @linear-gradient(180deg, #1a212a 0%, #141a22 46%, #0f141a 100%);
+    out property <brush> surface-primary: @linear-gradient(180deg, #c4b2ff 0%, #a78bfa 48%, #8b6ce8 100%);
+
+    // Demo data. The owner asked for real values, so these are the same
+    // literals the app shows for a red logo and a red keyboard.
+    out property <[color]> swatches: [
+        #ff0000, #ff7a1a, #ffd166, #b8f24a, #4fd8ff, #a78bfa
+    ];
+
+    // ── page metadata ─────────────────────────────────────────────────────
+    public pure function is-keyboard(page: string) -> bool {
+        return page == "bind" || page == "kbl";
+    }
+    public pure function is-empty(page: string) -> bool {
+        return page == "none";
+    }
+    public pure function kicker(page: string) -> string {
+        if page == "bind" || page == "kbl" { return "K95 RGB PLATINUM"; }
+        if page == "none" { return "PERIPHERAL CONFIGURATOR"; }
+        return "SENSEI 310";
+    }
+    public pure function title(page: string) -> string {
+        if page == "lit" { return "Lighting"; }
+        if page == "dpi" { return "DPI"; }
+        if page == "btn" { return "Mouse buttons"; }
+        if page == "bind" { return "Key bindings"; }
+        if page == "kbl" { return "Lighting"; }
+        return "No device connected";
+    }
+    public pure function description(page: string) -> string {
+        if page == "lit" { return "Pick a light, tune the colour, then apply it to the mouse."; }
+        if page == "dpi" { return "Four sensitivity presets with one active stage."; }
+        if page == "btn" { return "Select a button, then choose what it should send."; }
+        if page == "bind" { return "Click a key, then press SET NEW KEYBIND and press the key it should send."; }
+        if page == "kbl" { return "Host-owned lighting for the whole board. Quitting sends the exit sequence."; }
+        return "Connect a Sensei 310 or K95 RGB Platinum over USB to begin.";
+    }
+    public pure function state-label(page: string) -> string {
+        return page == "none" ? "WAITING FOR DEVICE" : "CONNECTED";
+    }
+    public pure function profile-name(page: string) -> string {
+        if page == "kbl" || page == "bind" { return "Daily"; }
+        if page == "none" { return "—"; }
+        return "Nightshift";
+    }
+    public pure function device-name(page: string) -> string {
+        if page == "bind" || page == "kbl" { return "K95 RGB PLATINUM"; }
+        if page == "none" { return "NO DEVICE"; }
+        return "SENSEI 310";
+    }
+    public pure function device-usb(page: string) -> string {
+        if page == "bind" || page == "kbl" { return "USB 0x1b1c:0x1b11"; }
+        if page == "none" { return "0 CONNECTED"; }
+        return "USB 0x1038:0x1722";
+    }
+    public pure function primary-label(page: string) -> string {
+        if page == "lit" { return "COLOUR"; }
+        if page == "dpi" { return "DPI PRESETS"; }
+        if page == "btn" { return "MOUSE BUTTONS"; }
+        if page == "bind" { return "KEY BINDING"; }
+        if page == "kbl" { return "KEY COLOUR"; }
+        return "GET STARTED";
+    }
+    public pure function palette-label(page: string) -> string {
+        if page == "lit" { return "SAVED · LOGO"; }
+        if page == "dpi" { return "QUICK PRESETS"; }
+        if page == "btn" { return "BUTTON MAP"; }
+        if page == "bind" { return "KEY MAP"; }
+        if page == "kbl" { return "SAVED · ALL KEYS"; }
+        return "SUPPORTED DEVICES";
+    }
+    public pure function actions-label(page: string) -> string {
+        if page == "lit" { return "LIGHTING"; }
+        if page == "dpi" { return "POLLING & ACTIONS"; }
+        if page == "btn" { return "DEFAULTS"; }
+        if page == "bind" { return "G-KEY REMAP"; }
+        if page == "kbl" { return "SOFTWARE LIGHTING"; }
+        return "DIAGNOSTICS";
+    }
+    public pure function apply-label(page: string) -> string {
+        if page == "lit" || page == "kbl" { return "APPLY LIGHTING"; }
+        if page == "dpi" { return "APPLY DPI"; }
+        if page == "btn" { return "APPLY BUTTONS"; }
+        if page == "bind" { return "SET NEW KEYBIND"; }
+        return "RESCAN DEVICES";
+    }
+    public pure function layout-name(layout: int) -> string {
+        if layout == 1 { return "hero top, cards below"; }
+        if layout == 2 { return "balanced split"; }
+        if layout == 3 { return "canvas + right dock"; }
+        if layout == 4 { return "dashboard grid"; }
+        if layout == 5 { return "focus card"; }
+        if layout == 6 { return "two-column form"; }
+        if layout == 7 { return "preview rail"; }
+        if layout == 8 { return "stacked sections"; }
+        if layout == 9 { return "tabs + content grid"; }
+        return "dense pro";
+    }
+}
+
+// ── primitives ────────────────────────────────────────────────────────────
+
+component Panel inherits Rectangle {
+    background: Lab.surface-card;
+    border-radius: Lab.radius;
+    border-width: 1px;
+    border-color: Lab.border;
+
+    Rectangle {
+        x: Lab.radius;
+        y: 1px;
+        width: max(parent.width - Lab.radius * 2, 0px);
+        height: 1px;
+        background: Lab.hairline;
+    }
+}
+
+component Well inherits Rectangle {
+    background: Lab.surface-well;
+    border-radius: Lab.radius-well;
+    border-width: 1px;
+    border-color: #151b23;
+
+    Rectangle {
+        x: 10px;
+        y: 1px;
+        width: max(parent.width - 20px, 0px);
+        height: 1px;
+        background: #000000;
+    }
+    Rectangle {
+        x: 10px;
+        y: parent.height - 2px;
+        width: max(parent.width - 20px, 0px);
+        height: 1px;
+        background: #ffffff08;
+    }
+}
+
+component SectionLabel inherits HorizontalBox {
+    in property <string> label;
+    in property <bool> dense: false;
+    height: dense ? 12px : 14px;
+    padding: 0px;
+    alignment: start;
+
+    Text {
+        text: root.label;
+        font-size: root.dense ? 8px : 10px;
+        font-weight: 800;
+        color: Lab.violet;
+        letter-spacing: root.dense ? 1.1px : 1.4px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component Hairline inherits Rectangle {
+    height: 1px;
+    background: Lab.border-soft;
+}
+
+component GameButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> ghost: false;
+    in property <bool> enabled: true;
+    in property <bool> stretch: false;
+    in property <length> btn-width: 112px;
+    in property <length> btn-height: 34px;
+    in property <length> text-size: 10px;
+
+    preferred-width: root.btn-width;
+    min-width: root.stretch ? 0px : root.btn-width;
+    horizontal-stretch: root.stretch ? 1 : 0;
+    height: root.btn-height;
+    border-radius: min(root.btn-height / 2, Lab.radius-control);
+    border-width: 1px;
+    background: !root.enabled ? Lab.panel
+        : root.primary ? Lab.surface-primary
+        : root.ghost ? transparent
+        : Lab.surface-raised;
+    border-color: !root.enabled ? Lab.border
+        : root.primary ? #b9a2ff
+        : root.ghost ? Lab.violet-line
+        : Lab.border-hot;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    Text {
+        text: root.label;
+        font-size: root.text-size;
+        font-weight: 800;
+        color: !root.enabled ? Lab.faint
+            : root.primary ? Lab.violet-ink
+            : Lab.violet-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> tint: Lab.violet;
+    in property <bool> dense: false;
+    in property <length> chip-width: 0px;
+
+    height: root.dense ? 22px : 26px;
+    preferred-width: root.chip-width > 0px ? root.chip-width : (root.dense ? 30px : 36px);
+    min-width: self.preferred-width;
+    max-width: self.preferred-width;
+    border-radius: 7px;
+    background: root.active ? Lab.violet-soft : Lab.surface-well;
+    border-width: 1px;
+    border-color: root.active ? root.tint : Lab.border;
+
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.active ? root.tint : Lab.dim;
+        font-size: root.dense ? 8px : 9px;
+        font-weight: 800;
+        letter-spacing: 0.8px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component Swatch inherits Rectangle {
+    in property <color> swatch: #ff0000;
+    in property <bool> selected: false;
+    in property <bool> add: false;
+
+    width: 28px;
+    height: 28px;
+    border-radius: Lab.radius-well;
+    background: root.add ? Lab.surface-raised : root.swatch;
+    border-width: 1px;
+    border-color: root.selected ? Lab.text : root.add ? Lab.border : #ffffff33;
+
+    Text {
+        visible: root.add;
+        text: "+";
+        color: Lab.muted;
+        font-size: 13px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component LabSlider inherits Rectangle {
+    in property <string> label: "R";
+    in property <int> value: 255;
+    in property <color> tint: Lab.violet;
+    in property <bool> dense: false;
+
+    height: root.dense ? 26px : 34px;
+    background: transparent;
+
+    Text {
+        x: 0;
+        y: 0;
+        width: 22px;
+        height: parent.height;
+        text: root.label;
+        color: Lab.muted;
+        font-size: root.dense ? 8px : 9px;
+        font-weight: 800;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: 24px;
+        y: parent.height / 2 - 2px;
+        width: max(parent.width - 64px, 0px);
+        height: 4px;
+        border-radius: 2px;
+        background: Lab.surface-well;
+        border-width: 1px;
+        border-color: Lab.border;
+    }
+    Rectangle {
+        x: 24px;
+        y: parent.height / 2 - 2px;
+        width: max((parent.width - 64px) * root.value / 255, 0px);
+        height: 4px;
+        border-radius: 2px;
+        background: root.tint;
+        opacity: 0.85;
+    }
+    Rectangle {
+        x: 24px + max((parent.width - 64px) * root.value / 255 - 5px, 0px);
+        y: parent.height / 2 - 6px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Lab.text;
+        border-width: 1px;
+        border-color: #00000066;
+    }
+    Text {
+        x: parent.width - 36px;
+        y: 0;
+        width: 36px;
+        height: parent.height;
+        text: "\{root.value}";
+        color: Lab.text;
+        font-size: root.dense ? 8px : 10px;
+        font-family: "Menlo";
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> label: "LIGHTING ENABLED";
+    in property <bool> checked: true;
+    in property <bool> dense: false;
+
+    height: root.dense ? 26px : 34px;
+    background: transparent;
+
+    Rectangle {
+        x: 0;
+        y: parent.height / 2 - 9px;
+        width: 18px;
+        height: 18px;
+        border-radius: 5px;
+        background: root.checked ? Lab.violet-soft : Lab.surface-well;
+        border-width: 1px;
+        border-color: root.checked ? Lab.violet : Lab.border;
+        Text {
+            visible: root.checked;
+            text: "✓";
+            color: Lab.lime;
+            font-size: 10px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        x: 28px;
+        y: 0;
+        width: max(parent.width - 28px, 0px);
+        height: parent.height;
+        text: root.label;
+        color: root.checked ? Lab.text : Lab.muted;
+        font-size: root.dense ? 8px : 9px;
+        font-weight: 800;
+        letter-spacing: 0.9px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// A small neutral tag in the bottom-left corner of every proposal.
+component LabTag inherits Rectangle {
+    in property <string> tag: "";
+    height: 42px;
+    background: #ffffff05;
+    border-radius: Lab.radius-well;
+    border-width: 1px;
+    border-color: Lab.border-soft;
+
+    Rectangle {
+        x: 10px;
+        y: 9px;
+        width: 3px;
+        height: parent.height - 18px;
+        border-radius: 2px;
+        background: Lab.violet;
+    }
+    Text {
+        x: 20px;
+        y: 0;
+        width: max(parent.width - 30px, 0px);
+        height: parent.height;
+        text: root.tag;
+        color: Lab.muted;
+        font-size: 9px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// ── device blocks ─────────────────────────────────────────────────────────
+// These are deliberately plain: proportions, seams and one lit area. They are
+// a layout study, not the product artwork.
+
+component MouseGlyph inherits Rectangle {
+    in property <color> light-color: #ff0000;
+    in property <bool> show-cue: true;
+
+    // The body is a tall rounded block with a seam, two side buttons, a wheel
+    // and one lit logo pad. Every dimension is a fraction of the requested
+    // size so the same block works at 140px and at 300px.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: min(parent.width, parent.height) * 440 / 1000;
+        background: @linear-gradient(160deg, #1c232c 0%, #141a21 58%, #0d1218 100%);
+        border-width: 1px;
+        border-color: Lab.border-hot;
+    }
+    Rectangle {
+        x: parent.width * 80 / 1000;
+        y: parent.height * 12 / 1000;
+        width: parent.width * 840 / 1000;
+        height: 1px;
+        background: #ffffff12;
+    }
+    // Primary-button seam and the two side-button seams.
+    Rectangle {
+        x: parent.width / 2;
+        y: parent.height * 40 / 1000;
+        width: 1px;
+        height: parent.height * 400 / 1000;
+        background: #ffffff14;
+    }
+    Rectangle {
+        x: parent.width * 20 / 1000;
+        y: parent.height * 470 / 1000;
+        width: parent.width * 140 / 1000;
+        height: parent.height * 75 / 1000;
+        border-radius: 4px;
+        background: Lab.surface-key;
+        border-width: 1px;
+        border-color: Lab.border;
+    }
+    Rectangle {
+        x: parent.width * 840 / 1000;
+        y: parent.height * 470 / 1000;
+        width: parent.width * 140 / 1000;
+        height: parent.height * 75 / 1000;
+        border-radius: 4px;
+        background: Lab.surface-key;
+        border-width: 1px;
+        border-color: Lab.border;
+    }
+    // CPI button.
+    Rectangle {
+        x: parent.width * 400 / 1000;
+        y: parent.height * 350 / 1000;
+        width: parent.width * 200 / 1000;
+        height: parent.height * 45 / 1000;
+        border-radius: 3px;
+        background: Lab.surface-key;
+        border-width: 1px;
+        border-color: Lab.border;
+    }
+    // Scroll wheel: a dark well with two grooves.
+    Rectangle {
+        x: parent.width * 440 / 1000;
+        y: parent.height * 75 / 1000;
+        width: parent.width * 120 / 1000;
+        height: parent.height * 170 / 1000;
+        border-radius: 5px;
+        background: Lab.surface-well;
+        border-width: 1px;
+        border-color: Lab.border-hot;
+    }
+    Rectangle {
+        x: parent.width * 470 / 1000;
+        y: parent.height * 110 / 1000;
+        width: parent.width * 60 / 1000;
+        height: 1px;
+        background: #ffffff22;
+    }
+    Rectangle {
+        x: parent.width * 470 / 1000;
+        y: parent.height * 160 / 1000;
+        width: parent.width * 60 / 1000;
+        height: 1px;
+        background: #ffffff22;
+    }
+    // The one lit pad. The ring is the only accent on the block.
+    Rectangle {
+        visible: root.show-cue;
+        x: parent.width * 310 / 1000;
+        y: parent.height * 715 / 1000;
+        width: parent.width * 380 / 1000;
+        height: parent.height * 95 / 1000;
+        border-radius: 6px;
+        background: root.light-color;
+        border-width: 1px;
+        border-color: #ffffff66;
+        opacity: 0.9;
+    }
+    Rectangle {
+        visible: root.show-cue;
+        x: parent.width * 280 / 1000;
+        y: parent.height * 698 / 1000;
+        width: parent.width * 440 / 1000;
+        height: parent.height * 130 / 1000;
+        border-radius: 8px;
+        background: transparent;
+        border-width: 1px;
+        border-color: Lab.violet-line;
+    }
+}
+
+component KeyboardGlyph inherits Rectangle {
+    in property <color> light-color: #ff0000;
+    in property <bool> lighting: false;
+    in property <string> highlight: "";
+    in property <bool> show-highlight: true;
+
+    // Chassis.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: 12px;
+        background: @linear-gradient(165deg, #1a212a 0%, #121820 55%, #0c1117 100%);
+        border-width: 1px;
+        border-color: Lab.border-hot;
+        clip: true;
+    }
+    // Soft underglow line: a status cue, never a decorative border.
+    Rectangle {
+        visible: root.lighting;
+        x: parent.width * 80 / 1000;
+        y: parent.height - 5px;
+        width: parent.width * 840 / 1000;
+        height: 2px;
+        border-radius: 1px;
+        background: root.light-color;
+        opacity: 0.8;
+    }
+    // Key field. 5 rows x 14 columns, plus the six G keys on the left.
+    property <length> pad-x: self.width * 35 / 1000;
+    property <length> pad-y: self.height * 60 / 1000;
+    property <length> macro-w: self.width * 75 / 1000;
+    property <length> gap: max(self.width * 6 / 1000, 1px);
+    property <length> key-w: max((self.width - self.pad-x * 2 - self.macro-w * 135 / 100 - self.gap * 13) / 14, 1px);
+    property <length> key-h: max((self.height - self.pad-y * 2 - self.gap * 4) / 5, 1px);
+
+    for row in 5 : Rectangle {
+        for col in 14 : Rectangle {
+            x: root.pad-x + root.macro-w * 1.35 + col * (root.key-w + root.gap);
+            y: root.pad-y + row * (root.key-h + root.gap);
+            width: root.key-w;
+            height: root.key-h;
+            border-radius: min(root.key-w * 220 / 1000, 3px);
+            background: Lab.surface-key;
+            border-width: 1px;
+            border-color: #ffffff0a;
+        }
+    }
+    for i in 6 : Rectangle {
+        x: root.pad-x;
+        y: root.pad-y + i * ((parent.height - root.pad-y * 2) / 6);
+        width: root.macro-w;
+        height: max((parent.height - root.pad-y * 2) / 6 - 2px, 1px);
+        border-radius: 2px;
+        background: i == 0 && root.show-highlight ? Lab.violet-soft : Lab.surface-key;
+        border-width: 1px;
+        border-color: i == 0 && root.show-highlight ? Lab.violet : #ffffff0a;
+    }
+    // A faint colour wash makes the lighting page read as a lit board without
+    // painting the whole chassis.
+    Rectangle {
+        visible: root.lighting;
+        x: root.pad-x;
+        y: root.pad-y;
+        width: max(parent.width - root.pad-x * 2, 1px);
+        height: max(parent.height - root.pad-y * 2, 1px);
+        background: root.light-color;
+        opacity: 0.06;
+        border-radius: 6px;
+    }
+    // The bound key badge, only when the block is wide enough to hold it.
+    if root.show-highlight && self.width > 300px : Rectangle {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: root.macro-w;
+        height: max((parent.height - root.pad-y * 2) / 6 - 2px, 1px);
+        border-radius: 2px;
+        background: Lab.violet;
+        border-width: 1px;
+        border-color: #ffffff55;
+        Text {
+            text: "G1";
+            color: Lab.violet-ink;
+            font-size: 8px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    // A tiny K95 mark, positioned in the chassis margin.
+    if self.width > 420px : Text {
+        x: parent.width - parent.width * 120 / 1000;
+        y: parent.height - 18px;
+        width: parent.width * 90 / 1000;
+        height: 14px;
+        text: "K95";
+        color: Lab.faint;
+        font-size: 7px;
+        font-weight: 800;
+        letter-spacing: 1px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component EmptyGlyph inherits Rectangle {
+    in property <length> glyph-size: 190px;
+    width: root.glyph-size;
+    height: root.glyph-size;
+
+    property <length> inset: root.width * 74 / 1000;
+    property <length> corner: root.width * 74 / 1000;
+
+    Rectangle {
+        x: 0; y: 0;
+        width: parent.width; height: parent.height;
+        border-radius: root.width * 105 / 1000;
+        background: Lab.surface-well;
+        border-width: 1px;
+        border-color: Lab.border;
+    }
+    // Four corner marks turn the empty well into a device slot. They scale
+    // with the block so the same glyph works in a 30px thumbnail and a
+    // 280px stage.
+    for i in 4 : Rectangle {
+        x: i == 1 || i == 3 ? parent.width - root.inset - root.corner : root.inset;
+        y: i < 2 ? root.inset : parent.height - root.inset - root.corner;
+        width: root.corner;
+        height: root.corner;
+        background: transparent;
+        border-width: 1px;
+        border-color: Lab.border-hot;
+        border-radius: root.width * 16 / 1000;
+    }
+    // A USB plug.
+    Rectangle {
+        x: parent.width / 2 - parent.width * 147 / 1000;
+        y: parent.height / 2 - parent.height * 95 / 1000;
+        width: parent.width * 294 / 1000;
+        height: parent.height * 116 / 1000;
+        border-radius: root.width * 26 / 1000;
+        background: Lab.surface-raised;
+        border-width: 1px;
+        border-color: Lab.border-hot;
+    }
+    Rectangle {
+        x: parent.width / 2 - parent.width * 53 / 1000;
+        y: parent.height / 2 + parent.height * 21 / 1000;
+        width: parent.width * 105 / 1000;
+        height: parent.height * 63 / 1000;
+        border-radius: root.width * 10 / 1000;
+        background: Lab.surface-raised;
+        border-width: 1px;
+        border-color: Lab.border-hot;
+    }
+    Rectangle {
+        x: parent.width / 2 - 1px;
+        y: parent.height / 2 + parent.height * 84 / 1000;
+        width: 2px;
+        height: parent.height * 116 / 1000;
+        background: Lab.border-hot;
+    }
+    if root.width > 100px : Text {
+        x: 0;
+        y: parent.height / 2 + parent.height * 250 / 1000;
+        width: parent.width;
+        height: max(root.width * 84 / 1000, 10px);
+        text: "NO DEVICE";
+        color: Lab.dim;
+        font-size: max(root.width * 47 / 1000, 6px);
+        font-weight: 800;
+        letter-spacing: max(root.width * 84 / 10000, 0.6px);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Callout inherits Rectangle {
+    in property <string> label: "LOGO";
+    in property <string> detail: "#FF0000";
+    in property <color> swatch: #ff0000;
+    in property <bool> show-swatch: true;
+    in property <bool> selected: false;
+    in property <bool> dense: false;
+
+    width: root.dense ? 136px : 160px;
+    height: root.dense ? 32px : 38px;
+    border-radius: Lab.radius-control;
+    background: root.selected ? Lab.surface-selected : Lab.surface-raised;
+    border-width: 1px;
+    border-color: root.selected ? Lab.violet-line : Lab.border;
+
+    HorizontalBox {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 7px;
+        if root.show-swatch : Rectangle {
+            width: 12px;
+            height: 12px;
+            border-radius: 3px;
+            background: root.swatch;
+            border-width: 1px;
+            border-color: #ffffff66;
+        }
+        Text {
+            text: root.label;
+            horizontal-stretch: 1;
+            color: root.selected ? Lab.violet : Lab.text;
+            font-size: root.dense ? 8px : 9px;
+            font-weight: 800;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.detail;
+            color: Lab.ice;
+            font-size: root.dense ? 8px : 9px;
+            font-family: "Menlo";
+            vertical-alignment: center;
+        }
+    }
+}
+
+component DeviceStage inherits Rectangle {
+    in property <string> page: "lit";
+    in property <length> glyph-width: 250px;
+    in property <length> glyph-height: 330px;
+    in property <bool> callouts: true;
+    in property <bool> grid: false;
+    in property <bool> dense: false;
+
+    background: transparent;
+
+    if root.grid : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        for i in 7 : Rectangle {
+            x: parent.width * (i + 1) / 8;
+            y: 0;
+            width: 1px;
+            height: parent.height;
+            background: #ffffff06;
+        }
+        for i in 4 : Rectangle {
+            x: 0;
+            y: parent.height * (i + 1) / 6;
+            width: parent.width;
+            height: 1px;
+            background: #ffffff06;
+        }
+    }
+
+    property <length> legend-h: root.callouts && root.page != "none" ? (root.dense ? 36px : 44px) : 0px;
+    property <length> glyph-area-h: max(self.height - self.legend-h, 0px);
+
+    if root.page == "none" : EmptyGlyph {
+        glyph-size: max(min(min(root.glyph-width, root.glyph-height), min(parent.width - 12px, parent.height - 12px)), 22px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    if root.page != "none" && Lab.is-keyboard(root.page) : KeyboardGlyph {
+        x: (parent.width - root.glyph-width) / 2;
+        y: (parent.height - root.glyph-height - root.legend-h) / 2;
+        width: root.glyph-width;
+        height: root.glyph-height;
+        light-color: #ff0000;
+        lighting: root.page == "kbl";
+        highlight: "G1";
+        show-highlight: root.page == "bind" || root.page == "kbl";
+    }
+    if root.page != "none" && !Lab.is-keyboard(root.page) : MouseGlyph {
+        x: (parent.width - root.glyph-width) / 2;
+        y: (parent.height - root.glyph-height - root.legend-h) / 2;
+        width: root.glyph-width;
+        height: root.glyph-height;
+        light-color: #ff0000;
+        show-cue: root.page == "lit";
+    }
+
+    if root.callouts && root.page != "none" : HorizontalBox {
+        x: 0;
+        y: parent.height - root.legend-h;
+        width: parent.width;
+        height: root.legend-h;
+        padding: 0px;
+        spacing: 10px;
+        alignment: center;
+
+        if root.page == "lit" : Callout {
+            label: "LOGO";
+            detail: "#FF0000";
+            swatch: #ff0000;
+            selected: true;
+            dense: root.dense;
+        }
+        if root.page == "lit" : Callout {
+            label: "WHEEL";
+            detail: "#FF0000";
+            swatch: #ff0000;
+            dense: root.dense;
+        }
+        if root.page == "dpi" : Callout {
+            label: "PRESET 1";
+            detail: "800 DPI";
+            show-swatch: false;
+            selected: true;
+            dense: root.dense;
+        }
+        if root.page == "dpi" : Callout {
+            label: "POLLING";
+            detail: "1000 HZ";
+            show-swatch: false;
+            dense: root.dense;
+        }
+        if root.page == "btn" : Callout {
+            label: "LEFT CLICK";
+            detail: "BUTTON 1";
+            show-swatch: false;
+            selected: true;
+            dense: root.dense;
+        }
+        if root.page == "btn" : Callout {
+            label: "CPI";
+            detail: "800 DPI";
+            show-swatch: false;
+            dense: root.dense;
+        }
+        if root.page == "bind" : Callout {
+            label: "G1";
+            detail: "F13";
+            show-swatch: false;
+            selected: true;
+            dense: root.dense;
+        }
+        if root.page == "bind" : Callout {
+            label: "MODE";
+            detail: "HOST MAP";
+            show-swatch: false;
+            dense: root.dense;
+        }
+        if root.page == "kbl" : Callout {
+            label: "ALL KEYS";
+            detail: "#FF0000";
+            swatch: #ff0000;
+            selected: true;
+            dense: root.dense;
+        }
+        if root.page == "kbl" : Callout {
+            label: "MODE";
+            detail: "STATIC";
+            show-swatch: false;
+            dense: root.dense;
+        }
+    }
+}
+
+// ── page chrome ───────────────────────────────────────────────────────────
+
+component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <length> tab-width: 108px;
+    in property <bool> compact: false;
+
+    width: root.tab-width;
+    height: root.compact ? 26px : 32px;
+    border-radius: 7px;
+    background: root.active ? Lab.surface-raised : transparent;
+    border-width: root.active ? 1px : 0px;
+    border-color: Lab.border-hot;
+
+    Text {
+        text: root.label;
+        color: root.active ? Lab.violet : Lab.dim;
+        font-size: root.compact ? 8px : 9px;
+        font-weight: 800;
+        letter-spacing: 1px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component Tabs inherits Rectangle {
+    in property <string> page: "lit";
+    in property <bool> compact: false;
+
+    width: Lab.is-keyboard(root.page) ? (root.compact ? 214px : 236px) : (root.compact ? 268px : 300px);
+    height: root.compact ? 32px : 40px;
+    background: Lab.surface-well;
+    border-radius: Lab.radius-control;
+    border-width: 1px;
+    border-color: Lab.border;
+
+    HorizontalBox {
+        padding: root.compact ? 2px : 3px;
+        spacing: 3px;
+        alignment: start;
+
+        if Lab.is-keyboard(root.page) : TabButton {
+            label: "KEY BINDINGS";
+            active: root.page == "bind";
+            tab-width: root.compact ? 122px : 134px;
+            compact: root.compact;
+        }
+        if Lab.is-keyboard(root.page) : TabButton {
+            label: "LIGHTING";
+            active: root.page == "kbl";
+            tab-width: root.compact ? 86px : 94px;
+            compact: root.compact;
+        }
+        if !Lab.is-keyboard(root.page) : TabButton {
+            label: "LIGHTING";
+            active: root.page == "lit";
+            tab-width: root.compact ? 88px : 96px;
+            compact: root.compact;
+        }
+        if !Lab.is-keyboard(root.page) : TabButton {
+            label: "DPI";
+            active: root.page == "dpi";
+            tab-width: root.compact ? 54px : 62px;
+            compact: root.compact;
+        }
+        if !Lab.is-keyboard(root.page) : TabButton {
+            label: "MOUSE BUTTONS";
+            active: root.page == "btn";
+            tab-width: root.compact ? 116px : 130px;
+            compact: root.compact;
+        }
+    }
+}
+
+component StatusMark inherits HorizontalBox {
+    in property <bool> ok: true;
+    in property <string> label: "CONNECTED";
+    in property <bool> dense: false;
+
+    height: root.dense ? 16px : 18px;
+    padding: 0px;
+    spacing: 6px;
+    alignment: end;
+    cross-axis-alignment: center;
+
+    Text {
+        text: "●";
+        color: root.ok ? Lab.lime : Lab.amber;
+        font-size: 8px;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.label;
+        color: Lab.muted;
+        font-size: root.dense ? 7px : 8px;
+        font-weight: 800;
+        letter-spacing: 1px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component DeviceThumb inherits Rectangle {
+    in property <string> page: "lit";
+
+    width: Lab.is-keyboard(root.page) ? 186px : 66px;
+    height: 54px;
+    background: Lab.surface-well;
+    border-radius: Lab.radius-control;
+    border-width: 1px;
+    border-color: Lab.border;
+
+    DeviceStage {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        page: root.page;
+        glyph-width: Lab.is-keyboard(root.page) ? 168px : 30px;
+        glyph-height: Lab.is-keyboard(root.page) ? 46px : 46px;
+        callouts: false;
+        grid: false;
+    }
+}
+
+component PageHeaderBar inherits Rectangle {
+    in property <string> page: "lit";
+    in property <bool> compact: false;
+    in property <bool> show-tabs: true;
+    in property <bool> show-thumb: false;
+    in property <bool> show-status: true;
+
+    height: root.compact ? 62px : 78px;
+    background: transparent;
+
+    HorizontalBox {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: 0px;
+        spacing: 16px;
+        cross-axis-alignment: center;
+
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: Lab.kicker(root.page);
+                color: Lab.violet;
+                font-size: root.compact ? 8px : 9px;
+                font-weight: 800;
+                letter-spacing: 1.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: Lab.title(root.page);
+                color: Lab.text;
+                font-size: root.compact ? 18px : 22px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if !root.compact : Text {
+                text: Lab.description(root.page);
+                color: Lab.muted;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if root.show-tabs && root.page != "none" : Tabs {
+            page: root.page;
+            compact: root.compact;
+        }
+        if root.show-thumb : DeviceThumb {
+            page: root.page;
+        }
+        if root.show-status : StatusMark {
+            ok: root.page != "none";
+            label: Lab.state-label(root.page);
+            dense: root.compact;
+        }
+    }
+}
+
+component DeviceCard inherits Rectangle {
+    in property <string> label: "SENSEI 310";
+    in property <string> detail: "CONNECTED · USB";
+    in property <string> glyph: "M";
+    in property <bool> selected: false;
+    in property <bool> connected: true;
+    in property <bool> dense: false;
+
+    height: root.dense ? 54px : 62px;
+    border-radius: Lab.radius-control;
+    background: root.selected ? Lab.surface-selected
+        : root.connected ? Lab.surface-raised
+        : #ffffff03;
+    border-width: 1px;
+    border-color: root.selected ? Lab.border-hot : Lab.border;
+
+    HorizontalBox {
+        padding: 9px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: root.dense ? 34px : 38px;
+            height: root.dense ? 34px : 38px;
+            border-radius: Lab.radius-control;
+            background: root.selected ? Lab.violet-soft : Lab.surface-key;
+            border-width: 1px;
+            border-color: root.selected ? Lab.violet-line : Lab.border;
+            Text {
+                text: root.glyph;
+                color: root.selected ? Lab.violet : Lab.muted;
+                font-size: root.dense ? 14px : 16px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            Text {
+                text: root.label;
+                color: root.selected ? Lab.violet : Lab.muted;
+                font-size: root.dense ? 10px : 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.selected ? "SELECTED" : root.detail;
+                color: root.selected ? Lab.violet
+                    : root.connected ? Lab.lime : Lab.dim;
+                font-size: 8px;
+                font-weight: 800;
+                letter-spacing: 0.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: "›";
+            color: root.selected ? Lab.violet : Lab.faint;
+            font-size: 14px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Sidebar inherits Rectangle {
+    in property <string> page: "lit";
+    in property <string> tag: "";
+    background: @linear-gradient(180deg, #0e131a 0%, #0b0f15 58%, #080b10 100%);
+
+    // Chassis seam between the rail and the work area.
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Lab.border-soft;
+    }
+
+    VerticalBox {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: 16px;
+        spacing: 12px;
+        alignment: start;
+
+        HorizontalBox {
+            height: 36px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 9px;
+                background: Lab.violet-soft;
+                border-width: 1px;
+                border-color: Lab.violet-line;
+                Text {
+                    text: "P";
+                    color: Lab.violet;
+                    font-size: 15px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalBox {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text {
+                    text: "PERIFERAL";
+                    color: Lab.text;
+                    font-size: 13px;
+                    font-weight: 800;
+                    letter-spacing: 2px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "CONFIGURATOR";
+                    color: Lab.dim;
+                    font-size: 7px;
+                    font-weight: 800;
+                    letter-spacing: 1.8px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        SectionLabel { label: "DEVICES"; }
+
+        DeviceCard {
+            label: "SENSEI 310";
+            detail: root.page == "none" ? "NOT CONNECTED" : "CONNECTED · USB";
+            glyph: "M";
+            selected: !Lab.is-keyboard(root.page) && root.page != "none";
+            connected: root.page != "none";
+        }
+        DeviceCard {
+            label: "K95 RGB PLATINUM";
+            detail: root.page == "none" ? "NOT CONNECTED" : "CONNECTED · USB";
+            glyph: "K";
+            selected: Lab.is-keyboard(root.page);
+            connected: root.page != "none";
+        }
+
+        SectionLabel { label: "PROFILE"; }
+
+        Panel {
+            VerticalBox {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalBox {
+                    height: 20px;
+                    spacing: 8px;
+                    SectionLabel { label: "LOADED"; height: 20px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: "⋯";
+                        color: Lab.dim;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                }
+                Well {
+                    height: 32px;
+                    HorizontalBox {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: Lab.profile-name(root.page);
+                            color: root.page == "none" ? Lab.dim : Lab.text;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalBox {
+                    spacing: 8px;
+                    GameButton {
+                        label: "LOAD";
+                        ghost: true;
+                        stretch: true;
+                        btn-width: 0px;
+                        btn-height: 28px;
+                        text-size: 9px;
+                        enabled: root.page != "none";
+                    }
+                    GameButton {
+                        label: "SAVE";
+                        ghost: true;
+                        stretch: true;
+                        btn-width: 0px;
+                        btn-height: 28px;
+                        text-size: 9px;
+                        enabled: root.page != "none";
+                    }
+                }
+            }
+        }
+
+    }
+
+    LabTag {
+        x: 16px;
+        y: parent.height - 76px;
+        width: parent.width - 32px;
+        tag: root.tag;
+    }
+    Text {
+        x: 16px;
+        y: parent.height - 26px;
+        width: parent.width - 32px;
+        height: 12px;
+        text: "LAYOUT LAB · STATIC";
+        color: Lab.faint;
+        font-size: 7px;
+        font-weight: 800;
+        letter-spacing: 1.4px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component ActionBar inherits Rectangle {
+    in property <string> page: "lit";
+
+    // 1px seam + the pinned 66px bar, exactly the app's action-bar height.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 1px;
+        background: Lab.border-soft;
+    }
+    Rectangle {
+        x: 0;
+        y: 1px;
+        width: parent.width;
+        height: parent.height - 1px;
+        background: Lab.surface-bar;
+    }
+    HorizontalBox {
+        x: 0;
+        y: 1px;
+        width: parent.width;
+        height: parent.height - 1px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+
+        StatusMark {
+            ok: root.page != "none";
+            label: root.page == "none" ? "0 DEVICES" : "READY";
+            dense: true;
+        }
+        Text {
+            text: Lab.device-name(root.page) + " · " + Lab.primary-label(root.page);
+            color: Lab.dim;
+            font-size: 8px;
+            font-weight: 800;
+            letter-spacing: 0.8px;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+
+        if root.page == "lit" || root.page == "dpi" || root.page == "btn" : GameButton {
+            label: "UNDO";
+            ghost: true;
+            btn-width: 78px;
+            btn-height: 34px;
+            text-size: 9px;
+        }
+        if root.page == "lit" || root.page == "dpi" || root.page == "btn" : GameButton {
+            label: "SAVE TO MOUSE…";
+            ghost: true;
+            btn-width: 150px;
+            btn-height: 34px;
+            text-size: 9px;
+        }
+        if root.page == "bind" : GameButton {
+            label: "REFRESH BINDING";
+            ghost: true;
+            btn-width: 132px;
+            btn-height: 34px;
+            text-size: 9px;
+        }
+        if root.page == "bind" : GameButton {
+            label: "CLEAR KEYBIND";
+            ghost: true;
+            btn-width: 122px;
+            btn-height: 34px;
+            text-size: 9px;
+        }
+        if root.page == "kbl" : GameButton {
+            label: "UNDO";
+            ghost: true;
+            btn-width: 78px;
+            btn-height: 34px;
+            text-size: 9px;
+        }
+        if root.page == "kbl" : GameButton {
+            label: "EXIT SOFTWARE LIGHTING";
+            ghost: true;
+            btn-width: 184px;
+            btn-height: 34px;
+            text-size: 8px;
+        }
+        if root.page == "none" : GameButton {
+            label: "OPEN DIAGNOSTICS";
+            ghost: true;
+            btn-width: 146px;
+            btn-height: 34px;
+            text-size: 9px;
+        }
+        GameButton {
+            label: Lab.apply-label(root.page);
+            primary: true;
+            btn-width: root.page == "bind" ? 150px : 156px;
+            btn-height: 34px;
+            text-size: 9px;
+        }
+    }
+}
+
+// ── page content ──────────────────────────────────────────────────────────
+// One component owns every page's real labels and values. Layouts choose a
+// region (primary / saved / actions / device) and the density; they never
+// restate page content, so adding a page or changing a value is one edit.
+
+component PresetTile inherits Rectangle {
+    in property <string> value: "800";
+    in property <string> label: "DPI";
+    in property <bool> active: false;
+    in property <bool> dense: false;
+
+    height: root.dense ? 38px : 44px;
+    horizontal-stretch: 1;
+    border-radius: Lab.radius-well;
+    background: root.active ? Lab.surface-selected : Lab.surface-well;
+    border-width: 1px;
+    border-color: root.active ? Lab.violet-line : Lab.border;
+
+    Text {
+        x: 9px;
+        y: 3px;
+        width: max(parent.width - 18px, 0px);
+        height: parent.height - 12px;
+        text: root.value;
+        color: root.active ? Lab.text : Lab.muted;
+        font-size: root.dense ? 12px : 14px;
+        font-weight: 700;
+        font-family: "Menlo";
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 9px;
+        y: parent.height - 14px;
+        width: max(parent.width - 18px, 0px);
+        height: 11px;
+        text: root.label;
+        color: root.active ? Lab.violet : Lab.dim;
+        font-size: 7px;
+        font-weight: 800;
+        letter-spacing: 0.8px;
+        vertical-alignment: center;
+    }
+    if root.active : Rectangle {
+        x: parent.width - 12px;
+        y: 6px;
+        width: 5px;
+        height: 5px;
+        border-radius: 3px;
+        background: Lab.lime;
+    }
+}
+
+component ButtonRow inherits Rectangle {
+    in property <string> label: "LEFT CLICK";
+    in property <string> binding: "PRIMARY";
+    in property <bool> selected: false;
+    in property <bool> dense: false;
+
+    height: root.dense ? 26px : 30px;
+    border-radius: 7px;
+    background: root.selected ? Lab.violet-soft : transparent;
+    border-width: 1px;
+    border-color: root.selected ? Lab.violet-line : Lab.border-soft;
+
+    HorizontalBox {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 8px;
+        Text {
+            text: root.label;
+            horizontal-stretch: 1;
+            color: root.selected ? Lab.violet : Lab.text;
+            font-size: root.dense ? 8px : 9px;
+            font-weight: 800;
+            letter-spacing: 0.4px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.binding;
+            color: root.selected ? Lab.ice : Lab.dim;
+            font-size: root.dense ? 7px : 8px;
+            font-family: "Menlo";
+            vertical-alignment: center;
+        }
+    }
+}
+
+component PrimaryLit inherits VerticalBox {
+    in property <bool> wide: false;
+    in property <bool> dense: false;
+    spacing: root.dense ? 8px : 11px;
+    padding: 0px;
+    alignment: start;
+
+    if root.wide : HorizontalBox {
+        spacing: 24px;
+        vertical-stretch: 1;
+        VerticalBox {
+            width: 260px;
+            spacing: 10px;
+            alignment: start;
+            HorizontalBox {
+                height: 48px;
+                spacing: 12px;
+                VerticalBox {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "LOGO"; color: Lab.text; font-size: 22px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "#FF0000 · SENSEI 310"; color: Lab.dim; font-size: 9px; font-family: "Menlo"; vertical-alignment: center; }
+                }
+                Rectangle {
+                    width: 46px; height: 46px; border-radius: Lab.radius-control;
+                    background: #ff0000; border-width: 1px; border-color: #ffffff4d;
+                }
+            }
+            HorizontalBox {
+                spacing: 8px;
+                Chip { label: "LOGO"; active: true; chip-width: 64px; }
+                Chip { label: "WHEEL"; chip-width: 68px; }
+            }
+            Well {
+                height: 38px;
+                HorizontalBox {
+                    padding-left: 12px; padding-right: 12px;
+                    Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: 11px; font-family: "Menlo"; vertical-alignment: center; }
+                }
+            }
+        }
+        VerticalBox {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            alignment: center;
+            LabSlider { label: "R"; value: 255; tint: #ff6b74; }
+            LabSlider { label: "G"; value: 0; tint: Lab.lime; }
+            LabSlider { label: "B"; value: 0; tint: Lab.ice; }
+            ToggleRow { label: "LIGHTING ENABLED"; checked: true; }
+        }
+    }
+    if !root.wide : HorizontalBox {
+        height: root.dense ? 38px : 44px;
+        spacing: 10px;
+        VerticalBox {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text { text: "LOGO"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+            Text { text: "#FF0000 · SENSEI 310"; color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; overflow: elide; }
+        }
+        Rectangle {
+            width: root.dense ? 36px : 42px; height: root.dense ? 36px : 42px; border-radius: Lab.radius-control;
+            background: #ff0000; border-width: 1px; border-color: #ffffff4d;
+        }
+    }
+    if !root.wide : Well {
+        height: root.dense ? 32px : 36px;
+        HorizontalBox {
+            padding-left: 12px; padding-right: 12px;
+            Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: root.dense ? 9px : 11px; font-family: "Menlo"; vertical-alignment: center; }
+        }
+    }
+    if !root.wide : HorizontalBox {
+        spacing: 8px;
+        Chip { label: "LOGO"; active: true; dense: root.dense; chip-width: root.dense ? 52px : 64px; }
+        Chip { label: "WHEEL"; dense: root.dense; chip-width: root.dense ? 56px : 68px; }
+    }
+    if !root.wide : LabSlider { label: "R"; value: 255; tint: #ff6b74; dense: root.dense; }
+    if !root.wide : LabSlider { label: "G"; value: 0; tint: Lab.lime; dense: root.dense; }
+    if !root.wide : LabSlider { label: "B"; value: 0; tint: Lab.ice; dense: root.dense; }
+    if !root.wide : ToggleRow { label: "LIGHTING ENABLED"; checked: true; dense: root.dense; }
+}
+
+component PrimaryDpi inherits VerticalBox {
+    in property <bool> wide: false;
+    in property <bool> dense: false;
+    spacing: root.dense ? 8px : 11px;
+    padding: 0px;
+    alignment: start;
+
+    HorizontalBox {
+        height: root.dense ? 42px : 50px;
+        spacing: 8px;
+        cross-axis-alignment: end;
+        Text { text: "800"; color: Lab.text; font-size: root.dense ? 28px : 36px; font-weight: 700; font-family: "Menlo"; vertical-alignment: bottom; }
+        Text { text: "DPI"; color: Lab.violet; font-size: 11px; font-weight: 800; letter-spacing: 1px; vertical-alignment: bottom; }
+        Rectangle { horizontal-stretch: 1; }
+        Chip { label: "PRESET 1 · ACTIVE"; active: true; tint: Lab.lime; dense: root.dense; chip-width: root.dense ? 112px : 128px; }
+    }
+    Well {
+        height: root.dense ? 30px : 34px;
+        HorizontalBox {
+            padding-left: 12px; padding-right: 12px;
+            Text { text: "X 800   Y 800   ·   1000 HZ"; color: Lab.ice; font-size: root.dense ? 8px : 10px; font-family: "Menlo"; vertical-alignment: center; }
+        }
+    }
+    HorizontalBox {
+        spacing: 8px;
+        PresetTile { value: "800"; label: "STAGE 1"; active: true; dense: root.dense; }
+        PresetTile { value: "1600"; label: "STAGE 2"; dense: root.dense; }
+        PresetTile { value: "2400"; label: "STAGE 3"; dense: root.dense; }
+        PresetTile { value: "3200"; label: "STAGE 4"; dense: root.dense; }
+    }
+    if !root.dense : Text {
+        text: "Click a preset to stage it, then apply.";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+}
+
+component PrimaryBtn inherits VerticalBox {
+    in property <bool> wide: false;
+    in property <bool> dense: false;
+    spacing: root.dense ? 7px : 10px;
+    padding: 0px;
+    alignment: start;
+
+    if root.wide : HorizontalBox {
+        spacing: 24px;
+        vertical-stretch: 1;
+        VerticalBox {
+            width: 250px;
+            spacing: 10px;
+            HorizontalBox {
+                height: 44px;
+                spacing: 10px;
+                VerticalBox {
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text { text: "LEFT CLICK"; color: Lab.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "BUTTON 1 · PRIMARY"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                }
+                Chip { label: "SELECTED"; active: true; chip-width: 80px; }
+            }
+            Well {
+                height: 44px;
+                HorizontalBox {
+                    padding-left: 12px; padding-right: 12px;
+                    Text { text: "LEFT CLICK"; horizontal-stretch: 1; color: Lab.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: "HOST MAP"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                }
+            }
+            Text { text: "Click any mouse button, then press a key to bind it."; color: Lab.dim; font-size: 8px; wrap: word-wrap; }
+        }
+        VerticalBox {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            ButtonRow { label: "LEFT CLICK"; binding: "PRIMARY"; selected: true; dense: root.dense; }
+            ButtonRow { label: "RIGHT CLICK"; binding: "SECONDARY"; dense: root.dense; }
+            ButtonRow { label: "CPI BUTTON"; binding: "CYCLE DPI"; dense: root.dense; }
+            ButtonRow { label: "BACK"; binding: "BROWSER BACK"; dense: root.dense; }
+            ButtonRow { label: "FORWARD"; binding: "BROWSER FWD"; dense: root.dense; }
+            HorizontalBox {
+                spacing: 8px;
+                GameButton { label: "SET NEW BINDING"; primary: true; stretch: true; btn-width: 0px; btn-height: root.dense ? 28px : 32px; text-size: 8px; }
+                GameButton { label: "CLEAR BINDING"; ghost: true; stretch: true; btn-width: 0px; btn-height: root.dense ? 28px : 32px; text-size: 8px; }
+            }
+        }
+    }
+
+    if !root.wide : VerticalBox {
+        spacing: root.dense ? 7px : 10px;
+        padding: 0px;
+        alignment: start;
+
+        HorizontalBox {
+            height: root.dense ? 38px : 44px;
+            spacing: 10px;
+            VerticalBox {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text { text: "LEFT CLICK"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+                Text { text: "BUTTON 1 · PRIMARY"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+            }
+            Chip { label: "SELECTED"; active: true; dense: root.dense; chip-width: root.dense ? 70px : 80px; }
+        }
+        Well {
+            height: root.dense ? 38px : 44px;
+            HorizontalBox {
+                padding-left: 12px; padding-right: 12px;
+                Text { text: "LEFT CLICK"; horizontal-stretch: 1; color: Lab.text; font-size: root.dense ? 12px : 14px; font-weight: 700; vertical-alignment: center; }
+                Text { text: "HOST MAP"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+            }
+        }
+        ButtonRow { label: "LEFT CLICK"; binding: "PRIMARY"; selected: true; dense: root.dense; }
+        ButtonRow { label: "RIGHT CLICK"; binding: "SECONDARY"; dense: root.dense; }
+        ButtonRow { label: "CPI BUTTON"; binding: "CYCLE DPI"; dense: root.dense; }
+        if !root.dense : ButtonRow { label: "BACK"; binding: "BROWSER BACK"; dense: root.dense; }
+        if !root.dense : ButtonRow { label: "FORWARD"; binding: "BROWSER FWD"; dense: root.dense; }
+        HorizontalBox {
+            spacing: 8px;
+            GameButton { label: "SET NEW BINDING"; primary: true; stretch: true; btn-width: 0px; btn-height: root.dense ? 28px : 32px; text-size: 8px; }
+            GameButton { label: "CLEAR BINDING"; ghost: true; stretch: true; btn-width: 0px; btn-height: root.dense ? 28px : 32px; text-size: 8px; }
+        }
+        if !root.dense : Text {
+            text: "Click any mouse button, then press a key to bind it.";
+            color: Lab.dim;
+            font-size: 8px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component PrimaryBind inherits VerticalBox {
+    in property <bool> wide: false;
+    in property <bool> dense: false;
+    spacing: root.dense ? 8px : 11px;
+    padding: 0px;
+    alignment: start;
+
+    if root.wide : HorizontalBox {
+        spacing: 24px;
+        vertical-stretch: 1;
+        VerticalBox {
+            width: 280px;
+            spacing: 10px;
+            HorizontalBox {
+                height: 44px;
+                spacing: 8px;
+                VerticalBox {
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text { text: "G1"; color: Lab.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "G-KEY 1 · MACRO COLUMN"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+                }
+                Chip { label: "BOUND"; active: true; tint: Lab.lime; chip-width: 64px; }
+            }
+            Text { text: "CURRENT BINDING"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 1px; }
+            Well {
+                height: 48px;
+                HorizontalBox {
+                    padding-left: 12px; padding-right: 12px;
+                    Text { text: "F13"; horizontal-stretch: 1; color: Lab.text; font-size: 20px; font-weight: 700; font-family: "Menlo"; vertical-alignment: center; }
+                    Text { text: "KEYBOARD"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                }
+            }
+        }
+        VerticalBox {
+            horizontal-stretch: 1;
+            spacing: 10px;
+            alignment: center;
+            HorizontalBox {
+                spacing: 6px;
+                Chip { label: "G1"; active: true; }
+                Chip { label: "G2"; }
+                Chip { label: "G3"; }
+                Chip { label: "G4"; }
+                Chip { label: "G5"; }
+                Chip { label: "G6"; }
+            }
+            HorizontalBox {
+                spacing: 8px;
+                GameButton { label: "SET NEW KEYBIND"; primary: true; stretch: true; btn-width: 0px; btn-height: 32px; text-size: 8px; }
+                GameButton { label: "CLEAR KEYBIND"; ghost: true; stretch: true; btn-width: 0px; btn-height: 32px; text-size: 8px; }
+            }
+            Text { text: "Press a key to rebind · Esc cancels."; color: Lab.dim; font-size: 8px; }
+        }
+    }
+
+    if !root.wide : VerticalBox {
+        spacing: root.dense ? 8px : 11px;
+        padding: 0px;
+        alignment: start;
+
+        HorizontalBox {
+            height: root.dense ? 38px : 44px;
+            spacing: 8px;
+            VerticalBox {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text { text: "G1"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+                Text { text: "G-KEY 1 · MACRO COLUMN"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+            }
+            Chip { label: "BOUND"; active: true; tint: Lab.lime; dense: root.dense; chip-width: root.dense ? 56px : 64px; }
+        }
+        Text { text: "CURRENT BINDING"; color: Lab.dim; font-size: 8px; font-weight: 800; letter-spacing: 1px; }
+        Well {
+            height: root.dense ? 40px : 48px;
+            HorizontalBox {
+                padding-left: 12px; padding-right: 12px;
+                Text { text: "F13"; horizontal-stretch: 1; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 700; font-family: "Menlo"; vertical-alignment: center; }
+                Text { text: "KEYBOARD"; color: Lab.ice; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+            }
+        }
+        HorizontalBox {
+            spacing: 6px;
+            Chip { label: "G1"; active: true; dense: root.dense; }
+            Chip { label: "G2"; dense: root.dense; }
+            Chip { label: "G3"; dense: root.dense; }
+            Chip { label: "G4"; dense: root.dense; }
+            Chip { label: "G5"; dense: root.dense; }
+            Chip { label: "G6"; dense: root.dense; }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            GameButton { label: "SET NEW KEYBIND"; primary: true; stretch: true; btn-width: 0px; btn-height: root.dense ? 28px : 32px; text-size: 8px; }
+            GameButton { label: "CLEAR KEYBIND"; ghost: true; stretch: true; btn-width: 0px; btn-height: root.dense ? 28px : 32px; text-size: 8px; }
+        }
+        if !root.dense : Text {
+            text: "Press a key to rebind · Esc cancels.";
+            color: Lab.dim;
+            font-size: 8px;
+        }
+    }
+}
+
+component PrimaryKbl inherits VerticalBox {
+    in property <bool> wide: false;
+    in property <bool> dense: false;
+    spacing: root.dense ? 8px : 11px;
+    padding: 0px;
+    alignment: start;
+
+    if root.wide : HorizontalBox {
+        spacing: 24px;
+        vertical-stretch: 1;
+        VerticalBox {
+            width: 280px;
+            spacing: 10px;
+            HorizontalBox {
+                height: 48px;
+                spacing: 10px;
+                VerticalBox {
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text { text: "ALL KEYS"; color: Lab.text; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: "#FF0000 · 104 KEYS"; color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                }
+                Rectangle {
+                    width: 42px; height: 42px; border-radius: Lab.radius-control;
+                    background: #ff0000; border-width: 1px; border-color: #ffffff4d;
+                }
+            }
+            Well {
+                height: 34px;
+                HorizontalBox {
+                    padding-left: 12px; padding-right: 12px;
+                    Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: 10px; font-family: "Menlo"; vertical-alignment: center; }
+                }
+            }
+            HorizontalBox {
+                spacing: 8px;
+                Chip { label: "ALL KEYS"; active: true; chip-width: 72px; }
+                Chip { label: "STATIC"; chip-width: 58px; }
+            }
+        }
+        VerticalBox {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            alignment: center;
+            LabSlider { label: "R"; value: 255; tint: #ff6b74; }
+            LabSlider { label: "G"; value: 0; tint: Lab.lime; }
+            LabSlider { label: "B"; value: 0; tint: Lab.ice; }
+            LabSlider { label: "BRI"; value: 200; tint: Lab.violet; }
+            ToggleRow { label: "SOFTWARE LIGHTING"; checked: true; }
+        }
+    }
+
+    if !root.wide : VerticalBox {
+        spacing: root.dense ? 8px : 11px;
+        padding: 0px;
+        alignment: start;
+
+        HorizontalBox {
+            height: root.dense ? 42px : 48px;
+            spacing: 10px;
+            VerticalBox {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text { text: "ALL KEYS"; color: Lab.text; font-size: root.dense ? 16px : 20px; font-weight: 800; vertical-alignment: center; }
+                Text { text: "#FF0000 · 104 KEYS"; color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+            }
+            Rectangle {
+                width: 42px; height: 42px; border-radius: Lab.radius-control;
+                background: #ff0000; border-width: 1px; border-color: #ffffff4d;
+            }
+        }
+        Well {
+            height: root.dense ? 30px : 34px;
+            HorizontalBox {
+                padding-left: 12px; padding-right: 12px;
+                Text { text: "R 255   G 0   B 0"; color: Lab.ice; font-size: root.dense ? 8px : 10px; font-family: "Menlo"; vertical-alignment: center; }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            Chip { label: "ALL KEYS"; active: true; dense: root.dense; chip-width: root.dense ? 62px : 72px; }
+            Chip { label: "STATIC"; dense: root.dense; chip-width: root.dense ? 50px : 58px; }
+        }
+        LabSlider { label: "R"; value: 255; tint: #ff6b74; dense: root.dense; }
+        LabSlider { label: "G"; value: 0; tint: Lab.lime; dense: root.dense; }
+        LabSlider { label: "B"; value: 0; tint: Lab.ice; dense: root.dense; }
+        if !root.dense : LabSlider { label: "BRI"; value: 200; tint: Lab.violet; }
+        ToggleRow { label: "SOFTWARE LIGHTING"; checked: true; dense: root.dense; }
+    }
+}
+
+component PrimaryNone inherits VerticalBox {
+    in property <bool> wide: false;
+    in property <bool> dense: false;
+    spacing: root.dense ? 10px : 14px;
+    padding: 0px;
+    alignment: start;
+
+    HorizontalBox {
+        height: 26px;
+        spacing: 8px;
+        Rectangle { width: 7px; height: 7px; border-radius: 4px; background: Lab.amber; }
+        Text { text: "NO DEVICE CONNECTED"; color: Lab.text; font-size: root.dense ? 12px : 14px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+    }
+    Text {
+        text: "Connect a Sensei 310 or K95 RGB Platinum over USB. The device list updates automatically; no driver install is required.";
+        color: Lab.muted;
+        font-size: root.dense ? 8px : 9px;
+        wrap: word-wrap;
+    }
+    HorizontalBox {
+        spacing: 8px;
+        GameButton { label: "SCAN FOR DEVICES"; primary: true; stretch: true; btn-width: 0px; btn-height: 32px; text-size: 8px; }
+        GameButton { label: "OPEN DIAGNOSTICS"; ghost: true; stretch: true; btn-width: 0px; btn-height: 32px; text-size: 8px; }
+    }
+    Hairline {}
+    ButtonRow { label: "SENSEI 310"; binding: "SUPPORTED"; dense: root.dense; }
+    ButtonRow { label: "K95 RGB PLATINUM"; binding: "SUPPORTED"; dense: root.dense; }
+    if !root.dense : Text {
+        text: "Both devices are handled by one HIDAPI context. Ambiguous collections stay read-only.";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+}
+
+component RowKV inherits HorizontalBox {
+    in property <string> key: "USB";
+    in property <string> value: "0x1038:0x1722";
+    in property <bool> accent: false;
+    in property <bool> dense: false;
+
+    height: root.dense ? 18px : 21px;
+    padding: 0px;
+    spacing: 8px;
+
+    Text {
+        text: root.key;
+        color: Lab.dim;
+        font-size: root.dense ? 7px : 8px;
+        font-weight: 800;
+        letter-spacing: 0.8px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        text: root.value;
+        horizontal-stretch: 1;
+        color: root.accent ? Lab.ice : Lab.muted;
+        font-size: root.dense ? 7px : 8px;
+        font-family: "Menlo";
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component PrimaryBlock inherits VerticalBox {
+    in property <string> page: "lit";
+    in property <bool> wide: false;
+    in property <bool> dense: false;
+    in property <bool> extra: false;
+    in property <bool> first: true;
+    spacing: root.dense ? 8px : 12px;
+    padding: 0px;
+    alignment: start;
+
+    if !root.first : Hairline {}
+
+    HorizontalBox {
+        height: root.dense ? 12px : 14px;
+        spacing: 8px;
+        SectionLabel { label: Lab.primary-label(root.page); dense: root.dense; }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.page == "none" ? "0 CONNECTED"
+                : root.page == "dpi" ? "4 PRESETS"
+                : root.page == "btn" ? "9 BUTTONS"
+                : root.page == "bind" ? "6 G-KEYS"
+                : root.page == "kbl" ? "SOFTWARE"
+                : "1 LIGHT";
+            color: Lab.dim;
+            font-size: 7px;
+            font-weight: 800;
+            letter-spacing: 0.8px;
+            vertical-alignment: center;
+        }
+    }
+    if root.page == "lit" : PrimaryLit { wide: root.wide; dense: root.dense; }
+    if root.page == "dpi" : PrimaryDpi { wide: root.wide; dense: root.dense; }
+    if root.page == "btn" : PrimaryBtn { wide: root.wide; dense: root.dense; }
+    if root.page == "bind" : PrimaryBind { wide: root.wide; dense: root.dense; }
+    if root.page == "kbl" : PrimaryKbl { wide: root.wide; dense: root.dense; }
+    if root.page == "none" : PrimaryNone { wide: root.wide; dense: root.dense; }
+    if root.extra : Hairline {}
+    if root.extra : RowKV { key: "PROFILE"; value: Lab.profile-name(root.page); dense: root.dense; }
+    if root.extra : RowKV { key: "LAST APPLY"; value: "2S AGO"; dense: root.dense; }
+    if root.extra : RowKV { key: "STATUS"; value: root.page == "none" ? "0 CONNECTED" : "READY"; accent: true; dense: root.dense; }
+    if root.extra : RowKV { key: "SESSION"; value: root.page == "none" ? "WAITING" : "ACTIVE"; dense: root.dense; }
+}
+
+component PaletteBlock inherits VerticalBox {
+    in property <string> page: "lit";
+    in property <bool> first: true;
+    in property <bool> horizontal: false;
+    in property <bool> strip: false;
+    in property <bool> dense: false;
+    in property <bool> extra: false;
+    spacing: root.dense ? 7px : 10px;
+    padding: 0px;
+    alignment: start;
+
+    if !root.first : Hairline {}
+
+    HorizontalBox {
+        height: root.dense ? 12px : 14px;
+        spacing: 8px;
+        SectionLabel { label: Lab.palette-label(root.page); dense: root.dense; }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.page == "lit" || root.page == "kbl" ? "6/10"
+                : root.page == "dpi" ? "4 SAVED"
+                : root.page == "btn" ? "9 MAPPED"
+                : root.page == "bind" ? "6 G-KEYS"
+                : "2 SUPPORTED";
+            color: Lab.dim;
+            font-size: 7px;
+            font-weight: 800;
+            letter-spacing: 0.7px;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.page == "lit" || root.page == "kbl" : HorizontalBox {
+        height: 30px;
+        spacing: 6px;
+        for i in 6 : Swatch {
+            swatch: Lab.swatches[i];
+            selected: i == 0;
+        }
+        Swatch { add: true; }
+    }
+    if root.page == "lit" || root.page == "kbl" : Text {
+        visible: !root.horizontal;
+        text: "Click a swatch to stage it · + saves the current colour.";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+
+    // One-row strip for the focus-card footer. It keeps every page on the
+    // same footer height instead of stacking preset or map rows.
+    if root.strip && root.page == "dpi" : HorizontalBox {
+        height: 44px;
+        spacing: 8px;
+        PresetTile { value: "800"; label: "STAGE 1"; active: true; }
+        PresetTile { value: "1600"; label: "STAGE 2"; }
+        PresetTile { value: "2400"; label: "STAGE 3"; }
+        PresetTile { value: "3200"; label: "STAGE 4"; }
+    }
+    if root.strip && root.page == "btn" : HorizontalBox {
+        height: 28px;
+        spacing: 6px;
+        Chip { label: "LEFT"; active: true; chip-width: 82px; }
+        Chip { label: "RIGHT"; chip-width: 82px; }
+        Chip { label: "CPI"; chip-width: 56px; }
+        Chip { label: "BACK"; chip-width: 68px; }
+        Chip { label: "FWD"; chip-width: 56px; }
+    }
+    if root.strip && root.page == "bind" : HorizontalBox {
+        height: 28px;
+        spacing: 4px;
+        Chip { label: "G1"; active: true; chip-width: 40px; }
+        Chip { label: "G2"; chip-width: 40px; }
+        Chip { label: "G3"; chip-width: 40px; }
+        Chip { label: "G4"; chip-width: 40px; }
+        Chip { label: "G5"; chip-width: 40px; }
+        Chip { label: "G6"; chip-width: 40px; }
+        Chip { label: "F13"; chip-width: 52px; }
+    }
+    if root.strip && root.page == "none" : HorizontalBox {
+        height: 28px;
+        spacing: 6px;
+        Chip { label: "SENSEI 310"; chip-width: 132px; }
+        Chip { label: "K95 RGB PLATINUM"; chip-width: 160px; }
+    }
+    if root.page == "dpi" && !root.strip : HorizontalBox {
+        spacing: 8px;
+        PresetTile { value: "800"; label: "STAGE 1"; active: true; dense: true; }
+        PresetTile { value: "1600"; label: "STAGE 2"; dense: true; }
+    }
+    if root.page == "dpi" && !root.strip : HorizontalBox {
+        spacing: 8px;
+        PresetTile { value: "2400"; label: "STAGE 3"; dense: true; }
+        PresetTile { value: "3200"; label: "STAGE 4"; dense: true; }
+    }
+
+    if root.page == "btn" && !root.strip : ButtonRow { label: "LEFT CLICK"; binding: "PRIMARY"; selected: true; dense: true; }
+    if root.page == "btn" && !root.strip : ButtonRow { label: "RIGHT CLICK"; binding: "SECONDARY"; dense: true; }
+    if root.page == "btn" && !root.strip : ButtonRow { label: "MIDDLE CLICK"; binding: "MIDDLE"; dense: true; }
+    if root.page == "btn" && !root.strip : ButtonRow { label: "BACK"; binding: "BROWSER BACK"; dense: true; }
+    if root.page == "btn" && !root.strip : ButtonRow { label: "FORWARD"; binding: "BROWSER FWD"; dense: true; }
+
+    if root.page == "bind" && !root.strip : HorizontalBox {
+        height: 28px;
+        spacing: 5px;
+        Chip { label: "G1"; active: true; dense: true; }
+        Chip { label: "G2"; dense: true; }
+        Chip { label: "G3"; dense: true; }
+        Chip { label: "G4"; dense: true; }
+        Chip { label: "G5"; dense: true; }
+        Chip { label: "G6"; dense: true; }
+    }
+    if root.page == "bind" && !root.strip : HorizontalBox {
+        height: 28px;
+        spacing: 3px;
+        Chip { label: "ESC"; dense: true; chip-width: 38px; }
+        Chip { label: "TAB"; dense: true; chip-width: 38px; }
+        Chip { label: "Q"; dense: true; chip-width: 34px; }
+        Chip { label: "W"; dense: true; chip-width: 34px; }
+        Chip { label: "E"; dense: true; chip-width: 34px; }
+        Chip { label: "R"; dense: true; chip-width: 34px; }
+    }
+    if root.page == "bind" && !root.horizontal : HorizontalBox {
+        height: 28px;
+        spacing: 3px;
+        Chip { label: "A"; dense: true; chip-width: 34px; }
+        Chip { label: "S"; dense: true; chip-width: 34px; }
+        Chip { label: "D"; dense: true; chip-width: 34px; }
+        Chip { label: "F"; dense: true; chip-width: 34px; }
+        Chip { label: "G"; dense: true; chip-width: 34px; }
+        Chip { label: "H"; dense: true; chip-width: 34px; }
+    }
+    if root.page == "bind" && !root.horizontal : HorizontalBox {
+        height: 28px;
+        spacing: 3px;
+        Chip { label: "Z"; dense: true; chip-width: 34px; }
+        Chip { label: "X"; dense: true; chip-width: 34px; }
+        Chip { label: "C"; dense: true; chip-width: 34px; }
+        Chip { label: "V"; dense: true; chip-width: 34px; }
+        Chip { label: "B"; dense: true; chip-width: 34px; }
+        Chip { label: "N"; dense: true; chip-width: 34px; }
+    }
+    if root.page == "bind" && !root.horizontal : HorizontalBox {
+        height: 28px;
+        spacing: 3px;
+        Chip { label: "1"; dense: true; chip-width: 34px; }
+        Chip { label: "2"; dense: true; chip-width: 34px; }
+        Chip { label: "3"; dense: true; chip-width: 34px; }
+        Chip { label: "4"; dense: true; chip-width: 34px; }
+        Chip { label: "5"; dense: true; chip-width: 34px; }
+        Chip { label: "6"; dense: true; chip-width: 34px; }
+    }
+    if root.page == "bind" : Text {
+        visible: !root.horizontal;
+        text: "G1 is selected · current binding F13 (keyboard).";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+
+    if root.page == "none" && !root.strip : ButtonRow { label: "SENSEI 310"; binding: "SUPPORTED"; dense: true; }
+    if root.page == "none" && !root.strip : ButtonRow { label: "K95 RGB PLATINUM"; binding: "SUPPORTED"; dense: true; }
+    if root.page == "none" : Text {
+        visible: !root.horizontal;
+        text: "Both devices stay read-only until one is selected.";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+    if root.extra : Hairline {}
+    if root.extra : RowKV { key: "SAVED"; value: root.page == "lit" || root.page == "kbl" ? "6 COLOURS" : root.page == "dpi" ? "4 PRESETS" : root.page == "btn" ? "9 MAPPED" : root.page == "bind" ? "6 G-KEYS" : "2 MODELS"; dense: root.dense; }
+    if root.extra : RowKV { key: "LAST PICK"; value: "#FF0000"; accent: true; dense: root.dense; }
+    if root.extra : RowKV { key: "SLOTS"; value: root.page == "lit" || root.page == "kbl" ? "6/10" : "—"; dense: root.dense; }
+    if root.extra : RowKV { key: "SYNC"; value: "LOCAL"; dense: root.dense; }
+}
+
+component ActionsBlock inherits VerticalBox {
+    in property <string> page: "lit";
+    in property <bool> first: true;
+    in property <bool> dense: false;
+    in property <bool> extra: false;
+    spacing: root.dense ? 7px : 10px;
+    padding: 0px;
+    alignment: start;
+
+    if !root.first : Hairline {}
+
+    HorizontalBox {
+        height: root.dense ? 12px : 14px;
+        spacing: 8px;
+        SectionLabel { label: Lab.actions-label(root.page); dense: root.dense; }
+        Rectangle { horizontal-stretch: 1; }
+        if root.page == "bind" || root.page == "kbl" : HorizontalBox {
+            height: 12px;
+            spacing: 5px;
+            cross-axis-alignment: center;
+            Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Lab.lime; }
+            Text { text: "ACTIVE"; color: Lab.lime; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+        }
+    }
+
+    if root.page == "lit" : RowKV { key: "TARGET"; value: "LOGO"; accent: true; dense: root.dense; }
+    if root.page == "lit" : RowKV { key: "STAGED"; value: "#FF0000"; dense: root.dense; }
+    if root.page == "lit" : RowKV { key: "STATE"; value: "DIRTY"; dense: root.dense; }
+    if root.page == "lit" : HorizontalBox {
+        spacing: 8px;
+        GameButton { label: "UNDO"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+        GameButton { label: "RESET COLOUR"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+    }
+
+    if root.page == "dpi" : RowKV { key: "POLLING"; value: "1000 HZ"; accent: true; dense: root.dense; }
+    if root.page == "dpi" : RowKV { key: "ACTIVE"; value: "STAGE 1 · 800"; dense: root.dense; }
+    if root.page == "dpi" : RowKV { key: "STAGED"; value: "800"; dense: root.dense; }
+    if root.page == "dpi" : HorizontalBox {
+        spacing: 8px;
+        GameButton { label: "SET ACTIVE"; primary: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+        GameButton { label: "RESET DPI"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+    }
+
+    if root.page == "btn" : RowKV { key: "HOST MAP"; value: "YES"; accent: true; dense: root.dense; }
+    if root.page == "btn" : RowKV { key: "FIRMWARE"; value: "NO"; dense: root.dense; }
+    if root.page == "btn" : RowKV { key: "CHANGED"; value: "NONE"; dense: root.dense; }
+    if root.page == "btn" : GameButton { label: "RESTORE DEFAULTS"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+    if root.page == "btn" : Text {
+        text: "Mouse-button bindings are written to the host, not the mouse firmware.";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+
+    if root.page == "bind" : RowKV { key: "STATE"; value: "REMAP ACTIVE"; accent: true; dense: root.dense; }
+    if root.page == "bind" : RowKV { key: "BOUND"; value: "G1 → F13"; dense: root.dense; }
+    if root.page == "bind" : RowKV { key: "PERMISSION"; value: "ACCESSIBILITY OK"; dense: root.dense; }
+    if root.page == "bind" : HorizontalBox {
+        spacing: 8px;
+        GameButton { label: "SET G-KEYS"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+        GameButton { label: "STOP"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+    }
+    if root.page == "bind" : Text {
+        text: "The supervisor posts the bound keys while the app owns the HID service.";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+
+    if root.page == "kbl" : RowKV { key: "BRIGHTNESS"; value: "80%"; accent: true; dense: root.dense; }
+    if root.page == "kbl" : RowKV { key: "MODE"; value: "STATIC"; dense: root.dense; }
+    if root.page == "kbl" : GameButton { label: "EXIT SOFTWARE LIGHTING"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+    if root.page == "kbl" : Text {
+        text: "Quitting normally sends the exit sequence; a killed process needs k95-leave or a replug.";
+        color: Lab.dim;
+        font-size: 8px;
+        wrap: word-wrap;
+    }
+
+    if root.page == "none" : RowKV { key: "HIDAPI"; value: "READY"; accent: true; dense: root.dense; }
+    if root.page == "none" : RowKV { key: "DEVICES"; value: "0 FOUND"; dense: root.dense; }
+    if root.page == "none" : RowKV { key: "LAST SCAN"; value: "2S AGO"; dense: root.dense; }
+    if root.page == "none" : GameButton { label: "OPEN SYSTEM REPORT"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+    if root.extra : Hairline {}
+    if root.extra : RowKV { key: "SESSION"; value: "THIS SESSION"; dense: root.dense; }
+    if root.extra : RowKV { key: "DEVICE"; value: Lab.device-name(root.page); dense: root.dense; }
+    if root.extra : RowKV { key: "HOST MAP"; value: root.page == "bind" ? "ACTIVE" : "—"; dense: root.dense; }
+    if root.extra : RowKV { key: "AUDIT"; value: "NO FAILURES"; accent: true; dense: root.dense; }
+}
+
+component InfoBlock inherits VerticalBox {
+    in property <string> page: "lit";
+    in property <bool> first: true;
+    in property <bool> dense: false;
+    spacing: root.dense ? 7px : 10px;
+    padding: 0px;
+    alignment: start;
+
+    if !root.first : Hairline {}
+
+    HorizontalBox {
+        height: root.dense ? 12px : 14px;
+        spacing: 8px;
+        SectionLabel { label: "DEVICE"; dense: root.dense; }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: root.page == "none" ? "OFFLINE" : "SELECTED"; color: Lab.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+    }
+    HorizontalBox {
+        height: root.dense ? 38px : 44px;
+        spacing: 10px;
+        Rectangle {
+            width: root.dense ? 34px : 40px;
+            height: root.dense ? 34px : 40px;
+            border-radius: Lab.radius-control;
+            background: root.page == "none" ? #ffffff04 : Lab.violet-soft;
+            border-width: 1px;
+            border-color: root.page == "none" ? Lab.border : Lab.violet-line;
+            Text {
+                text: root.page == "none" ? "—" : Lab.is-keyboard(root.page) ? "K" : "M";
+                color: root.page == "none" ? Lab.dim : Lab.violet;
+                font-size: 16px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        VerticalBox {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: Lab.device-name(root.page); color: Lab.text; font-size: root.dense ? 10px : 11px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            Text {
+                text: root.page == "none" ? "WAITING FOR USB" : "CONNECTED";
+                color: root.page == "none" ? Lab.amber : Lab.lime;
+                font-size: 8px;
+                font-weight: 800;
+                letter-spacing: 0.7px;
+                vertical-alignment: center;
+            }
+        }
+    }
+    RowKV { key: "USB"; value: Lab.device-usb(root.page); dense: root.dense; }
+    RowKV { key: "PROFILE"; value: Lab.profile-name(root.page); dense: root.dense; }
+    if root.page != "none" : RowKV { key: "CONTROL"; value: Lab.is-keyboard(root.page) ? "0x03 · K95" : "0x04 · SENSEI"; dense: root.dense; }
+    if root.page == "none" : RowKV { key: "SUPPORTED"; value: "2 MODELS"; dense: root.dense; }
+    if root.page == "none" : RowKV { key: "READ ONLY"; value: "UNTIL SELECTED"; dense: root.dense; }
+    if !root.dense : Hairline {}
+    if root.page == "none" : GameButton { label: "RESCAN DEVICES"; primary: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+    if root.page != "none" : GameButton { label: "DEVICE DETAILS"; ghost: true; stretch: true; btn-width: 0px; btn-height: 28px; text-size: 8px; }
+}
+
+component PageContent inherits Rectangle {
+    in property <string> page: "lit";
+    // 0 primary, 1 saved, 2 actions, 3 all three, 4 device info.
+    in property <int> region: 3;
+    in property <bool> compact: false;
+    in property <bool> dense: false;
+    in property <bool> distribute: false;
+    in property <bool> center: false;
+    in property <bool> wide: false;
+    in property <bool> horizontal: false;
+    in property <bool> strip: false;
+    in property <bool> extra: false;
+    in property <length> pad: 18px;
+    in property <length> gap: 14px;
+
+    background: transparent;
+
+    VerticalBox {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: root.pad;
+        spacing: root.gap;
+        alignment: root.distribute ? LayoutAlignment.space-between : root.center ? LayoutAlignment.center : LayoutAlignment.start;
+
+        if root.region == 0 || root.region == 3 : PrimaryBlock {
+            page: root.page;
+            wide: root.wide;
+            dense: root.dense;
+            extra: root.extra;
+            first: root.region != 3;
+        }
+        if root.region == 1 || root.region == 3 : PaletteBlock {
+            page: root.page;
+            horizontal: root.horizontal;
+            strip: root.strip;
+            dense: root.dense;
+            extra: root.extra;
+            first: root.region != 3;
+        }
+        if root.region == 2 || root.region == 3 : ActionsBlock {
+            page: root.page;
+            dense: root.dense;
+            extra: root.extra;
+            first: root.region != 3;
+        }
+        if root.region == 4 : InfoBlock {
+            page: root.page;
+            dense: root.dense;
+            first: true;
+        }
+    }
+}
+
+// ── ten layout systems ────────────────────────────────────────────────────
+// Each fills the work area (window minus the 300px rail and the 67px action
+// bar). The device stage and the shared PageContent move; the page data does
+// not.
+
+component Layout1 inherits Rectangle {
+    in property <string> page: "lit";
+
+    property <length> hero-h: Lab.is-keyboard(root.page) ? 250px : 330px;
+    property <length> cards-h: root.height - 40px - 78px - 28px - root.hero-h;
+
+    VerticalBox {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        padding: 20px; padding-right: 24px; spacing: 14px; alignment: start;
+
+        PageHeaderBar { page: root.page; }
+
+        Panel {
+            height: root.hero-h;
+            DeviceStage {
+                x: 12px; y: 12px;
+                width: parent.width - 24px; height: parent.height - 24px;
+                page: root.page;
+                glyph-width: Lab.is-keyboard(root.page) ? 540px : 200px;
+                glyph-height: Lab.is-keyboard(root.page) ? 178px : 250px;
+                callouts: true; grid: true;
+            }
+        }
+
+        HorizontalBox {
+            height: root.cards-h;
+            spacing: 14px;
+
+            Panel {
+                horizontal-stretch: 1; min-width: 0px;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 0; compact: true; dense: true; pad: 16px; gap: 10px; }
+            }
+            Panel {
+                horizontal-stretch: 1; min-width: 0px;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 1; compact: true; dense: true; pad: 16px; gap: 10px; }
+            }
+            Panel {
+                horizontal-stretch: 1; min-width: 0px;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 2; compact: true; dense: true; pad: 16px; gap: 10px; }
+            }
+        }
+    }
+}
+
+component Layout2 inherits Rectangle {
+    in property <string> page: "lit";
+
+    PageHeaderBar {
+        x: 20px; y: 20px;
+        width: parent.width - 44px;
+        page: root.page;
+    }
+
+    Rectangle {
+        x: 20px; y: 112px;
+        width: parent.width - 44px;
+        height: parent.height - 132px;
+
+        Panel {
+            x: 0; y: 0;
+            width: parent.width - 376px;
+            height: parent.height;
+            DeviceStage {
+                x: 14px; y: 14px;
+                width: parent.width - 28px; height: parent.height - 28px;
+                page: root.page;
+                glyph-width: Lab.is-keyboard(root.page) ? 400px : 260px;
+                glyph-height: Lab.is-keyboard(root.page) ? 150px : 344px;
+                callouts: true; grid: true;
+            }
+        }
+        Panel {
+            x: parent.width - 360px; y: 0;
+            width: 360px; height: parent.height;
+            PageContent {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                page: root.page; region: 3; distribute: true; dense: true;
+                pad: 20px; gap: 18px;
+            }
+        }
+    }
+}
+
+component Layout3 inherits Rectangle {
+    in property <string> page: "lit";
+
+    Rectangle {
+        x: 0; y: 0;
+        width: parent.width - 360px;
+        height: parent.height;
+
+        PageHeaderBar {
+            x: 20px; y: 20px;
+            width: parent.width - 40px;
+            page: root.page; compact: true; show-status: false;
+        }
+        Panel {
+            x: 20px; y: 94px;
+            width: parent.width - 40px;
+            height: parent.height - 114px;
+            DeviceStage {
+                x: 14px; y: 14px;
+                width: parent.width - 28px; height: parent.height - 28px;
+                page: root.page;
+                glyph-width: Lab.is-keyboard(root.page) ? 410px : 280px;
+                glyph-height: Lab.is-keyboard(root.page) ? 160px : 380px;
+                callouts: true; grid: true;
+            }
+        }
+    }
+
+    // The dock is flush to the top and bottom edges of the work area.
+    Rectangle {
+        x: parent.width - 360px; y: 0;
+        width: 360px; height: parent.height;
+        background: @linear-gradient(158deg, #0f141b 0%, #0a0e14 58%, #080b10 100%);
+        border-width: 0px;
+        Rectangle { x: 0; y: 0; width: 1px; height: parent.height; background: Lab.border; }
+        PageContent {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            page: root.page; region: 3; distribute: true; dense: true;
+            pad: 22px; gap: 14px;
+        }
+    }
+}
+
+component Layout4 inherits Rectangle {
+    in property <string> page: "lit";
+
+    property <length> grid-gap: 14px;
+    property <length> cell-w: (root.width - 44px - root.grid-gap) / 2;
+    property <length> cell-h: (self.height - 40px - 72px - root.grid-gap) / 2;
+
+    PageHeaderBar {
+        x: 20px; y: 20px;
+        width: parent.width - 44px;
+        page: root.page; compact: true;
+    }
+
+    Rectangle {
+        x: 20px; y: 92px;
+        width: parent.width - 44px;
+        height: parent.height - 112px;
+
+        Panel {
+            x: 0; y: 0; width: root.cell-w; height: root.cell-h;
+            HorizontalBox {
+                x: 16px; y: 16px;
+                width: parent.width - 32px; height: 14px;
+                spacing: 8px;
+                SectionLabel { label: "PREVIEW"; }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: "LIVE"; color: Lab.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+            }
+            DeviceStage {
+                x: 16px; y: 38px;
+                width: parent.width - 32px;
+                height: parent.height - 54px;
+                page: root.page;
+                glyph-width: Lab.is-keyboard(root.page) ? 340px : 160px;
+                glyph-height: Lab.is-keyboard(root.page) ? 116px : 218px;
+                callouts: true; grid: true; dense: true;
+            }
+        }
+        Panel {
+            x: root.cell-w + root.grid-gap; y: 0; width: root.cell-w; height: root.cell-h;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 0; compact: true; dense: true; pad: 16px; gap: 8px; }
+        }
+        Panel {
+            x: 0; y: root.cell-h + root.grid-gap; width: root.cell-w; height: root.cell-h;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 1; compact: true; dense: true; pad: 16px; gap: 8px; }
+        }
+        Panel {
+            x: root.cell-w + root.grid-gap; y: root.cell-h + root.grid-gap; width: root.cell-w; height: root.cell-h;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 4; compact: true; pad: 16px; gap: 8px; }
+        }
+    }
+}
+
+component Layout5 inherits Rectangle {
+    in property <string> page: "lit";
+
+    property <length> card-w: min(root.width - 92px, 760px);
+    property <length> card-h: min(root.height - 150px, 620px);
+
+    PageHeaderBar {
+        x: 20px; y: 16px;
+        width: parent.width - 44px;
+        page: root.page; compact: true;
+    }
+
+    // A faint outer frame makes the whitespace read as a deliberate mat.
+    Rectangle {
+        x: (root.width - root.card-w) / 2 - 14px;
+        y: 88px + (root.height - 88px - root.card-h) / 2 - 14px;
+        width: root.card-w + 28px;
+        height: root.card-h + 28px;
+        background: transparent;
+        border-width: 1px;
+        border-color: #ffffff08;
+        border-radius: 20px;
+    }
+
+    Panel {
+        x: (root.width - root.card-w) / 2;
+        y: 88px + (root.height - 88px - root.card-h) / 2;
+        width: root.card-w;
+        height: root.card-h;
+        clip: true;
+
+        if !Lab.is-keyboard(root.page) : VerticalBox {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            padding: 24px; padding-bottom: 0px; spacing: 0px;
+
+            HorizontalBox {
+                vertical-stretch: 1;
+                spacing: 24px;
+                Rectangle {
+                    width: 216px;
+                    vertical-stretch: 1;
+                    DeviceStage {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
+                        page: root.page;
+                        glyph-width: 148px; glyph-height: 220px;
+                        callouts: false; grid: false;
+                    }
+                }
+                PageContent {
+                    horizontal-stretch: 1; min-width: 0px;
+                    page: root.page; region: 0; compact: true; center: true;
+                    pad: 0px; gap: 10px;
+                }
+            }
+            Hairline {}
+            PageContent {
+                height: 112px;
+                page: root.page; region: 1; horizontal: true; strip: true; dense: true;
+                pad: 12px; gap: 8px;
+            }
+        }
+
+        if Lab.is-keyboard(root.page) : VerticalBox {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            padding: 22px; spacing: 14px;
+            Rectangle {
+                height: 170px;
+                DeviceStage {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    page: root.page;
+                    glyph-width: 540px; glyph-height: 150px;
+                    callouts: false; grid: false;
+                }
+            }
+            HorizontalBox {
+                vertical-stretch: 1;
+                spacing: 20px;
+                PageContent { horizontal-stretch: 1; min-width: 0px; page: root.page; region: 0; compact: true; dense: true; center: true; pad: 0px; gap: 8px; }
+                PageContent { width: 250px; page: root.page; region: 2; compact: true; dense: true; center: true; pad: 0px; gap: 8px; }
+            }
+            PageContent { height: 92px; page: root.page; region: 1; horizontal: true; strip: true; dense: true; pad: 0px; gap: 6px; }
+        }
+    }
+}
+
+component Layout6 inherits Rectangle {
+    in property <string> page: "lit";
+
+    property <length> grid-gap: 14px;
+    property <length> cell-w: (root.width - 44px - root.grid-gap) / 2;
+    property <length> cell-h: (root.height - 40px - 58px - 14px - 112px - 14px - root.grid-gap) / 2;
+
+    PageHeaderBar {
+        x: 20px; y: 20px;
+        width: parent.width - 44px;
+        page: root.page; compact: true;
+    }
+
+    Panel {
+        x: 20px; y: 92px;
+        width: parent.width - 44px; height: 112px;
+        HorizontalBox {
+            padding: 14px; spacing: 16px; cross-axis-alignment: center;
+            Rectangle {
+                width: Lab.is-keyboard(root.page) ? 236px : 116px;
+                height: 84px;
+                DeviceStage {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    page: root.page;
+                    glyph-width: Lab.is-keyboard(root.page) ? 218px : 62px;
+                    glyph-height: Lab.is-keyboard(root.page) ? 76px : 80px;
+                    callouts: false; grid: false;
+                }
+            }
+            VerticalBox {
+                horizontal-stretch: 1; spacing: 3px;
+                Text { text: Lab.device-name(root.page); color: Lab.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                Text { text: Lab.device-usb(root.page); color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+            }
+            VerticalBox {
+                width: 180px; spacing: 3px;
+                RowKV { key: "PROFILE"; value: Lab.profile-name(root.page); }
+                RowKV { key: "STATE"; value: Lab.state-label(root.page); accent: true; }
+            }
+            StatusMark { ok: root.page != "none"; label: root.page == "none" ? "WAITING" : "READY"; }
+        }
+    }
+
+    Rectangle {
+        x: 20px; y: 218px;
+        width: parent.width - 44px;
+        height: parent.height - 238px;
+
+        Panel {
+            x: 0; y: 0; width: root.cell-w; height: root.cell-h;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 0; compact: true; dense: true; pad: 16px; gap: 10px; }
+        }
+        Panel {
+            x: root.cell-w + root.grid-gap; y: 0; width: root.cell-w; height: root.cell-h;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 1; compact: true; dense: true; pad: 16px; gap: 10px; }
+        }
+        Panel {
+            x: 0; y: root.cell-h + root.grid-gap; width: root.cell-w; height: root.cell-h;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 2; compact: true; dense: true; pad: 16px; gap: 10px; }
+        }
+        Panel {
+            x: root.cell-w + root.grid-gap; y: root.cell-h + root.grid-gap; width: root.cell-w; height: root.cell-h;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 4; compact: true; dense: true; pad: 16px; gap: 10px; }
+        }
+    }
+}
+
+component Layout7 inherits Rectangle {
+    in property <string> page: "lit";
+
+    PageHeaderBar {
+        x: 20px; y: 20px;
+        width: parent.width - 44px;
+        page: root.page; compact: true;
+    }
+
+    Rectangle {
+        x: 20px; y: 96px;
+        width: parent.width - 44px;
+        height: parent.height - 116px;
+
+        // Tall, narrow device rail.
+        Panel {
+            x: 0; y: 0;
+            width: 250px; height: parent.height;
+
+            HorizontalBox {
+                x: 16px; y: 16px;
+                width: parent.width - 32px; height: 14px;
+                spacing: 8px;
+                SectionLabel { label: "PREVIEW"; }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: "LIVE"; color: Lab.dim; font-size: 7px; font-weight: 800; letter-spacing: 0.8px; vertical-alignment: center; }
+            }
+            Rectangle {
+                x: 16px; y: 38px;
+                width: parent.width - 32px;
+                height: Lab.is-keyboard(root.page) ? 104px : 290px;
+                DeviceStage {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    page: root.page;
+                    glyph-width: Lab.is-keyboard(root.page) ? 210px : 178px;
+                    glyph-height: Lab.is-keyboard(root.page) ? 86px : 246px;
+                    callouts: false; grid: true;
+                }
+            }
+            Text {
+                x: 16px;
+                y: Lab.is-keyboard(root.page) ? 150px : 336px;
+                width: parent.width - 32px; height: 18px;
+                text: Lab.device-name(root.page);
+                color: Lab.text; font-size: 14px; font-weight: 700;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                x: 16px;
+                y: Lab.is-keyboard(root.page) ? 172px : 358px;
+                width: parent.width - 32px; height: 18px;
+                StatusMark {
+                    width: parent.width; height: parent.height;
+                    ok: root.page != "none";
+                    label: root.page == "none" ? "WAITING" : "CONNECTED";
+                }
+            }
+            Hairline {
+                x: 16px;
+                y: Lab.is-keyboard(root.page) ? 198px : 384px;
+                width: parent.width - 32px;
+            }
+            VerticalBox {
+                x: 16px;
+                y: Lab.is-keyboard(root.page) ? 212px : 398px;
+                width: parent.width - 32px;
+                height: 166px;
+                spacing: 7px;
+                alignment: start;
+                RowKV { key: "PROFILE"; value: Lab.profile-name(root.page); }
+                RowKV { key: Lab.is-keyboard(root.page) ? "KEY" : "LIGHT"; value: Lab.is-keyboard(root.page) ? "G1 · F13" : "LOGO"; }
+                RowKV { key: "USB"; value: Lab.device-usb(root.page); }
+                RowKV { key: "CONTROL"; value: Lab.is-keyboard(root.page) ? "0x03 · K95" : "0x04 · SENSEI"; }
+                RowKV { key: "LAST APPLY"; value: "2S AGO"; }
+            }
+            GameButton {
+                x: 16px; y: parent.height - 46px;
+                width: parent.width - 32px; height: 30px;
+                label: "DEVICE DETAILS";
+                ghost: true;
+                btn-width: 0px;
+                stretch: true;
+                text-size: 8px;
+            }
+        }
+
+        // Full-width options area to the right of the rail.
+        Rectangle {
+            x: 266px; y: 0;
+            width: parent.width - 266px;
+            height: parent.height;
+            property <length> gap: 14px;
+            property <length> cw: (self.width - self.gap) / 2;
+            property <length> top-h: self.height - self.gap - 160px;
+
+            Panel {
+                x: 0; y: 0;
+                width: parent.cw; height: parent.top-h;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 0; compact: true; center: true; pad: 16px; gap: 10px; }
+            }
+            Panel {
+                x: parent.cw + parent.gap; y: 0;
+                width: parent.cw; height: parent.top-h;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 1; compact: true; center: true; pad: 16px; gap: 10px; }
+            }
+            Panel {
+                x: 0; y: parent.height - 160px;
+                width: parent.width; height: 160px;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 2; compact: true; dense: true; pad: 14px; gap: 8px; }
+            }
+        }
+    }
+}
+
+component Layout8 inherits Rectangle {
+    in property <string> page: "lit";
+
+    VerticalBox {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        padding: 20px; padding-right: 24px; spacing: 14px; alignment: start;
+
+        PageHeaderBar { page: root.page; compact: true; show-thumb: true; }
+
+        Panel {
+            height: 292px;
+            PageContent {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                page: root.page; region: 0; wide: true;
+                pad: 20px; gap: 14px;
+            }
+        }
+        Panel {
+            height: root.page == "btn" ? 220px : root.page == "dpi" ? 200px : 132px;
+            PageContent {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                page: root.page; region: 1; horizontal: true; dense: true;
+                pad: 18px; gap: 10px;
+            }
+        }
+        Panel {
+            vertical-stretch: 1;
+            HorizontalBox {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                spacing: 0px;
+                PageContent {
+                    horizontal-stretch: 1; min-width: 0px;
+                    page: root.page; region: 2; dense: true;
+                    pad: 14px; gap: 8px;
+                }
+                Rectangle { width: 1px; height: parent.height; background: Lab.border-soft; }
+                PageContent {
+                    horizontal-stretch: 1; min-width: 0px;
+                    page: root.page; region: 4; dense: true;
+                    pad: 14px; gap: 8px;
+                }
+            }
+        }
+    }
+}
+
+component Layout9 inherits Rectangle {
+    in property <string> page: "lit";
+
+    property <length> hero-h: Lab.is-keyboard(root.page) ? 300px : 336px;
+    property <length> grid-y: 74px + root.hero-h + 14px;
+
+    // Title row above the hero.
+    VerticalBox {
+        x: 20px; y: 14px;
+        width: parent.width - 44px;
+        height: 46px;
+        spacing: 2px;
+        Text { text: Lab.kicker(root.page); color: Lab.violet; font-size: 8px; font-weight: 800; letter-spacing: 1.5px; vertical-alignment: center; }
+        Text { text: Lab.title(root.page); color: Lab.text; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+    }
+    Rectangle {
+        x: parent.width - 44px - 150px; y: 26px;
+        width: 150px; height: 18px;
+        StatusMark {
+            width: parent.width; height: parent.height;
+            ok: root.page != "none";
+            label: Lab.state-label(root.page);
+        }
+    }
+
+    // Device hero. The tab row sits on top of it, not above it.
+    Panel {
+        x: 20px; y: 74px;
+        width: parent.width - 44px;
+        height: root.hero-h;
+        DeviceStage {
+            x: 12px; y: 48px;
+            width: parent.width - 24px; height: parent.height - 60px;
+            page: root.page;
+            glyph-width: Lab.is-keyboard(root.page) ? 600px : 200px;
+            glyph-height: Lab.is-keyboard(root.page) ? 190px : 220px;
+            callouts: true; grid: true;
+        }
+    }
+    if root.page != "none" : Tabs {
+        x: 36px; y: 82px;
+        page: root.page;
+    }
+
+    // Options grid below the hero.
+    Rectangle {
+        x: 20px; y: root.grid-y;
+        width: parent.width - 44px;
+        height: parent.height - root.grid-y - 18px;
+        property <length> gap: 14px;
+        property <length> cw: (self.width - self.gap * 2) / 3;
+
+        Panel {
+            x: 0; y: 0; width: parent.cw; height: parent.height;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 0; compact: true; dense: true; pad: 16px; gap: 10px; }
+        }
+        Panel {
+            x: parent.cw + parent.gap; y: 0; width: parent.cw; height: parent.height;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 1; compact: true; dense: true; pad: 16px; gap: 10px; }
+        }
+        Panel {
+            x: (parent.cw + parent.gap) * 2; y: 0; width: parent.cw; height: parent.height;
+            PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 2; compact: true; dense: true; pad: 16px; gap: 10px; }
+        }
+    }
+}
+
+component Layout10 inherits Rectangle {
+    in property <string> page: "lit";
+
+    VerticalBox {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        padding: 14px; padding-right: 18px; spacing: 10px; alignment: start;
+
+        PageHeaderBar { page: root.page; compact: true; }
+
+        Panel {
+            height: Lab.is-keyboard(root.page) ? 156px : 182px;
+            HorizontalBox {
+                padding: 12px; spacing: 14px; cross-axis-alignment: center;
+                Rectangle {
+                    width: Lab.is-keyboard(root.page) ? 470px : 174px;
+                    height: 100%;
+                    DeviceStage {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
+                        page: root.page;
+                        glyph-width: Lab.is-keyboard(root.page) ? 452px : 132px;
+                        glyph-height: Lab.is-keyboard(root.page) ? 126px : 158px;
+                        callouts: false; grid: false; dense: true;
+                    }
+                }
+                VerticalBox {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text { text: Lab.device-name(root.page); color: Lab.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: Lab.device-usb(root.page); color: Lab.dim; font-size: 8px; font-family: "Menlo"; vertical-alignment: center; }
+                    RowKV {
+                        key: root.page == "dpi" ? "ACTIVE" : root.page == "btn" ? "BUTTONS" : root.page == "bind" ? "BOUND" : root.page == "none" ? "DEVICES" : "PROFILE";
+                        value: root.page == "dpi" ? "800 DPI" : root.page == "btn" ? "9 MAPPED" : root.page == "bind" ? "G1 → F13" : root.page == "none" ? "0 FOUND" : Lab.profile-name(root.page);
+                        accent: true;
+                        dense: true;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                StatusMark { ok: root.page != "none"; label: root.page == "none" ? "WAITING" : "READY"; dense: true; }
+            }
+        }
+
+        HorizontalBox {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Panel {
+                horizontal-stretch: 1; min-width: 0px;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 0; dense: true; center: true; extra: true; pad: 12px; gap: 8px; }
+            }
+            Panel {
+                horizontal-stretch: 1; min-width: 0px;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 1; dense: true; center: true; extra: true; pad: 12px; gap: 8px; }
+            }
+            Panel {
+                horizontal-stretch: 1; min-width: 0px;
+                PageContent { x: 0; y: 0; width: parent.width; height: parent.height; page: root.page; region: 2; dense: true; center: true; extra: true; pad: 12px; gap: 8px; }
+            }
+        }
+    }
+}
+
+// ── window ────────────────────────────────────────────────────────────────
+
+export component LayoutLabWindow inherits Window {
+    title: "Layout Lab — " + root.tag;
+    preferred-width: 1180px;
+    preferred-height: 912px;
+    min-width: 1180px;
+    min-height: 912px;
+    max-width: 1180px;
+    max-height: 912px;
+    background: @linear-gradient(180deg, #090c11 0%, #070a0d 42%, #05070a 100%);
+
+    in property <int> layout: 1;
+    in property <string> page: "lit";
+    in property <string> tag: "1-lit — hero top, cards below";
+
+    Sidebar {
+        x: 0; y: 0;
+        width: 300px; height: root.height;
+        page: root.page;
+        tag: root.tag;
+    }
+
+    if root.layout == 1 : Layout1 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 2 : Layout2 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 3 : Layout3 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 4 : Layout4 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 5 : Layout5 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 6 : Layout6 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 7 : Layout7 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 8 : Layout8 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 9 : Layout9 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+    if root.layout == 10 : Layout10 { x: 300px; y: 0; width: root.width - 300px; height: root.height - 67px; page: root.page; }
+
+    ActionBar {
+        x: 300px; y: root.height - 67px;
+        width: root.width - 300px; height: 67px;
+        page: root.page;
+    }
+}

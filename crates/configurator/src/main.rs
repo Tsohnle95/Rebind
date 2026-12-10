@@ -8,6 +8,7 @@
 mod bench;
 mod gkey;
 mod lab;
+mod layout_lab;
 mod worker;
 
 slint::include_modules!();
@@ -2463,6 +2464,11 @@ fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementActi
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Layout lab: a separate, HID-free proposal window at a fixed 1180x912.
+    if std::env::args().any(|arg| arg == "--layout-lab" || arg.starts_with("--layout-lab=")) {
+        let args: Vec<String> = std::env::args().collect();
+        return layout_lab::run(&args);
+    }
     // Design lab: a separate gallery window, no HID and no app state.
     if std::env::args().any(|arg| arg == "--design-lab") {
         let args: Vec<String> = std::env::args().collect();
