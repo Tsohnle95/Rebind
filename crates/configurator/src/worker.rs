@@ -731,6 +731,11 @@ struct BrightnessSignal {
     /// with the count swap so a batch can never pair a count with a timestamp
     /// from a later press.
     queued_at: Mutex<Option<Instant>>,
+    /// Set by the worker for the whole LED burst. On macOS an in-flight read is
+    /// serialised with output writes on the same device, so a reader that keeps
+    /// a blocking read parked makes every 64-byte report wait for it to drain.
+    /// Readers yield while this is set instead of starting another read.
+    led_write: AtomicBool,
 }
 
 impl Default for BrightnessSignal {
@@ -738,6 +743,7 @@ impl Default for BrightnessSignal {
         Self {
             presses: AtomicU64::new(0),
             queued_at: Mutex::new(None),
+            led_write: AtomicBool::new(false),
         }
     }
 }
@@ -786,6 +792,20 @@ impl BrightnessSignal {
             .unwrap_or_else(|poison| poison.into_inner());
         self.presses.store(0, Ordering::SeqCst);
         *queued_at = None;
+    }
+
+    /// Claim the device for one LED burst. Readers yield until [`Self::end_led_write`].
+    fn begin_led_write(&self) {
+        self.led_write.store(true, Ordering::SeqCst);
+    }
+
+    /// Hand the device back to the readers after the burst.
+    fn end_led_write(&self) {
+        self.led_write.store(false, Ordering::SeqCst);
+    }
+
+    fn led_write_in_progress(&self) -> bool {
+        self.led_write.load(Ordering::SeqCst)
     }
 }
 
@@ -936,11 +956,19 @@ fn spawn_key_listener(
             let mut harness = KeyHarness::default();
             let mut buffer = [0u8; k95::MESSAGE_SIZE];
             while !thread_stop.load(Ordering::SeqCst) {
+                // While the worker is writing an LED burst, do not start
+                // another read: on macOS the in-flight read serialises with the
+                // writes. Yield here instead of parking on the device.
+                if reader_must_yield(Some(signal.as_ref())) {
+                    std::thread::sleep(READER_YIELD);
+                    continue;
+                }
                 match transport.read(
                     peripheral_core::transport::ReportKind::Input,
                     &mut buffer,
-                    Duration::from_millis(100),
+                    READER_READ_TIMEOUT,
                 ) {
+                    Ok(0) => std::thread::sleep(READER_YIELD),
                     Ok(count) => {
                         let count = count.min(buffer.len());
                         for event in harness.observe(&buffer[..count]) {
@@ -958,7 +986,7 @@ fn spawn_key_listener(
                             }
                         }
                     }
-                    Err(TransportError::Timeout(_)) => {}
+                    Err(TransportError::Timeout(_)) => std::thread::sleep(READER_YIELD),
                     Err(error) => {
                         log_scan(&format!("K95 keys: listener read failed: {error}"));
                         break;
@@ -1012,6 +1040,24 @@ fn ensure_key_listener(
 /// was seconds, so 10 ms is cheap insurance and the remaining cost is the write
 /// burst itself, which [`BurstTiming::brightness_resend`] paces.
 const BRIGHTNESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Longest a keyboard reader may park inside one `read`.
+///
+/// macOS serialises report I/O per device, so a reader that blocks for 100 ms
+/// makes every LED report written meanwhile wait for that read to drain. Both
+/// readers (the colour-session listener and the scan/remap thread) use this
+/// short bound, then yield.
+const READER_READ_TIMEOUT: Duration = Duration::from_millis(5);
+/// Yield between reader polls, both after an empty/expired read and while the
+/// writer owns the device. One millisecond is enough to stop the reader from
+/// immediately re-parking on the device without adding human-scale latency.
+const READER_YIELD: Duration = Duration::from_millis(1);
+
+/// Whether a reader must yield rather than start a blocking read.
+///
+/// `None` is a direct test session with no worker writing to the same device.
+fn reader_must_yield(signal: Option<&BrightnessSignal>) -> bool {
+    signal.is_some_and(BrightnessSignal::led_write_in_progress)
+}
 /// Upper bound on the listener setup handshake.
 const LISTENER_READY_TIMEOUT: Duration = Duration::from_secs(2);
 /// At most one brightness-press log line per this interval. Human presses are
@@ -1059,14 +1105,15 @@ fn log_brightness_press(log: &mut BrightnessPressLog, message: &str) {
 /// (from the path the colour command carried) rather than ending the lighting
 /// session: the session is still valid, only the handle is not.
 ///
-/// Returns how many packets were written. The brightness re-send is paced by
-/// [`BurstTiming::brightness_resend`], not the deliberate [`k95::COMMAND_GAP`].
+/// Returns what the burst cost, including the per-report write time. The
+/// brightness re-send is paced by [`BurstTiming::brightness_resend`], not the
+/// deliberate [`k95::COMMAND_GAP`].
 fn write_brightness(
     runtime: &BrightnessRuntime,
     k95_transport: &mut Option<Box<dyn Transport>>,
     factory: &TransportFactory,
     color: Rgb,
-) -> Result<usize, String> {
+) -> Result<BurstWrites, String> {
     write_brightness_with(runtime, k95_transport, factory, color, &std::thread::sleep)
 }
 
@@ -1078,12 +1125,12 @@ fn write_brightness_with(
     factory: &TransportFactory,
     color: Rgb,
     sleep: &dyn Fn(Duration),
-) -> Result<usize, String> {
+) -> Result<BurstWrites, String> {
     let packets = k95::encode_static_color(color);
     let timing = BurstTiming::brightness_resend();
     if let Some(transport) = k95_transport.as_mut() {
         match write_packets_with(transport.as_mut(), &packets, timing, sleep) {
-            Ok(packets) => return Ok(packets),
+            Ok(writes) => return Ok(writes),
             Err(error) => {
                 log_scan(&format!(
                     "brightness write: the worker's control transport was refused \
@@ -1106,17 +1153,53 @@ fn write_brightness_with(
 }
 
 /// The one diagnostic line that makes the next real press conclusive: how long
-/// the press waited in the signal, and how long the write itself took.
+/// the press waited in the signal, how long the burst took, and what each output
+/// report cost inside `hidapi` (which excludes the injected sleeps).
 fn brightness_write_log(
     queued_for: Option<Duration>,
     write_for: Duration,
-    packets: usize,
+    writes: BurstWrites,
 ) -> String {
     format!(
-        "brightness write: queue {}ms, write {}ms, packets {packets}",
+        "brightness write: queue {}ms, write {}ms (min {}, avg {}, max {} per report), \
+         packets {}",
         queued_for.map_or(0, |duration| duration.as_millis()),
-        write_for.as_millis()
+        write_for.as_millis(),
+        writes.report_min.as_millis(),
+        writes.average_report().as_millis(),
+        writes.report_max.as_millis(),
+        writes.packets
     )
+}
+
+/// What one write burst cost, measured one output report at a time.
+#[derive(Clone, Copy, Debug, Default)]
+struct BurstWrites {
+    packets: usize,
+    report_min: Duration,
+    report_max: Duration,
+    report_total: Duration,
+}
+
+impl BurstWrites {
+    fn record(&mut self, elapsed: Duration) {
+        if self.packets == 0 || elapsed < self.report_min {
+            self.report_min = elapsed;
+        }
+        if elapsed > self.report_max {
+            self.report_max = elapsed;
+        }
+        self.report_total += elapsed;
+        self.packets += 1;
+    }
+
+    fn average_report(&self) -> Duration {
+        if self.packets == 0 {
+            Duration::ZERO
+        } else {
+            self.report_total / self.packets as u32
+        }
+    }
 }
 
 /// How one write burst is paced. The deliberate apply path uses the protocol's
@@ -1207,13 +1290,15 @@ fn consume_brightness_presses(
     let queued_for = batch
         .queued_at
         .map(|at| write_started.saturating_duration_since(at));
-    match write_brightness(runtime, k95_transport, factory, sent) {
-        Ok(packets) => {
-            log_scan(&brightness_write_log(
-                queued_for,
-                write_started.elapsed(),
-                packets,
-            ));
+    // Claim the device for the burst. Both readers check this flag before every
+    // read, so no blocking read is in flight for the reports to serialise with.
+    signal.begin_led_write();
+    let result = write_brightness(runtime, k95_transport, factory, sent);
+    signal.end_led_write();
+    let write_for = write_started.elapsed();
+    match result {
+        Ok(writes) => {
+            log_scan(&brightness_write_log(queued_for, write_for, writes));
             log_brightness_press(
                 log,
                 &format!(
@@ -2874,6 +2959,13 @@ fn scan_gkeys(session: ScanSession<'_>) {
         // Every iteration, including one where `read` only timed out, proves
         // the thread is alive. The window's ACTIVE badge is derived from this.
         heartbeat.beat();
+        // The worker has the device for an LED burst: do not start a read that
+        // would serialise with (and stall) its output reports. Keep beating so
+        // this is visibly a healthy session, not a dead thread.
+        if reader_must_yield(signal.map(|signal| signal.as_ref())) {
+            std::thread::sleep(READER_YIELD);
+            continue;
+        }
         // Silence is normal: a keyboard only reports when a key changes. Until
         // the first Corsair `0x03` arrives, say so once and keep reading; the
         // session stays active indefinitely. Reminders are rate-limited.
@@ -2885,7 +2977,8 @@ fn scan_gkeys(session: ScanSession<'_>) {
             next_silence_log = Instant::now() + SILENCE_LOG_REMINDER;
         }
         let mut buffer = [0u8; k95::MESSAGE_SIZE];
-        match keyboard.read(ReportKind::Input, &mut buffer, Duration::from_millis(100)) {
+        match keyboard.read(ReportKind::Input, &mut buffer, READER_READ_TIMEOUT) {
+            Ok(0) => std::thread::sleep(READER_YIELD),
             Ok(count) => {
                 let count = count.min(buffer.len());
                 let command = buffer.first().copied().unwrap_or(0);
@@ -2940,7 +3033,9 @@ fn scan_gkeys(session: ScanSession<'_>) {
                     let _ = tx.send(report_event(message));
                 }
             }
-            Err(peripheral_core::TransportError::Timeout(_)) => {}
+            Err(peripheral_core::TransportError::Timeout(_)) => {
+                std::thread::sleep(READER_YIELD);
+            }
             Err(error) => {
                 let message = format!("G-key {label}: transport read failed: {error}");
                 log_scan(&message);
@@ -3285,7 +3380,7 @@ fn write_packets(
     transport: &mut dyn Transport,
     packets: &[Report],
     gap: Duration,
-) -> Result<usize, String> {
+) -> Result<BurstWrites, String> {
     write_packets_with(
         transport,
         packets,
@@ -3294,21 +3389,24 @@ fn write_packets(
     )
 }
 
-/// Write `packets` in order, sleeping between them and once after the burst, and
-/// return how many were written.
+/// Write `packets` in order, sleeping between them and once after the burst.
 ///
-/// The packet bytes and their order are the caller's; only the pacing lives
-/// here. `sleep` is injected so tests can assert the exact durations.
+/// Returns what the burst cost, measured per output report. The packet bytes
+/// and their order are the caller's; only the pacing lives here. `sleep` is
+/// injected so tests can assert the exact durations.
 fn write_packets_with(
     transport: &mut dyn Transport,
     packets: &[Report],
     timing: BurstTiming,
     sleep: &dyn Fn(Duration),
-) -> Result<usize, String> {
+) -> Result<BurstWrites, String> {
+    let mut writes = BurstWrites::default();
     for (index, packet) in packets.iter().enumerate() {
+        let started = Instant::now();
         transport
             .write(packet)
             .map_err(|error| format!("packet {index}: {error}"))?;
+        writes.record(started.elapsed());
         if index + 1 < packets.len() {
             sleep(timing.gap);
         }
@@ -3316,7 +3414,7 @@ fn write_packets_with(
     if !packets.is_empty() && !timing.settle_after.is_zero() {
         sleep(timing.settle_after);
     }
-    Ok(packets.len())
+    Ok(writes)
 }
 
 #[cfg(test)]
@@ -3350,6 +3448,30 @@ mod tests {
 
     fn factory(recorder: Recorder) -> TransportFactory {
         Arc::new(move |_path| Ok(Box::new(recorder.clone())))
+    }
+
+    /// A reader-facing transport: every read times out immediately and records
+    /// the timeout the reader asked for, so a test can see whether a reader
+    /// parked on the device and for how long.
+    #[derive(Clone, Default)]
+    struct ReadProbe {
+        reads: Arc<Mutex<Vec<Duration>>>,
+    }
+
+    impl Transport for ReadProbe {
+        fn write(&mut self, _report: &Report) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            _buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            self.reads.lock().unwrap().push(timeout);
+            Err(TransportError::Timeout(timeout))
+        }
     }
 
     fn next_event(events: &Receiver<Event>) -> Event {
@@ -4937,16 +5059,154 @@ mod tests {
     }
 
     #[test]
-    fn the_brightness_write_line_reports_queue_write_and_packets() {
+    fn the_key_listener_reads_short_and_yields_while_a_write_is_in_progress() {
+        let probe = ReadProbe::default();
+        let reads = Arc::clone(&probe.reads);
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(probe.clone()) as Box<dyn Transport>));
+        let signal = Arc::new(BrightnessSignal::default());
+        signal.begin_led_write();
+        let mut listener = Some(spawn_key_listener(
+            factory,
+            vec![ScanCandidate {
+                path: "keyboard".to_string(),
+                label: "keyboard usage 0001:0006".to_string(),
+                declares_report: true,
+            }],
+            Arc::clone(&signal),
+            Arc::new(ProfileSignal::default()),
+        ));
+
+        // The listener opens its transport and then must see the write flag.
+        // Give the back-off loop plenty of iterations: a reader that only used
+        // a short timeout without checking the flag would record reads here.
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            reads.lock().unwrap().is_empty(),
+            "the key listener must not park on the device while the worker writes"
+        );
+
+        signal.end_led_write();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while reads.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let observed = reads.lock().unwrap().clone();
+        assert!(
+            !observed.is_empty(),
+            "the listener must resume reading once the burst ends"
+        );
+        assert!(
+            observed
+                .iter()
+                .all(|timeout| *timeout <= READER_READ_TIMEOUT),
+            "no blocking read may exceed the short bound: {observed:?}"
+        );
         assert_eq!(
-            brightness_write_log(Some(Duration::from_millis(7)), Duration::from_millis(3), 12),
-            "brightness write: queue 7ms, write 3ms, packets 12",
+            observed[0], READER_READ_TIMEOUT,
+            "the listener must ask for the short bound, not 100 ms"
+        );
+
+        stop_key_listener(&mut listener);
+    }
+
+    #[test]
+    fn the_scan_reader_reads_short_and_yields_while_a_write_is_in_progress() {
+        let probe = ReadProbe::default();
+        let reads = Arc::clone(&probe.reads);
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(probe.clone()) as Box<dyn Transport>));
+        let signal = Arc::new(BrightnessSignal::default());
+        signal.begin_led_write();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, events) = std::sync::mpsc::channel();
+        let heartbeat = Arc::new(RemapHeartbeat::new());
+        let candidates = vec![ScanCandidate {
+            path: "keyboard".to_string(),
+            label: "keyboard usage 0001:0006".to_string(),
+            declares_report: true,
+        }];
+        let thread_stop = Arc::clone(&stop);
+        let thread_signal = Arc::clone(&signal);
+        let thread_heartbeat = Arc::clone(&heartbeat);
+        let join = std::thread::spawn(move || {
+            let mut sink = RecordingSink::default();
+            scan_gkeys(ScanSession {
+                factory: &factory,
+                control_path: "control",
+                candidates: &candidates,
+                tx: &tx,
+                stop: &thread_stop,
+                signal: Some(&thread_signal),
+                profile_signal: None,
+                actions: None,
+                sink: &mut sink,
+                heartbeat: &thread_heartbeat,
+            });
+        });
+
+        let started = next_event(&events);
+        assert_eq!(
+            started.gkey,
+            Some(GkeyState::ScanStarted),
+            "{}",
+            started.message
+        );
+        // The session is live and beating, but the worker owns the device: the
+        // scan loop must keep yielding instead of starting a read.
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            reads.lock().unwrap().is_empty(),
+            "the scan reader must not park on the device while the worker writes"
+        );
+
+        signal.end_led_write();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while reads.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let observed = reads.lock().unwrap().clone();
+        assert!(
+            !observed.is_empty(),
+            "the scan reader must resume once the burst ends"
+        );
+        assert!(
+            observed
+                .iter()
+                .all(|timeout| *timeout == READER_READ_TIMEOUT),
+            "the scan reader must use the short bound: {observed:?}"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let stopped = next_event(&events);
+        assert_eq!(stopped.gkey, Some(GkeyState::ScanStopped));
+        assert!(stopped.ok, "{}", stopped.message);
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn the_brightness_write_line_reports_queue_write_and_per_report_times() {
+        let mut writes = BurstWrites::default();
+        // 3 + 6 + 14 + nine 6s = 77 ms over twelve reports, average 6.4 ms.
+        for elapsed in [3u64, 6, 14, 6, 6, 6, 6, 6, 6, 6, 6, 6] {
+            writes.record(Duration::from_millis(elapsed));
+        }
+        assert_eq!(writes.average_report().as_millis(), 6);
+        assert_eq!(
+            brightness_write_log(
+                Some(Duration::from_millis(7)),
+                Duration::from_millis(78),
+                writes
+            ),
+            "brightness write: queue 7ms, write 78ms (min 3, avg 6, max 14 per report), \
+             packets 12",
             "this line is the evidence the next real press is judged by"
         );
         // A press drained without a stamp still produces the same shape.
         assert_eq!(
-            brightness_write_log(None, Duration::from_millis(1), 12),
-            "brightness write: queue 0ms, write 1ms, packets 12"
+            brightness_write_log(None, Duration::from_millis(1), BurstWrites::default()),
+            "brightness write: queue 0ms, write 1ms (min 0, avg 0, max 0 per report), \
+             packets 0"
         );
     }
 
@@ -4961,9 +5221,12 @@ mod tests {
         let recorded = Arc::clone(&sleeps);
         let sleep = move |duration: Duration| recorded.lock().unwrap().push(duration);
 
-        let packets = write_brightness_with(&runtime, &mut transport, &factory, color, &sleep)
+        let writes = write_brightness_with(&runtime, &mut transport, &factory, color, &sleep)
             .expect("the installed transport accepts the burst");
-        assert_eq!(packets, 12, "the protocol shape is still twelve packets");
+        assert_eq!(
+            writes.packets, 12,
+            "the protocol shape is still twelve packets"
+        );
 
         // The bytes and their order are untouched: only pacing changed.
         assert_eq!(
@@ -5006,6 +5269,19 @@ mod tests {
         assert!(
             k95::BRIGHTNESS_RESEND_GAP < k95::COMMAND_GAP,
             "the fast gap must actually be smaller than the deliberate gap"
+        );
+
+        // The diagnostic line this test protects must carry the per-report
+        // totals, so the next owner log says whether hidapi write time fell.
+        let line = brightness_write_log(None, total, writes);
+        assert!(
+            line.contains(" per report), packets 12"),
+            "the burst log must include per-report totals: {line}"
+        );
+        assert!(
+            writes.report_min <= writes.average_report()
+                && writes.average_report() <= writes.report_max,
+            "min/avg/max must be consistent with the measured reports: {writes:?}"
         );
     }
 
