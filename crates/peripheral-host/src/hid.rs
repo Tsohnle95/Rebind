@@ -6,6 +6,7 @@
 
 use std::ffi::CString;
 use std::sync::Mutex;
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice};
@@ -26,6 +27,19 @@ pub struct DescriptorProbe {
 /// device open) can corrupt that state, so every enumeration, refresh and open
 /// in this process goes through one context guarded by this lock.
 static API: Mutex<Option<HidApi>> = Mutex::new(None);
+/// The thread that is allowed to create the context. Recorded by
+/// [`initialize`]; no other thread may lazily create one.
+static API_OWNER: Mutex<Option<ThreadId>> = Mutex::new(None);
+
+/// Whether `current` may create the process-wide HIDAPI context. Only the
+/// thread that recorded itself through [`initialize`] may; a missing owner is
+/// also a refusal, so a worker can never quietly become the initializer.
+fn context_creation_error(owner: Option<ThreadId>, current: ThreadId) -> Option<TransportError> {
+    match owner {
+        Some(owner) if owner == current => None,
+        Some(_) | None => Some(TransportError::NotInitialized),
+    }
+}
 
 fn with_api<T>(
     action: impl FnOnce(&mut HidApi) -> Result<T, hidapi::HidError>,
@@ -34,6 +48,12 @@ fn with_api<T>(
         .lock()
         .map_err(|_| TransportError::Io("HIDAPI context lock was poisoned".into()))?;
     if guard.is_none() {
+        let owner = *API_OWNER
+            .lock()
+            .map_err(|_| TransportError::Io("HIDAPI owner lock was poisoned".into()))?;
+        if let Some(error) = context_creation_error(owner, std::thread::current().id()) {
+            return Err(error);
+        }
         *guard = Some(HidApi::new().map_err(|error| TransportError::Io(error.to_string()))?);
     }
     let api = guard.as_mut().expect("context initialized above");
@@ -46,6 +66,16 @@ fn with_api<T>(
 /// initializing from a short-lived thread leaves it bound to a dead run loop
 /// and later enumerations corrupt CoreFoundation state.
 pub fn initialize() -> Result<(), TransportError> {
+    let current = std::thread::current().id();
+    {
+        let mut owner = API_OWNER
+            .lock()
+            .map_err(|_| TransportError::Io("HIDAPI owner lock was poisoned".into()))?;
+        match *owner {
+            Some(existing) if existing != current => return Err(TransportError::NotInitialized),
+            _ => *owner = Some(current),
+        }
+    }
     with_api(|_| Ok::<(), hidapi::HidError>(()))
 }
 
@@ -201,6 +231,32 @@ fn map_error(err: hidapi::HidError, timeout: Duration) -> TransportError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_initializing_thread_may_create_the_context() {
+        let other = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .expect("thread id");
+        let current = std::thread::current().id();
+        assert!(
+            context_creation_error(Some(current), current).is_none(),
+            "the recorded owner may create the context"
+        );
+        assert!(
+            matches!(
+                context_creation_error(Some(other), current),
+                Some(TransportError::NotInitialized)
+            ),
+            "another thread must get the typed not-initialized error, not a new context"
+        );
+        assert!(
+            matches!(
+                context_creation_error(None, current),
+                Some(TransportError::NotInitialized)
+            ),
+            "without initialize() there is no owner, so nobody may lazily create one"
+        );
+    }
 
     #[test]
     fn error_mapping_classifies_common_messages() {

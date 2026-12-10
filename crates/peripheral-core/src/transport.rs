@@ -84,6 +84,10 @@ pub enum TransportError {
     Busy,
     #[error("unsupported by this transport")]
     Unsupported,
+    #[error(
+        "HIDAPI is not initialized on this thread; call hid::initialize() on the long-lived main thread first"
+    )]
+    NotInitialized,
     #[error("malformed response: {0}")]
     Malformed(String),
     #[error("transport I/O error: {0}")]
