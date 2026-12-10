@@ -21,9 +21,26 @@ pub const VENDOR_USAGE: u16 = 0x0004;
 pub const MESSAGE_SIZE: usize = 64;
 
 /// Gap between the 64-byte packets of one burst (ckb-next uses 10 ms).
+///
+/// This is the deliberate-apply pace: entering software mode and writing a new
+/// colour. It is a safety margin, not a measured requirement, so the repeated
+/// brightness re-send uses the smaller [`BRIGHTNESS_RESEND_GAP`] instead.
 pub const COMMAND_GAP: Duration = Duration::from_millis(10);
 /// Gap around mode transitions (ckb-next uses 30 ms).
 pub const MODE_GAP: Duration = Duration::from_millis(30);
+/// Gap between packets when re-sending the already-accepted static colour for a
+/// brightness-key step.
+///
+/// The 12-packet stream is the protocol's shape and does not change here. Only
+/// the pacing does: no mode transition is involved and the firmware already
+/// holds this colour, so the 10 ms [`COMMAND_GAP`] margin is unnecessary. This
+/// is the one constant to tune; 0 ms is the next experiment if the worker's
+/// `brightness write:` line still shows write time dominating.
+pub const BRIGHTNESS_RESEND_GAP: Duration = Duration::from_millis(2);
+/// One settle sleep after the whole brightness re-send burst, instead of one
+/// per packet. Keeps a small margin for the device to consume the stream while
+/// paying it once rather than twelve times.
+pub const BRIGHTNESS_RESEND_SETTLE: Duration = Duration::from_millis(2);
 /// The firmware reply arrives on interrupt IN; ckb-next waits up to 2 s.
 pub const FIRMWARE_TIMEOUT: Duration = Duration::from_secs(2);
 
