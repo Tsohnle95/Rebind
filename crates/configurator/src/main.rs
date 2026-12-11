@@ -43,6 +43,9 @@ const POLL_BACKSTOP: Duration = Duration::from_secs(4);
 /// How long the profile-button toast stays fully visible before it clears and
 /// Slint fades it. Every press re-arms this one-shot.
 const PROFILE_TOAST_DURATION: Duration = Duration::from_millis(1200);
+/// How long the top-right "Settings saved" card stays up after a JSON-store
+/// write. Every autosave re-arms this one-shot instead of stacking timers.
+const SAVED_TOAST_DURATION: Duration = Duration::from_millis(1200);
 /// Automatic launch-apply retries after a failed write: at most this many,
 /// with a growing pause, so a permanently failing device is not re-driven at
 /// the 200 ms tick rate.
@@ -546,6 +549,59 @@ impl ProfileToast {
                 true
             }
             _ => false,
+        }
+    }
+}
+
+/// Flash the top-right "Settings saved" card for [`SAVED_TOAST_DURATION`].
+///
+/// `timer` is one shared, re-armable one-shot: starting it again restarts the
+/// expiry, so a burst of edits cannot queue a second clear that would cut the
+/// newest toast short. The callback only holds a weak window handle, so the
+/// timer cannot keep the window alive.
+fn flash_saved_toast(ui: &AppWindow, timer: &Rc<slint::Timer>) {
+    ui.set_saved_toast_visible(true);
+    let ui = ui.as_weak();
+    timer.start(
+        slint::TimerMode::SingleShot,
+        SAVED_TOAST_DURATION,
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_saved_toast_visible(false);
+            }
+        },
+    );
+}
+
+/// Persist the staged values synchronously and reflect the outcome in the
+/// window.
+///
+/// This is the one wrapper every edit path uses, so failure always produces
+/// the exact line the owner asked for and never a false "Settings saved"
+/// toast. A clean no-op writes nothing (and does not toast). A first autosave
+/// that creates the default profile publishes the saved list once so the
+/// dropdown becomes real; updating an existing profile deliberately does not
+/// touch the models.
+fn autosave_now(ui: &AppWindow, state: &Arc<Mutex<AppState>>, timer: &Rc<slint::Timer>) {
+    let (result, created) = {
+        let mut guard = state.lock().unwrap();
+        let before = guard.profiles.profiles.len();
+        let result = guard.autosave_profile();
+        let created = guard.profiles.profiles.len() > before;
+        (result, created)
+    };
+    match result {
+        Ok(Some(_)) => {
+            if created {
+                // The saved list went from empty to one entry: publish it and
+                // refresh the derived `can-delete-profile`.
+                sync_ui(ui, state);
+            }
+            flash_saved_toast(ui, timer);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            ui.set_status(format!("Settings changed but not saved: {error}").into());
         }
     }
 }
@@ -1153,6 +1209,90 @@ impl AppState {
         Ok(())
     }
 
+    /// Persist the staged values for the selected device when they differ from
+    /// the profile that is currently loaded (or the profile `profile_name`
+    /// names).
+    ///
+    /// This is the auto-save engine. It is deliberately synchronous: there is
+    /// no debounce to lose on exit. A clean call is a true no-op — identical
+    /// settings return `Ok(None)` and do not touch the file. A loaded profile
+    /// is never renamed here; a stale case/whitespace difference in
+    /// `profile_name` is resolved against the stored profile before the write.
+    /// A newly created profile is adopted so the next edit updates that entry
+    /// instead of appending another one.
+    fn autosave_profile(&mut self) -> Result<Option<String>, String> {
+        let Some(model) = self.selected_model() else {
+            return Ok(None);
+        };
+        let settings = self.staged_settings(model);
+        let stored = self
+            .loaded_profile
+            .as_deref()
+            .and_then(|id| self.profiles.get(id))
+            .filter(|profile| profile.model == model)
+            .cloned()
+            .or_else(|| self.profiles.find_named(model, &self.profile_name).cloned());
+        if stored
+            .as_ref()
+            .is_some_and(|profile| profile.settings == settings)
+        {
+            return Ok(None);
+        }
+        if let Some(profile) = &stored {
+            // Auto-save updates the target in place. It must not turn into a
+            // rename just because the window's name drifted in case or space.
+            self.profile_name = profile.name.clone();
+        }
+        let message = self.save_profile_settings_for(model, settings)?;
+        // `save_profile_settings_for` only adopts an id when one was already
+        // loaded. Auto-creating the first profile is still an adoption: without
+        // this the next edit would keep resolving by name, which is slower and
+        // leaves `can-delete-profile` dependent on a second sync.
+        if let Some(profile) = self.profiles.find_named(model, &self.profile_name) {
+            self.loaded_profile = Some(profile.id.clone());
+        }
+        Ok(Some(message))
+    }
+
+    /// Create a new profile from the current staged values and adopt it.
+    ///
+    /// The name is required and unique for the selected model (case-insensitive,
+    /// like every other name lookup). The profile id comes from `profile_id_for`,
+    /// so the built-in `default-<model>` id is only ever used for the first
+    /// profile. A failed atomic write rolls the in-memory store back.
+    fn create_profile_named(&mut self, name: &str) -> Result<String, String> {
+        let model = self
+            .selected_model()
+            .ok_or("select a device before creating a profile")?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a profile name.".to_string());
+        }
+        if let Some(existing) = self.profiles.find_named(model, name) {
+            return Err(format!(
+                "A profile named \"{}\" already exists for {}.",
+                existing.name.trim(),
+                model.display_name()
+            ));
+        }
+        let settings = self.staged_settings(model);
+        let id = profile_id_for(&self.profiles, model, name);
+        let before = self.profiles.clone();
+        self.profiles
+            .upsert(Profile::new(id.clone(), name.to_string(), settings))
+            .map_err(|error| format!("Profile not created: {error}"))?;
+        if let Err(error) = self.persist_profiles() {
+            self.profiles = before;
+            return Err(format!("Profile not created: {error}"));
+        }
+        self.profile_name = name.to_string();
+        self.loaded_profile = Some(id);
+        Ok(format!(
+            "Created profile \"{name}\" for {}.",
+            model.display_name()
+        ))
+    }
+
     /// Cycle the K95's saved profiles for a profile-button press.
     ///
     /// Names keep the store's order. The current one is the window's active
@@ -1456,10 +1596,17 @@ impl AppState {
         };
 
         let profile = Profile::new(id.clone(), name.clone(), settings);
+        // Keep the store exactly as it was if the atomic write fails: a memory
+        // copy that the disk does not have would make the next autosave compare
+        // equal and skip the write, silently losing the user's change.
+        let before = self.profiles.clone();
         self.profiles
             .upsert(profile)
             .map_err(|error| error.to_string())?;
-        self.persist_profiles()?;
+        if let Err(error) = self.persist_profiles() {
+            self.profiles = before;
+            return Err(format!("Profile not saved: {error}"));
+        }
         self.profile_name = name;
         if had_loaded {
             self.loaded_profile = Some(id);
@@ -4021,6 +4168,9 @@ fn install_callbacks(
     capture_target: &Arc<Mutex<Option<CaptureTarget>>>,
     button_capture: &Arc<Mutex<Option<usize>>>,
 ) {
+    // One re-armable one-shot shared by every store write, so a burst of
+    // autosaves restarts the same 1.2 s expiry instead of stacking timers.
+    let saved_toast_timer = Rc::new(slint::Timer::default());
     let select_ui = ui.as_weak();
     let select_state = Arc::clone(state);
     let select_tx = commands.clone();
@@ -4128,6 +4278,7 @@ fn install_callbacks(
     let lighting_state = Arc::clone(state);
     let lighting_tx = commands.clone();
     let lighting_counter = Arc::clone(worker_commands);
+    let lighting_toast = Rc::clone(&saved_toast_timer);
     ui.on_set_sensei_lighting_enabled(move |enabled| {
         let Some(ui) = lighting_ui.upgrade() else {
             return;
@@ -4174,6 +4325,9 @@ fn install_callbacks(
         ui.set_sensei_lighting_enabled(enabled);
         ui.set_sensei_lighting_toggle_enabled(toggle_enabled);
         ui.set_status(status.into());
+        // The switch is a per-profile value and is saved even when the preview
+        // itself was refused: the store write does not depend on the worker.
+        autosave_now(&ui, &lighting_state, &lighting_toast);
     });
 
     let apply_ui = ui.as_weak();
@@ -4533,6 +4687,7 @@ fn install_callbacks(
     let undo_state = Arc::clone(state);
     let undo_tx = commands.clone();
     let undo_counter = Arc::clone(worker_commands);
+    let undo_toast = Rc::clone(&saved_toast_timer);
     ui.on_undo(move || {
         let Some(ui) = undo_ui.upgrade() else {
             return;
@@ -4573,10 +4728,14 @@ fn install_callbacks(
         drop(state);
         sync_ui(&ui, &undo_state);
         ui.set_status(status.into());
+        // Undo restores staged values, and those restored values are a setting
+        // change like any other: persist them (a no-op when they already match).
+        autosave_now(&ui, &undo_state, &undo_toast);
     });
 
     let profile_ui = ui.as_weak();
     let profile_state = Arc::clone(state);
+    let profile_toast = Rc::clone(&saved_toast_timer);
     ui.on_save_profile(move || {
         if let Some(ui) = profile_ui.upgrade() {
             sync_from_ui(&ui, &profile_state);
@@ -4591,9 +4750,38 @@ fn install_callbacks(
                     // The panel only knew the old saved list; refresh it so the
                     // new profile appears without waiting for an unrelated sync.
                     sync_ui(&ui, &profile_state);
+                    flash_saved_toast(&ui, &profile_toast);
                 }
                 Err(error) => ui.set_status(format!("Profile not saved: {error}").into()),
             }
+        }
+    });
+
+    // NEW PROFILE: the only visible save path. The name comes from the modal,
+    // the values are the current staged settings, and the new profile becomes
+    // the target for every later autosave. On failure the modal stays open so
+    // the owner can correct the name; the status line explains why.
+    let new_profile_ui = ui.as_weak();
+    let new_profile_state = Arc::clone(state);
+    let new_profile_toast = Rc::clone(&saved_toast_timer);
+    ui.on_save_new_profile(move |name: slint::SharedString| {
+        let Some(ui) = new_profile_ui.upgrade() else {
+            return;
+        };
+        let name = name.to_string();
+        let result = {
+            let mut state = new_profile_state.lock().unwrap();
+            state.create_profile_named(&name)
+        };
+        match result {
+            Ok(message) => {
+                ui.set_new_profile_open(false);
+                ui.set_new_profile_name("".into());
+                ui.set_status(message.into());
+                sync_ui(&ui, &new_profile_state);
+                flash_saved_toast(&ui, &new_profile_toast);
+            }
+            Err(error) => ui.set_status(error.into()),
         }
     });
 
@@ -4631,7 +4819,10 @@ fn install_callbacks(
         };
         let name = name.to_string();
         let mut state = named_state.lock().unwrap();
-        state.profile_name = name.clone();
+        // `load_profile_named` adopts the profile and sets both `profile_name`
+        // and `loaded_profile` itself. Pre-setting the name here used to leave
+        // the window naming a profile that a failed load never adopted, which
+        // the next autosave would then treat as a create target.
         let result = state.load_profile_named(&name);
         drop(state);
         match result {
@@ -4648,6 +4839,7 @@ fn install_callbacks(
     // palette's "×": the status line is the confirmation.
     let delete_named_ui = ui.as_weak();
     let delete_named_state = Arc::clone(state);
+    let delete_named_toast = Rc::clone(&saved_toast_timer);
     ui.on_delete_profile_named(move |name: slint::SharedString| {
         let Some(ui) = delete_named_ui.upgrade() else {
             return;
@@ -4663,6 +4855,7 @@ fn install_callbacks(
                 ui.set_save_ack(false);
                 ui.set_status(message.into());
                 sync_ui(&ui, &delete_named_state);
+                flash_saved_toast(&ui, &delete_named_toast);
             }
             Err(error) => ui.set_status(format!("Profile not deleted: {error}").into()),
         }
@@ -4672,6 +4865,7 @@ fn install_callbacks(
     // name in the field. `profile_name` is the adopted profile's name.
     let delete_loaded_ui = ui.as_weak();
     let delete_loaded_state = Arc::clone(state);
+    let delete_loaded_toast = Rc::clone(&saved_toast_timer);
     ui.on_delete_loaded_profile(move || {
         let Some(ui) = delete_loaded_ui.upgrade() else {
             return;
@@ -4685,6 +4879,7 @@ fn install_callbacks(
                 ui.set_save_ack(false);
                 ui.set_status(message.into());
                 sync_ui(&ui, &delete_loaded_state);
+                flash_saved_toast(&ui, &delete_loaded_toast);
             }
             Err(error) => ui.set_status(format!("Profile not deleted: {error}").into()),
         }
@@ -4692,11 +4887,19 @@ fn install_callbacks(
 
     let edit_ui = ui.as_weak();
     let edit_state = Arc::clone(state);
+    let edit_toast = Rc::clone(&saved_toast_timer);
     ui.on_edit_changed(move || {
-        if let Some(ui) = edit_ui.upgrade() {
-            sync_from_ui(&ui, &edit_state);
-            edit_state.lock().unwrap().dirty = true;
+        let Some(ui) = edit_ui.upgrade() else {
+            return;
+        };
+        sync_from_ui(&ui, &edit_state);
+        {
+            let mut state = edit_state.lock().unwrap();
+            state.dirty = true;
         }
+        // Auto-save is synchronous: every slider tick, DPI preset/count change
+        // and K95 colour edit lands on disk before this callback returns.
+        autosave_now(&ui, &edit_state, &edit_toast);
     });
 
     // A lighting callout (or one of the diagram's light rings) selected its
@@ -4719,6 +4922,7 @@ fn install_callbacks(
     // entry for the selected device, then persist it to profiles.json.
     let palette_save_ui = ui.as_weak();
     let palette_save_state = Arc::clone(state);
+    let palette_save_toast = Rc::clone(&saved_toast_timer);
     ui.on_save_saved_color(move |target| {
         let Some(ui) = palette_save_ui.upgrade() else {
             return;
@@ -4748,6 +4952,7 @@ fn install_callbacks(
                     )
                     .into(),
                 );
+                flash_saved_toast(&ui, &palette_save_toast);
             }
             Ok(()) => {
                 sync_ui(&ui, &palette_save_state);
@@ -4759,6 +4964,7 @@ fn install_callbacks(
                     )
                     .into(),
                 );
+                flash_saved_toast(&ui, &palette_save_toast);
             }
             // PaletteError::Full arrives here as a readable status line.
             Err(error) => ui.set_status(error.into()),
@@ -4796,6 +5002,7 @@ fn install_callbacks(
     // selected device is the only model this needs.
     let palette_forget_ui = ui.as_weak();
     let palette_forget_state = Arc::clone(state);
+    let palette_forget_toast = Rc::clone(&saved_toast_timer);
     ui.on_forget_saved_color(move |color| {
         let Some(ui) = palette_forget_ui.upgrade() else {
             return;
@@ -4817,14 +5024,17 @@ fn install_callbacks(
             sync_ui(&ui, &palette_forget_state);
         }
         match result {
-            Ok(()) if existed => ui.set_status(
-                format!(
-                    "Removed {} from {}'s saved palette.",
-                    color.to_hex(),
-                    model.display_name()
-                )
-                .into(),
-            ),
+            Ok(()) if existed => {
+                ui.set_status(
+                    format!(
+                        "Removed {} from {}'s saved palette.",
+                        color.to_hex(),
+                        model.display_name()
+                    )
+                    .into(),
+                );
+                flash_saved_toast(&ui, &palette_forget_toast);
+            }
             Ok(()) => {
                 ui.set_status(format!("{} is not in the saved palette.", color.to_hex()).into())
             }
@@ -4868,6 +5078,7 @@ fn install_callbacks(
     let picker_wheel_ui = ui.as_weak();
     let picker_wheel_state = Arc::clone(state);
     let picker_wheel_session = Arc::clone(&picker);
+    let picker_wheel_toast = Rc::clone(&saved_toast_timer);
     ui.on_picker_wheel(move |x, y| {
         let Some(ui) = picker_wheel_ui.upgrade() else {
             return;
@@ -4892,11 +5103,16 @@ fn install_callbacks(
         }
         sync_ui(&ui, &picker_wheel_state);
         sync_picker(&ui, hsv);
+        // A picker drag is a staged-value mutation like a slider drag, so it
+        // uses the same synchronous save path: no session-only colour can be
+        // lost if the process exits mid-session.
+        autosave_now(&ui, &picker_wheel_state, &picker_wheel_toast);
     });
 
     let picker_brightness_ui = ui.as_weak();
     let picker_brightness_state = Arc::clone(state);
     let picker_brightness_session = Arc::clone(&picker);
+    let picker_brightness_toast = Rc::clone(&saved_toast_timer);
     ui.on_picker_brightness(move |value| {
         let Some(ui) = picker_brightness_ui.upgrade() else {
             return;
@@ -4919,6 +5135,7 @@ fn install_callbacks(
         }
         sync_ui(&ui, &picker_brightness_state);
         sync_picker(&ui, hsv);
+        autosave_now(&ui, &picker_brightness_state, &picker_brightness_toast);
     });
 
     // CANCEL puts the colour back exactly as the picker found it and restores
@@ -4926,6 +5143,7 @@ fn install_callbacks(
     let picker_cancel_ui = ui.as_weak();
     let picker_cancel_state = Arc::clone(state);
     let picker_cancel_session = Arc::clone(&picker);
+    let picker_cancel_toast = Rc::clone(&saved_toast_timer);
     ui.on_picker_cancel(move || {
         let Some(ui) = picker_cancel_ui.upgrade() else {
             return;
@@ -4943,6 +5161,9 @@ fn install_callbacks(
         sync_ui(&ui, &picker_cancel_state);
         ui.set_picker_open(false);
         ui.set_status(format!("{} colour kept.", session.target.label()).into());
+        // Cancelling restores the pre-session colour; if the drag had already
+        // saved intermediates, put the restored value back on disk too.
+        autosave_now(&ui, &picker_cancel_state, &picker_cancel_toast);
     });
 
     // APPLY keeps the colour the live session already staged; the main action
@@ -4950,6 +5171,7 @@ fn install_callbacks(
     let picker_apply_ui = ui.as_weak();
     let picker_apply_state = Arc::clone(state);
     let picker_apply_session = Arc::clone(&picker);
+    let picker_apply_toast = Rc::clone(&saved_toast_timer);
     ui.on_picker_apply(move || {
         let Some(ui) = picker_apply_ui.upgrade() else {
             return;
@@ -4961,6 +5183,7 @@ fn install_callbacks(
         };
         let color = picker_apply_state.lock().unwrap().color(session.target);
         ui.set_status(format!("{} set to {}.", session.target.label(), color.to_hex()).into());
+        autosave_now(&ui, &picker_apply_state, &picker_apply_toast);
     });
 
     let bind_ui = ui.as_weak();
@@ -5221,6 +5444,7 @@ fn install_callbacks(
     let bind_counter = Arc::clone(worker_commands);
     let bind_capture = Arc::clone(capture_active);
     let bind_target_state = Arc::clone(capture_target);
+    let bind_toast = Rc::clone(&saved_toast_timer);
     ui.on_bind_target(move |usage: i32, target_g: i32| {
         let Some(ui) = bind_ui.upgrade() else {
             return;
@@ -5258,6 +5482,7 @@ fn install_callbacks(
             ui.set_binding_function("Key press".into());
             ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
             ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
+            flash_saved_toast(&ui, &bind_toast);
             ui.invoke_restart_remap();
             return;
         }
@@ -5324,6 +5549,7 @@ fn install_callbacks(
     let clear_state = Arc::clone(state);
     let clear_tx = commands.clone();
     let clear_counter = Arc::clone(worker_commands);
+    let clear_toast = Rc::clone(&saved_toast_timer);
     ui.on_clear_keybind(move || {
         let Some(ui) = clear_ui.upgrade() else {
             return;
@@ -5343,6 +5569,7 @@ fn install_callbacks(
             ui.set_binding_current("Not bound".into());
             ui.set_binding_function("Unbound".into());
             ui.set_bind_result(format!("G{g} binding cleared").into());
+            flash_saved_toast(&ui, &clear_toast);
             ui.invoke_restart_remap();
             return;
         }
@@ -5397,6 +5624,7 @@ fn install_callbacks(
 
     let save_macro_ui = ui.as_weak();
     let save_macro_state = Arc::clone(state);
+    let save_macro_toast = Rc::clone(&saved_toast_timer);
     ui.on_save_macro_editor(move || {
         let Some(ui) = save_macro_ui.upgrade() else {
             return;
@@ -5423,6 +5651,7 @@ fn install_callbacks(
         ui.set_bind_result(saved.bind_result.into());
         ui.set_macro_open(false);
         ui.set_status(format!("G{g} macro saved; activating...").into());
+        flash_saved_toast(&ui, &save_macro_toast);
         ui.invoke_restart_remap();
     });
 
@@ -9729,6 +9958,693 @@ mod tests {
             "the deletion must persist"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The colour a stored K95 profile holds, for the autosave tests.
+    fn stored_k95_colour(profile: &Profile) -> Rgb {
+        match &profile.settings {
+            Settings::K95Platinum(settings) => settings.static_color,
+            Settings::Sensei310(_) => panic!("expected a K95 profile"),
+        }
+    }
+
+    #[test]
+    fn autosave_persists_every_staged_setting_across_restart() {
+        let dir = temp_dir("autosave-every-value");
+        let mut app = AppState::new_at(dir.clone());
+
+        let mouse = push_test_device(&mut app, Model::Sensei310);
+        app.selected = Some(mouse);
+        let logo = Rgb::new(11, 22, 33);
+        let wheel = Rgb::new(44, 55, 66);
+        app.profile_name = "Every Value".into();
+        app.logo = logo;
+        app.wheel = wheel;
+        app.dpi1 = 1000;
+        app.dpi2 = 2000;
+        app.dpi3 = Some(3000);
+        app.dpi4 = Some(4000);
+        app.sensei_lighting_enabled = false;
+        let message = app
+            .autosave_profile()
+            .unwrap()
+            .expect("a changed staged value must write");
+        assert!(message.contains("Every Value"), "got {message:?}");
+
+        let keyboard = push_test_device(&mut app, Model::K95Platinum);
+        app.selected = Some(keyboard);
+        app.adopt_saved_profile(Model::K95Platinum);
+        let keyboard_colour = Rgb::new(77, 88, 99);
+        app.profile_name = "Keys".into();
+        app.keyboard = keyboard_colour;
+        app.autosave_profile()
+            .unwrap()
+            .expect("the keyboard colour must write");
+
+        let reopened = AppState::new_at(dir.clone());
+        let mouse_profile = reopened
+            .profiles
+            .find_named(Model::Sensei310, "Every Value")
+            .expect("the mouse profile must survive a restart");
+        match &mouse_profile.settings {
+            Settings::Sensei310(settings) => {
+                assert_eq!(settings.logo, logo);
+                assert_eq!(settings.wheel, wheel);
+                assert_eq!(settings.dpi_preset_1, 1000);
+                assert_eq!(settings.dpi_preset_2, 2000);
+                assert_eq!(settings.dpi_preset_3, Some(3000));
+                assert_eq!(settings.dpi_preset_4, Some(4000));
+                assert!(!settings.lighting_enabled);
+            }
+            Settings::K95Platinum(_) => panic!("Every Value must be a mouse profile"),
+        }
+        let k95_profile = reopened
+            .profiles
+            .find_named(Model::K95Platinum, "Keys")
+            .expect("the keyboard profile must survive a restart");
+        assert_eq!(stored_k95_colour(k95_profile), keyboard_colour);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn autosave_updates_the_loaded_profile_without_creating_a_duplicate() {
+        let dir = temp_dir("autosave-in-place");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let first = Rgb::new(34, 230, 255);
+        let second = Rgb::new(255, 45, 149);
+        app.profile_name = "Daily".into();
+        app.keyboard = first;
+        app.save_profile_for(Model::K95Platinum).unwrap();
+        app.load_profile_named("Daily").unwrap();
+
+        app.keyboard = second;
+        assert!(
+            app.autosave_profile().unwrap().is_some(),
+            "a changed value must write"
+        );
+        assert!(
+            app.autosave_profile().unwrap().is_none(),
+            "the second identical call must be a no-op"
+        );
+
+        assert_eq!(
+            app.profiles.profiles_for(Model::K95Platinum).count(),
+            1,
+            "auto-save must update the loaded profile, not append"
+        );
+        let profile = app
+            .profiles
+            .find_named(Model::K95Platinum, "Daily")
+            .expect("Daily must still exist");
+        assert_eq!(stored_k95_colour(profile), second);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn first_autosave_creates_a_default_profile_and_the_list_publishes_it() {
+        let dir = temp_dir("autosave-first");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        assert!(app.profiles.names_for(Model::K95Platinum).is_empty());
+
+        // The panel's publication cache starts with the empty list. The first
+        // autosave must change exactly that one list.
+        let mut published = PublishedModels::default();
+        let first = published.publish(model_snapshot(&app));
+        assert!(
+            first.saved_profiles.is_some(),
+            "the empty list is published"
+        );
+
+        let message = app
+            .autosave_profile()
+            .unwrap()
+            .expect("the first autosave must create a profile");
+        assert_eq!(
+            message,
+            "Created profile \"Default\" for Corsair K95 RGB Platinum."
+        );
+        assert_eq!(app.profile_name, "Default");
+        assert!(
+            app.loaded_profile.is_some(),
+            "the created default must be adopted for the next edit"
+        );
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Default".to_string()]
+        );
+        assert!(
+            app.profiles
+                .find_named(Model::K95Platinum, &app.profile_name)
+                .is_some(),
+            "can-delete-profile becomes true after a first autosave"
+        );
+
+        let changes = published.publish(model_snapshot(&app));
+        assert!(
+            changes.saved_profiles.is_some(),
+            "the new profile must publish the saved list"
+        );
+        assert_eq!(changes.rebuilds(), 1, "only the saved list may rebuild");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn create_profile_named_adopts_the_new_profile_and_rejects_duplicates() {
+        let dir = temp_dir("create-profile");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let logo = Rgb::new(12, 34, 56);
+        app.logo = logo;
+
+        let message = app.create_profile_named("Work").unwrap();
+        assert_eq!(
+            message,
+            "Created profile \"Work\" for SteelSeries Sensei 310."
+        );
+        assert_eq!(app.profile_name, "Work");
+        let id = app
+            .loaded_profile
+            .clone()
+            .expect("a created profile is the loaded profile");
+        assert_eq!(
+            app.profiles
+                .find_named(Model::Sensei310, "Work")
+                .expect("Work must be stored")
+                .id,
+            id
+        );
+
+        let error = app
+            .create_profile_named("work")
+            .expect_err("a case-insensitive duplicate must be rejected");
+        assert!(error.contains("already exists"), "got {error:?}");
+        assert!(
+            error.contains("Work"),
+            "the duplicate message must name the profile, got {error:?}"
+        );
+        assert_eq!(
+            app.profiles.profiles_for(Model::Sensei310).count(),
+            1,
+            "a rejected duplicate must not append a profile"
+        );
+        assert_eq!(app.profile_name, "Work");
+        assert_eq!(app.loaded_profile.as_deref(), Some(id.as_str()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn create_profile_named_rejects_an_empty_name() {
+        let dir = temp_dir("create-profile-empty");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+
+        for name in ["", "   ", "\t"] {
+            let error = app
+                .create_profile_named(name)
+                .expect_err("an empty or whitespace name must be rejected");
+            assert!(error.contains("Enter a profile name"), "got {error:?}");
+        }
+        assert!(app.profiles.names_for(Model::K95Platinum).is_empty());
+        assert_eq!(app.profile_name, "Default");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn editing_after_new_profile_updates_only_that_profile() {
+        let dir = temp_dir("edit-after-new");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let a_colour = Rgb::new(1, 2, 3);
+        let b_colour = Rgb::new(4, 5, 6);
+        let latest = Rgb::new(7, 8, 9);
+
+        app.keyboard = a_colour;
+        app.create_profile_named("A").unwrap();
+        app.keyboard = b_colour;
+        app.create_profile_named("B").unwrap();
+        app.keyboard = latest;
+        app.autosave_profile()
+            .unwrap()
+            .expect("editing after NEW PROFILE must write");
+
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["A".to_string(), "B".to_string()]
+        );
+        assert_eq!(
+            stored_k95_colour(
+                app.profiles
+                    .find_named(Model::K95Platinum, "A")
+                    .expect("A must survive")
+            ),
+            a_colour
+        );
+        assert_eq!(
+            stored_k95_colour(
+                app.profiles
+                    .find_named(Model::K95Platinum, "B")
+                    .expect("B must survive")
+            ),
+            latest
+        );
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "A")
+                    .expect("A must survive a restart")
+            ),
+            a_colour
+        );
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "B")
+                    .expect("B must survive a restart")
+            ),
+            latest
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn switching_profiles_loads_immediately_and_does_not_write_the_old_one() {
+        let dir = temp_dir("switch-profile");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let a_logo = Rgb::new(1, 2, 3);
+        let b_logo = Rgb::new(4, 5, 6);
+        let a_latest = Rgb::new(7, 8, 9);
+
+        app.logo = a_logo;
+        app.create_profile_named("A").unwrap();
+        app.logo = b_logo;
+        app.create_profile_named("B").unwrap();
+
+        app.load_profile_named("A").unwrap();
+        assert_eq!(app.logo, a_logo);
+        app.logo = a_latest;
+        app.autosave_profile().unwrap();
+        let path = app.profile_path.clone();
+        let before = std::fs::read(&path).unwrap();
+
+        // Switching is an adoption, not a save: the disk must be untouched and
+        // the staged values must be the target profile's immediately.
+        app.load_profile_named("B").unwrap();
+        assert_eq!(app.profile_name, "B");
+        assert_eq!(app.logo, b_logo);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let reopened = AppState::new_at(dir.clone());
+        match &reopened
+            .profiles
+            .find_named(Model::Sensei310, "A")
+            .expect("A must survive")
+            .settings
+        {
+            Settings::Sensei310(settings) => assert_eq!(settings.logo, a_latest),
+            Settings::K95Platinum(_) => panic!("A must be a mouse profile"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_the_loaded_profile_still_falls_back_and_persists() {
+        let dir = temp_dir("delete-loaded-autosave");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let a_colour = Rgb::new(1, 2, 3);
+        let b_colour = Rgb::new(4, 5, 6);
+
+        app.keyboard = a_colour;
+        app.create_profile_named("A").unwrap();
+        app.keyboard = b_colour;
+        app.create_profile_named("B").unwrap();
+        assert!(app.loaded_profile.is_some());
+        app.delete_profile_named("B").unwrap();
+
+        assert_eq!(app.profile_name, "A");
+        assert_eq!(app.keyboard, a_colour);
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["A".to_string()]
+        );
+        assert!(
+            app.profiles
+                .find_named(Model::K95Platinum, &app.profile_name)
+                .is_some(),
+            "the delete menu must stay enabled on the fallback profile"
+        );
+        assert_eq!(
+            app.loaded_profile
+                .as_deref()
+                .and_then(|id| app.profiles.get(id))
+                .map(|profile| profile.name.as_str()),
+            Some("A"),
+            "the adopted id must follow the fallback"
+        );
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["A".to_string()],
+            "the deletion must persist"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn autosave_is_a_no_op_when_nothing_changed() {
+        let dir = temp_dir("autosave-noop");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.autosave_profile()
+            .unwrap()
+            .expect("the first autosave creates Default");
+
+        let path = app.profile_path.clone();
+        let before = std::fs::read(&path).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(
+            app.autosave_profile().unwrap().is_none(),
+            "identical values must return Ok(None)"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified,
+            "a no-op autosave must not rewrite the file"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn autosave_never_renames_a_loaded_profile() {
+        let dir = temp_dir("autosave-no-rename");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.keyboard = Rgb::new(1, 2, 3);
+        app.create_profile_named("Original").unwrap();
+        let id = app.loaded_profile.clone().unwrap();
+
+        // Simulate stale window text: auto-save must resolve it against the
+        // loaded profile instead of turning the save into a rename.
+        app.profile_name = "Drifted".into();
+        app.keyboard = Rgb::new(4, 5, 6);
+        app.autosave_profile().unwrap();
+
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Original".to_string()]
+        );
+        assert_eq!(app.profile_name, "Original");
+        assert_eq!(app.loaded_profile.as_deref(), Some(id.as_str()));
+        assert_eq!(
+            stored_k95_colour(
+                app.profiles
+                    .find_named(Model::K95Platinum, "Original")
+                    .expect("Original must survive")
+            ),
+            Rgb::new(4, 5, 6)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn autosave_survives_an_adversarial_edit_switch_create_delete_sequence() {
+        let dir = temp_dir("autosave-adversarial");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.keyboard = Rgb::new(10, 20, 30);
+        app.create_profile_named("Seed").unwrap();
+
+        // Deterministic LCG: the sequence is adversarial but reproducible, and
+        // a failure prints the step so the exact transition can be replayed.
+        let mut seed = 0x5EED_1234_ABCD_9876u64;
+        let mut next = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % bound
+        };
+
+        for step in 0..120 {
+            match next(7) {
+                0 | 1 => {
+                    let mut colour = Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8);
+                    while colour == app.keyboard {
+                        colour = Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8);
+                    }
+                    app.keyboard = colour;
+                    assert!(
+                        app.autosave_profile().unwrap().is_some(),
+                        "step {step}: a changed colour must write"
+                    );
+                    let reopened = AppState::new_at(dir.clone());
+                    assert_eq!(
+                        reopened.profiles, app.profiles,
+                        "step {step}: the disk must equal memory"
+                    );
+                    assert_eq!(
+                        stored_k95_colour(
+                            reopened
+                                .profiles
+                                .find_named(Model::K95Platinum, &app.profile_name)
+                                .unwrap_or_else(|| panic!(
+                                    "step {step}: current profile {:?} vanished",
+                                    app.profile_name
+                                ))
+                        ),
+                        colour,
+                        "step {step}: the disk must hold the last staged colour"
+                    );
+                }
+                2 => {
+                    let names = app.profiles.names_for(Model::K95Platinum);
+                    if !names.is_empty() {
+                        let name = names[next(names.len())].clone();
+                        app.load_profile_named(&name).unwrap();
+                        let stored = stored_k95_colour(
+                            app.profiles
+                                .find_named(Model::K95Platinum, &name)
+                                .expect("the name just listed"),
+                        );
+                        assert_eq!(app.profile_name, name);
+                        assert_eq!(app.keyboard, stored, "step {step}: switch must load now");
+                    }
+                }
+                3 => {
+                    let name = format!("New {step}");
+                    let colour = Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8);
+                    app.keyboard = colour;
+                    let message = app.create_profile_named(&name).unwrap();
+                    assert!(message.contains(&name), "step {step}: got {message:?}");
+                    assert_eq!(app.profile_name, name);
+                    assert!(app.loaded_profile.is_some());
+                }
+                4 => {
+                    let names = app.profiles.names_for(Model::K95Platinum);
+                    if !names.is_empty() {
+                        let name = names[next(names.len())].clone();
+                        let was_loaded = app.profile_name.eq_ignore_ascii_case(&name);
+                        app.delete_profile_named(&name).unwrap();
+                        assert!(app.profiles.find_named(Model::K95Platinum, &name).is_none());
+                        if was_loaded {
+                            assert!(
+                                app.profiles
+                                    .find_named(Model::K95Platinum, &app.profile_name)
+                                    .is_some()
+                                    || app.profile_name == "Default",
+                                "step {step}: the panel points at a ghost"
+                            );
+                        }
+                    }
+                }
+                5 => {
+                    // Periodic restart proof: a fresh reader sees exactly the
+                    // same store, with no duplicate names or ids.
+                    let reopened = AppState::new_at(dir.clone());
+                    assert_eq!(reopened.profiles, app.profiles, "step {step}");
+                    let names = reopened.profiles.names_for(Model::K95Platinum);
+                    let mut seen_names = BTreeSet::new();
+                    let mut seen_ids = BTreeSet::new();
+                    for name in &names {
+                        assert!(
+                            seen_names.insert(name.to_lowercase()),
+                            "step {step}: duplicate profile name {name:?}"
+                        );
+                    }
+                    for profile in reopened.profiles.profiles_for(Model::K95Platinum) {
+                        assert!(
+                            seen_ids.insert(profile.id.clone()),
+                            "step {step}: duplicate profile id {:?}",
+                            profile.id
+                        );
+                    }
+                    assert_eq!(names.len(), seen_ids.len(), "step {step}: ghost profile");
+                }
+                _ => {
+                    // Unchanged state must not write. When no profile exists yet
+                    // (after deleting the last one), the first autosave creates
+                    // Default and is legitimately not a no-op.
+                    if app
+                        .profiles
+                        .find_named(Model::K95Platinum, &app.profile_name)
+                        .is_some()
+                    {
+                        let path = app.profile_path.clone();
+                        let before = std::fs::read(&path).unwrap();
+                        assert!(
+                            app.autosave_profile().unwrap().is_none(),
+                            "step {step}: no change must not write"
+                        );
+                        assert_eq!(std::fs::read(&path).unwrap(), before, "step {step}");
+                    }
+                }
+            }
+        }
+
+        // Final edit: the last staged values are what a restart must hold.
+        let final_colour = Rgb::new(7, 77, 177);
+        app.keyboard = final_colour;
+        assert!(app.autosave_profile().unwrap().is_some());
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(reopened.profiles, app.profiles, "final store mismatch");
+        let names = reopened.profiles.names_for(Model::K95Platinum);
+        assert_eq!(
+            names.len(),
+            reopened.profiles.profiles_for(Model::K95Platinum).count(),
+            "every profile must have exactly one name"
+        );
+        for name in &names {
+            assert!(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, name)
+                    .is_some()
+            );
+        }
+        let current = reopened
+            .profiles
+            .find_named(Model::K95Platinum, &app.profile_name)
+            .expect("the final current profile must exist");
+        assert_eq!(stored_k95_colour(current), final_colour);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn profile_panel_has_no_load_or_save_controls() {
+        let slint = include_str!("../ui/app.slint");
+        let panel = slint
+            .split("SectionLabel { label: \"PROFILE\";")
+            .nth(1)
+            .expect("the PROFILE panel exists")
+            .split("// ── main")
+            .next()
+            .expect("the main page follows the sidebar");
+        assert!(
+            !panel.contains("label: \"LOAD\""),
+            "the LOAD button must be gone from the profile panel"
+        );
+        assert!(
+            !panel.contains("label: \"SAVE\""),
+            "the SAVE button must be gone from the profile panel"
+        );
+        assert_eq!(
+            panel.matches("label: \"NEW PROFILE\"").count(),
+            1,
+            "the panel has exactly one NEW PROFILE action"
+        );
+        assert!(
+            panel.contains("GameButton {") && panel.contains("stretch: true;"),
+            "NEW PROFILE must be the panel's stretched action"
+        );
+        assert!(
+            !panel.contains("root.save-profile()") && !panel.contains("root.load-profile()"),
+            "no visible control may invoke the dead save/load callbacks"
+        );
+    }
+
+    #[test]
+    fn profile_dropdown_chevron_is_conditional_and_the_field_is_read_only() {
+        let slint = include_str!("../ui/app.slint");
+        let field = slint
+            .split("component ProfileNameField inherits Rectangle {")
+            .nth(1)
+            .expect("ProfileNameField exists")
+            .split("\n}\n")
+            .next()
+            .expect("ProfileNameField is closed");
+        assert!(
+            !field.contains("TextInput"),
+            "the profile name field must be read-only"
+        );
+        assert!(field.contains("text: root.text;"));
+        assert!(field.contains("property <bool> multiple: root.choices.length > 1;"));
+        assert!(field.contains("visible: root.multiple;"));
+        assert!(field.contains("enabled: root.enabled && root.multiple;"));
+        assert!(
+            field.contains("root.chosen(name);"),
+            "a selected row still adopts the profile"
+        );
+        assert!(slint.contains("root.load-profile-named(name);"));
+    }
+
+    #[test]
+    fn new_profile_modal_is_the_only_visible_save_path() {
+        let slint = include_str!("../ui/app.slint");
+        let modal = slint
+            .split("component NewProfileModal inherits Rectangle {")
+            .nth(1)
+            .expect("NewProfileModal exists")
+            .split("\n}\n")
+            .next()
+            .expect("NewProfileModal is closed");
+        assert!(modal.contains("text: \"NEW PROFILE\";"));
+        assert!(modal.contains("text: \"Profile name\";"));
+        assert!(modal.contains("text: \"Saves the current settings as a new profile.\";"));
+        assert!(modal.contains("label: \"CANCEL\";"));
+        assert!(modal.contains("label: \"SAVE PROFILE\";"));
+        assert!(
+            modal.contains("enabled: root.can-save;"),
+            "SAVE PROFILE must be disabled for an empty/whitespace name"
+        );
+        assert!(modal.contains("Key.Escape"));
+        assert!(slint.contains("if root.new-profile-open : Rectangle {"));
+        assert!(slint.contains("callback save-new-profile(string);"));
+        assert!(slint.contains("root.save-new-profile(root.new-profile-name);"));
+    }
+
+    #[test]
+    fn saved_toast_is_a_top_right_overlay() {
+        let slint = include_str!("../ui/app.slint");
+        assert!(slint.contains("in-out property <bool> saved-toast-visible: false;"));
+        assert!(slint.contains("text: \"Settings saved\";"));
+        assert!(
+            slint.contains("x: root.width - self.width - 18px;"),
+            "the saved toast is anchored to the right edge"
+        );
+        assert!(slint.contains("y: 18px;"));
+        assert!(slint.contains("height: 30px;"));
+        assert!(slint.contains("animate opacity { duration: 180ms; }"));
+        assert!(slint.contains("visible: root.saved-toast-visible || self.opacity > 0.0;"));
+        assert!(
+            slint.contains("background: Theme.lime;"),
+            "the achieved state needs its lime confirmation dot"
+        );
+        // The centred profile-button toast stays where it is; the new card is
+        // right-anchored, so the two never share an anchor.
+        assert!(slint.contains("x: 300px + (root.width - 300px - 220px) / 2;"));
+        let main = include_str!("main.rs");
+        assert!(
+            main.contains("const SAVED_TOAST_DURATION: Duration = Duration::from_millis(1200);")
+        );
+        assert!(main.contains("Settings changed but not saved: {error}"));
     }
 
     #[test]

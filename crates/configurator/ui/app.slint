@@ -706,17 +706,21 @@ component SavedSwatch inherits Rectangle {
     }
 }
 
-// The profile name field: the editable name occupies the whole control and a
-// chevron sits on its trailing edge. Only the chevron opens the saved-profile
-// list, so typing a new name never pops a menu. The list opens upwards because
-// the PROFILE panel is pinned to the bottom of the sidebar.
+// The profile name field: a read-only display of the loaded profile, with a
+// trailing chevron. The whole field opens the saved-profile list, but only when
+// there is more than one profile to switch to: with a single saved profile the
+// readout is inert and no arrow is drawn. The list opens upwards because the
+// PROFILE panel is pinned to the bottom of the sidebar.
 component ProfileNameField inherits Rectangle {
-    in-out property <string> text;
+    in property <string> text;
     in property <[string]> choices;
     in property <bool> enabled: true;
     callback chosen(string);
 
     height: 34px;
+    // The dropdown exists only when it has somewhere to go. This one property
+    // drives the chevron, the hit target and the trailing text inset together.
+    property <bool> multiple: root.choices.length > 1;
 
     // The one input treatment: neutral recessed surface, 1px hairline and an
     // ice focus ring. The value is normal text; selection is violet, so a
@@ -724,29 +728,25 @@ component ProfileNameField inherits Rectangle {
     InputFrame {
         width: parent.width;
         height: parent.height;
-        focused: name-input.has-focus;
 
-        name-input := TextInput {
+        Text {
             x: 10px;
             y: 0;
-            width: max(parent.width - 40px, 24px);
+            width: max(parent.width - (root.multiple ? 40px : 20px), 24px);
             height: parent.height;
-            enabled: root.enabled;
-            text <=> root.text;
-            color: Theme.text;
-            selection-background-color: Theme.violet;
-            selection-foreground-color: Theme.violet-ink;
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.muted;
             font-size: 12px;
             vertical-alignment: center;
-            single-line: true;
-            accessible-role: text-input;
+            overflow: elide;
+            accessible-role: AccessibleRole.text;
             accessible-label: "Profile name";
         }
-        // TextInput has no placeholder, so the hint is its own peer text.
+        // The readout has no editor, so an empty name needs its own hint.
         Text {
-            visible: root.text == "" && !name-input.has-focus;
+            visible: root.text == "";
             x: 10px;
-            width: max(parent.width - 40px, 24px);
+            width: max(parent.width - 20px, 24px);
             height: parent.height;
             text: "Profile name";
             color: Theme.dim;
@@ -755,26 +755,31 @@ component ProfileNameField inherits Rectangle {
         }
     }
 
+    // One hit surface for the whole readout, sitting above the frame. The
+    // chevron is a mark, not a second control: clicking the name and clicking
+    // the arrow are the same action.
+    field-ta := TouchArea {
+        enabled: root.enabled && root.multiple;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: "Saved profiles";
+        clicked => { choices-popup.show(); }
+    }
+
     Rectangle {
+        visible: root.multiple;
         x: parent.width - 30px;
         y: 3px;
         width: 26px;
         height: parent.height - 6px;
         border-radius: 7px;
-        background: chevron-ta.has-hover && root.choices.length > 0 ? #ffffff12 : transparent;
+        background: field-ta.has-hover && root.enabled ? #ffffff12 : transparent;
         Text {
             text: "▾";
-            color: root.enabled && root.choices.length > 0 ? Theme.muted : Theme.dim;
+            color: root.enabled ? Theme.muted : Theme.dim;
             font-size: 11px;
             horizontal-alignment: center;
             vertical-alignment: center;
-        }
-        chevron-ta := TouchArea {
-            enabled: root.enabled && root.choices.length > 0;
-            mouse-cursor: pointer;
-            accessible-role: button;
-            accessible-label: "Saved profiles";
-            clicked => { choices-popup.show(); }
         }
     }
 
@@ -2847,6 +2852,127 @@ component MacroEditorModal inherits Rectangle {
     }
 }
 
+// The NEW PROFILE modal: the one explicit save path left. The panel shows the
+// loaded profile read-only, so naming a new profile happens here. The current
+// staged settings become the new profile's values. The name field takes focus
+// on open and handles Esc; the SAVE button is inert until the trimmed name is
+// non-empty, and Rust keeps the modal open when the name is a duplicate.
+component NewProfileModal inherits Rectangle {
+    in-out property <string> name;
+    callback cancel;
+    callback save;
+
+    // Slint 1.19 has no trim(); a single-line field cannot contain tabs or
+    // newlines, so stripping spaces is the whitespace rule here. Rust trims
+    // and rejects again, so a pasted oddity never reaches the store.
+    property <bool> can-save: !root.name.replace-all(" ", "").is-empty;
+
+    width: 400px;
+    height: 222px;
+    border-radius: Theme.radius;
+    background: Theme.surface-raised;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalBox {
+        padding: 16px;
+        spacing: 10px;
+        alignment: start;
+
+        HorizontalBox {
+            height: 24px;
+            spacing: 8px;
+            Text {
+                text: "NEW PROFILE";
+                color: Theme.violet;
+                font-size: 10px;
+                font-weight: 800;
+                letter-spacing: 1.2px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GameButton {
+                label: "×";
+                ghost: true;
+                btn-width: 26px;
+                btn-height: 26px;
+                text-size: 13px;
+                clicked => { root.cancel(); }
+            }
+        }
+
+        InputFrame {
+            height: 38px;
+            focused: name-input.has-focus;
+
+            name-input := TextInput {
+                x: 10px;
+                y: 0;
+                width: max(parent.width - 20px, 24px);
+                height: parent.height;
+                text <=> root.name;
+                color: Theme.text;
+                selection-background-color: Theme.violet;
+                selection-foreground-color: Theme.violet-ink;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "New profile name";
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.cancel();
+                        accept
+                    } else {
+                        reject
+                    }
+                }
+            }
+            // TextInput has no placeholder, so the hint is its own peer text.
+            Text {
+                visible: root.name == "" && !name-input.has-focus;
+                x: 10px;
+                width: max(parent.width - 20px, 24px);
+                height: parent.height;
+                text: "Profile name";
+                color: Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: "Saves the current settings as a new profile.";
+            color: Theme.dim;
+            font-size: 10px;
+        }
+
+        Rectangle { height: 1px; background: Theme.border-soft; }
+
+        HorizontalBox {
+            height: 34px;
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            GameButton {
+                label: "CANCEL";
+                ghost: true;
+                btn-width: 96px;
+                btn-height: 34px;
+                clicked => { root.cancel(); }
+            }
+            GameButton {
+                label: "SAVE PROFILE";
+                primary: true;
+                btn-width: 132px;
+                btn-height: 34px;
+                enabled: root.can-save;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Rebind";
     preferred-width: 1180px;
@@ -2979,8 +3105,23 @@ export component AppWindow inherits Window {
     // the device changes under it (the mouse is unplugged), close it rather
     // than leave a mouse-flash prompt over another device.
     changed is-sensei => { if !root.is-sensei { root.save-confirm-open = false; } }
+    // A profile can only be created for the selected device; losing the
+    // selection or changing device closes the modal instead of leaving a save
+    // pointed at a different device's staged values.
+    changed has-selection => { if !root.has-selection { root.new-profile-open = false; } }
+    changed selected-index => { root.new-profile-open = false; }
     in-out property <bool> save-available: false;
     in-out property <string> profile-name: "";
+    // The NEW PROFILE modal. The loaded-profile readout above is deliberately
+    // not an editor: a new name is entered here and saved from the staged
+    // settings. Empty/whitespace names cannot be submitted; Rust reports a
+    // duplicate and leaves the modal open.
+    in-out property <bool> new-profile-open: false;
+    in-out property <string> new-profile-name: "";
+    // The tiny top-right confirmation. Rust latches it after a JSON-store
+    // write and clears it ~1.2 s later; the card's own 180 ms opacity
+    // animation is the fade.
+    in-out property <bool> saved-toast-visible: false;
     // Name flashed by the keyboard's own profile button. Rust sets it on a
     // press and clears it after ~1.2 s; the overlay's opacity animation is the
     // fade, so an empty string fades the card instead of popping it away.
@@ -3260,6 +3401,9 @@ export component AppWindow inherits Window {
     callback save-profile();
     callback load-profile();
     callback load-profile-named(string);
+    // NEW PROFILE is the only visible save path. The name comes from the
+    // modal; the current staged settings become the new profile.
+    callback save-new-profile(string);
     // Delete one saved profile of the selected device by name. Kept for the
     // load-by-name path's symmetry; the ⋯ menu uses `delete-loaded-profile`.
     callback delete-profile-named(string);
@@ -3471,20 +3615,30 @@ export component AppWindow inherits Window {
                                     delete-profile => { root.delete-loaded-profile(); }
                                 }
                             }
-                            // One typable field: the name on the left, the
-                            // saved-profile chevron on its trailing edge.
+                            // A read-only readout of the loaded profile. With
+                            // two or more saved profiles the whole field opens
+                            // the list; picking a row adopts it immediately.
                             ProfileNameField {
-                                text <=> root.profile-name;
+                                text: root.profile-name;
                                 choices: root.saved-profiles;
                                 chosen(name) => {
                                     root.profile-name = name;
                                     root.load-profile-named(name);
                                 }
                             }
-                            HorizontalBox {
-                                spacing: 8px;
-                                GameButton { label: "LOAD"; ghost: true; btn-width: 92px; enabled: root.has-selection && !root.busy; clicked => { root.load-profile(); } }
-                                GameButton { label: "SAVE"; ghost: true; btn-width: 92px; enabled: root.has-selection && !root.busy; clicked => { root.save-profile(); } }
+                            // One action in the panel now that LOAD/SAVE are
+                            // gone. Creating a profile is the only moment a
+                            // name is typed, and that happens in the modal.
+                            GameButton {
+                                label: "NEW PROFILE";
+                                ghost: true;
+                                stretch: true;
+                                btn-height: 34px;
+                                enabled: root.has-selection && !root.busy;
+                                clicked => {
+                                    root.new-profile-name = "";
+                                    root.new-profile-open = true;
+                                }
                             }
                         }
                     }
@@ -4937,6 +5091,48 @@ export component AppWindow inherits Window {
         }
     }
 
+    // ── settings-saved toast ──────────────────────────────────────────────
+    // A tiny top-right confirmation that the JSON store was updated. It is a
+    // separate overlay from the centred profile-button toast, so the two can
+    // never share a pixel. Rust latches `saved-toast-visible` for ~1.2 s; the
+    // 180 ms opacity animation is the fade in and out, and the `visible`
+    // fallback retires the card when that animation reaches zero. Presentation
+    // only: no pointer handlers.
+    Rectangle {
+        x: root.width - self.width - 18px;
+        y: 18px;
+        width: 148px;
+        height: 30px;
+        border-radius: 15px;
+        background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.border;
+        opacity: root.saved-toast-visible ? 1.0 : 0.0;
+        visible: root.saved-toast-visible || self.opacity > 0.0;
+        animate opacity { duration: 180ms; }
+        HorizontalBox {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            alignment: center;
+            spacing: 7px;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.lime;
+            }
+            Text {
+                text: "Settings saved";
+                color: Theme.text;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
     if root.button-capture-active : Rectangle {
         x: (root.width - 620px) / 2;
         y: 96px;
@@ -5037,6 +5233,32 @@ export component AppWindow inherits Window {
             text <=> root.macro-text;
             cancel => { root.cancel-macro-editor(); }
             save => { root.save-macro-editor(); }
+        }
+    }
+
+    // ── modal NEW PROFILE ────────────────────────────────────────────────
+    // Same scrim language as the other modals. The name field takes focus and
+    // handles Esc; SAVE calls Rust, which closes the modal only on success so
+    // a duplicate name can be corrected in place.
+    if root.new-profile-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #050608c4;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { }
+        }
+
+        NewProfileModal {
+            x: (parent.width - self.width) / 2;
+            y: max((parent.height - self.height) / 2, 24px);
+            name <=> root.new-profile-name;
+            cancel => { root.new-profile-open = false; }
+            save => { root.save-new-profile(root.new-profile-name); }
         }
     }
 }

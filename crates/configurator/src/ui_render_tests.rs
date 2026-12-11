@@ -26,6 +26,7 @@ use slint::{ComponentHandle, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::time::Duration;
 
 const W: usize = 1180;
 const H: usize = 912;
@@ -317,6 +318,31 @@ fn render_sensei_pages() {
     ui.set_macro_open(false);
     ui.set_capture_active(true);
     render_k95_frame(&window, &dir, "kbd-page-0-capture");
+
+    // Profile-panel evidence: the read-only loaded name with its dropdown
+    // chevron, the NEW PROFILE modal, and the top-right settings-saved toast.
+    ui.set_capture_active(false);
+    ui.set_profile_name("Focus Shell".into());
+    ui.set_can_delete_profile(true);
+    let saved_profiles: Vec<slint::SharedString> = ["Focus Shell", "Tournament", "Daily"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    ui.set_saved_profiles(ModelRc::from(Rc::new(VecModel::from(saved_profiles))));
+
+    ui.set_new_profile_name("Tournament".into());
+    ui.set_new_profile_open(true);
+    render_k95_frame(&window, &dir, "profile-panel-new-profile");
+
+    ui.set_new_profile_open(false);
+    ui.set_new_profile_name("".into());
+    ui.set_saved_toast_visible(true);
+    // The card has a 180 ms fade-in. Give the software clock that time so the
+    // capture is the fully visible pill, not its first animation frame.
+    std::thread::sleep(Duration::from_millis(220));
+    slint::platform::update_timers_and_animations();
+    render_k95_frame(&window, &dir, "profile-panel-saved-toast");
+    ui.set_saved_toast_visible(false);
 }
 
 /// Paint the current K95 state into `target/ui-render/{stem}.ppm` and, on
