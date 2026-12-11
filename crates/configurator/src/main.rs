@@ -2329,6 +2329,7 @@ fn apply_captured_key(
             }
         }
         ui.set_binding_current(format!("G{} → {name}", target.g).into());
+        ui.set_binding_function("Key press".into());
         ui.set_bind_result(format!("G{} bound to {name}", target.g).into());
         ui.invoke_restart_remap();
     } else if target.usage > 0 {
@@ -2342,6 +2343,7 @@ fn apply_captured_key(
                 ui.set_binding_current(
                     format!("{} → {name} (host-only)", ui.get_selected_key_label()).into(),
                 );
+                ui.set_binding_function("Host key remap".into());
                 ui.set_bind_result(
                     format!("{} bound to {name}", ui.get_selected_key_label()).into(),
                 );
@@ -2972,6 +2974,80 @@ fn binding_label(
     } else {
         "Not bound".to_string()
     }
+}
+
+/// The `FUNCTION` line under the selected key's current binding. A G key names
+/// the kind of action it stores; a normal key names whether the host map
+/// remaps it. An empty Text (or Sequence) action is the cleared state, so it
+/// reads `Unbound` exactly like the binding line's `Not bound`.
+fn binding_function(
+    usage: u32,
+    g: usize,
+    actions: &[gkey::GAction; 6],
+    mappings: &[peripheral_host::hostkeymap::KeyMapping],
+) -> &'static str {
+    if (1..=6).contains(&g) {
+        return match &actions[g - 1] {
+            gkey::GAction::Key { .. } => "Key press",
+            gkey::GAction::Chord { .. } => "Chord",
+            gkey::GAction::Text { text } if text.is_empty() => "Unbound",
+            gkey::GAction::Text { .. } => "Text macro",
+            gkey::GAction::Sequence { steps } if steps.is_empty() => "Unbound",
+            gkey::GAction::Sequence { .. } => "Sequence",
+        };
+    }
+    if usage > 0 && mappings.iter().any(|mapping| mapping.src_usage() == usage) {
+        "Host key remap"
+    } else {
+        "No host remap"
+    }
+}
+
+/// What the inspector publishes after one macro save. Keeping it a value means
+/// the modal callback and its test read the same three strings.
+struct MacroSaved {
+    current: String,
+    function: &'static str,
+    bind_result: String,
+}
+
+/// The text the ADD MACRO editor starts with: the stored text only when the
+/// selected G key already holds a `Text` action, otherwise empty.
+fn macro_text(actions: &[gkey::GAction; 6], g: usize) -> String {
+    if (1..=6).contains(&g)
+        && let gkey::GAction::Text { text } = &actions[g - 1]
+    {
+        return text.clone();
+    }
+    String::new()
+}
+
+/// Save one G key's macro. Trimmed empty text is the clear path: it stores the
+/// canonical empty `Text` action, which `binding_label`/`binding_function`
+/// already read as `Not bound` / `Unbound`.
+fn save_macro_action(state: &mut AppState, g: usize, text: &str) -> Result<MacroSaved, String> {
+    if !(1..=6).contains(&g) {
+        return Err("not a G key".into());
+    }
+    let text = text.trim().to_string();
+    let action = gkey::GAction::Text { text: text.clone() };
+    state.set_gkey_action(g - 1, action)?;
+    let function = binding_function(0, g, &state.gkey_actions, &[]);
+    let current = if text.is_empty() {
+        "Not bound".to_string()
+    } else {
+        gkey::GAction::Text { text: text.clone() }.label()
+    };
+    let bind_result = if text.is_empty() {
+        format!("G{g} macro cleared")
+    } else {
+        format!("G{g} macro saved")
+    };
+    Ok(MacroSaved {
+        current,
+        function,
+        bind_result,
+    })
 }
 
 /// The MOUSE BUTTONS page exposes the first seven slots of the device map.
@@ -5182,6 +5258,7 @@ fn install_callbacks(
                 }
             }
             ui.set_binding_current(format!("G{source_g} → {target_name}").into());
+            ui.set_binding_function("Key press".into());
             ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
             ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
             ui.invoke_restart_remap();
@@ -5206,6 +5283,7 @@ fn install_callbacks(
                     )
                     .into(),
                 );
+                ui.set_binding_function("Host key remap".into());
                 ui.set_bind_result(
                     format!(
                         "{} bound to {} (host-only)",
@@ -5242,6 +5320,7 @@ fn install_callbacks(
             Vec::new()
         };
         ui.set_binding_current(binding_label(usage, g, &actions, &mappings).into());
+        ui.set_binding_function(binding_function(usage, g, &actions, &mappings).into());
     });
 
     let clear_ui = ui.as_weak();
@@ -5265,6 +5344,7 @@ fn install_callbacks(
                 }
             }
             ui.set_binding_current("Not bound".into());
+            ui.set_binding_function("Unbound".into());
             ui.set_bind_result(format!("G{g} binding cleared").into());
             ui.invoke_restart_remap();
             return;
@@ -5280,11 +5360,73 @@ fn install_callbacks(
                 clear_counter.fetch_add(1, Ordering::Relaxed);
                 clear_state.lock().unwrap().busy = true;
                 ui.set_binding_current("Not bound".into());
+                ui.set_binding_function("No host remap".into());
                 ui.set_bind_result(format!("{label} keybind cleared").into());
                 ui.set_status(format!("Clearing the binding for {label}...").into());
             }
             Err(_) => ui.set_status("Worker busy; binding not cleared.".into()),
         }
+    });
+
+    // ADD MACRO: the editor is a modal over the page. Opening reads the stored
+    // Text action, saving writes it through the same `set_gkey_action` path as
+    // every other binding, so the live remap sees it without a second store.
+    let open_macro_ui = ui.as_weak();
+    let open_macro_state = Arc::clone(state);
+    ui.on_open_macro_editor(move || {
+        let Some(ui) = open_macro_ui.upgrade() else {
+            return;
+        };
+        let g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
+        if g == 0 {
+            ui.set_status("Select a G key before adding a macro.".into());
+            return;
+        }
+        let text = {
+            let state = open_macro_state.lock().unwrap();
+            macro_text(&state.gkey_actions, g)
+        };
+        ui.set_macro_target_label(ui.get_selected_key_label());
+        ui.set_macro_text(text.into());
+        ui.set_macro_open(true);
+    });
+
+    let cancel_macro_ui = ui.as_weak();
+    ui.on_cancel_macro_editor(move || {
+        if let Some(ui) = cancel_macro_ui.upgrade() {
+            ui.set_macro_open(false);
+        }
+    });
+
+    let save_macro_ui = ui.as_weak();
+    let save_macro_state = Arc::clone(state);
+    ui.on_save_macro_editor(move || {
+        let Some(ui) = save_macro_ui.upgrade() else {
+            return;
+        };
+        let g = usize::try_from(ui.get_selected_key_g().max(0)).unwrap_or(0);
+        if g == 0 {
+            ui.set_bind_result("Select a G key before adding a macro.".into());
+            return;
+        }
+        let text = ui.get_macro_text();
+        let saved = {
+            let mut state = save_macro_state.lock().unwrap();
+            match save_macro_action(&mut state, g, &text) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    ui.set_bind_result(format!("G{g} macro not saved: {error}").into());
+                    ui.set_status(format!("G{g} macro not saved: {error}").into());
+                    return;
+                }
+            }
+        };
+        ui.set_binding_current(saved.current.into());
+        ui.set_binding_function(saved.function.into());
+        ui.set_bind_result(saved.bind_result.into());
+        ui.set_macro_open(false);
+        ui.set_status(format!("G{g} macro saved; activating...").into());
+        ui.invoke_restart_remap();
     });
 
     let stop_ui = ui.as_weak();
@@ -7415,15 +7557,15 @@ mod tests {
                 pair[1]
             );
         }
-        // The labels also live in the Slint badge; assert both layers agree so
-        // the Rust status line cannot name a state the badge draws differently.
+        // The four states are a Rust-only projection now: the inspector shows
+        // the selected key, not a remap badge, so the removed component is
+        // gone. The page's own wording contract is asserted in
+        // `the_key_bindings_page_is_one_shared_inspector`.
         let slint = include_str!("../ui/app.slint");
-        for (_, _, label) in expected {
-            assert!(
-                slint.contains(&format!("\"{label}\"")),
-                "app.slint is missing the {label} badge"
-            );
-        }
+        assert!(
+            !slint.contains("component RemapStatus"),
+            "the remap badge component must be gone"
+        );
     }
 
     /// The mouse must not move when the Sensei tab changes. The position is
@@ -8064,7 +8206,6 @@ mod tests {
         for (marker, minimum) in [
             ("text: \"ACTIVE\";", "min-width: 40px;"),
             ("text: root.k95-lighting-active ?", "min-width: 150px;"),
-            ("text: root.state == 1 ? \"ACTIVE\"", "min-width: 170px;"),
             ("text: root.profile-toast-label;", "min-width: 120px;"),
             ("text: root.state-label;", "min-width: 60px;"),
             ("text: \"CANNOT BE UNDONE\";", "min-width: 108px;"),
@@ -8683,6 +8824,241 @@ mod tests {
         assert_eq!(binding_label(67, 0, &actions, &mappings), "F10 → PageUp");
         assert_eq!(binding_label(68, 0, &actions, &mappings), "Not bound");
         assert_eq!(binding_label(0, 0, &actions, &[]), "Not bound");
+    }
+
+    /// Every G action kind has exactly one `FUNCTION` word, and a normal key
+    /// names whether the host map remaps it. Empty text/sequence is the
+    /// cleared state, matching `binding_label`'s `Not bound`.
+    #[test]
+    fn binding_function_names_every_g_action_and_host_remap() {
+        let mut actions: [gkey::GAction; 6] =
+            std::array::from_fn(|_| gkey::GAction::Key { usage: 4 });
+        actions[0] = gkey::GAction::Key { usage: 75 };
+        actions[1] = gkey::GAction::Text {
+            text: "hello".into(),
+        };
+        actions[2] = gkey::GAction::Chord {
+            modifiers: gkey::MOD_CMD,
+            usage: 6,
+        };
+        actions[3] = gkey::GAction::Sequence {
+            steps: vec![gkey::Step {
+                modifiers: gkey::MOD_CMD,
+                usage: 6,
+            }],
+        };
+        actions[4] = gkey::GAction::Text {
+            text: String::new(),
+        };
+        let mappings = vec![peripheral_host::hostkeymap::KeyMapping::new(67, 75)];
+
+        assert_eq!(binding_function(0, 1, &actions, &[]), "Key press");
+        assert_eq!(binding_function(0, 2, &actions, &[]), "Text macro");
+        assert_eq!(binding_function(0, 3, &actions, &[]), "Chord");
+        assert_eq!(binding_function(0, 4, &actions, &[]), "Sequence");
+        assert_eq!(binding_function(0, 5, &actions, &[]), "Unbound");
+        assert_eq!(
+            binding_function(67, 0, &actions, &mappings),
+            "Host key remap"
+        );
+        assert_eq!(
+            binding_function(68, 0, &actions, &mappings),
+            "No host remap"
+        );
+        assert_eq!(binding_function(0, 0, &actions, &[]), "No host remap");
+
+        actions[5] = gkey::GAction::Sequence { steps: Vec::new() };
+        assert_eq!(
+            binding_function(0, 6, &actions, &[]),
+            "Unbound",
+            "an empty sequence is the cleared state"
+        );
+    }
+
+    /// ADD MACRO writes the same `Text` action the live remap reads, sets the
+    /// inspector's function line, and persists through `gkeys.json`. An empty
+    /// editor is the clear path.
+    #[test]
+    fn saving_a_macro_persists_a_text_action_and_its_function() {
+        let dir = temp_dir("gkey-macro");
+        let mut app = AppState::new_at(dir.clone());
+
+        let saved = save_macro_action(&mut app, 1, "  hello world  ").unwrap();
+        assert_eq!(
+            app.gkey_actions[0],
+            gkey::GAction::Text {
+                text: "hello world".into()
+            },
+            "the macro save must trim and store a Text action"
+        );
+        assert_eq!(saved.current, "Text \"hello world\"");
+        assert_eq!(saved.function, "Text macro");
+        assert_eq!(saved.bind_result, "G1 macro saved");
+        assert_eq!(binding_function(0, 1, &app.gkey_actions, &[]), "Text macro");
+        assert_eq!(
+            app.gkey_actions[1],
+            gkey::GAction::Key { usage: 4 },
+            "the other G slots must not move"
+        );
+
+        // gkeys.json is the store: opening a fresh state sees the macro, and
+        // the editor would prefill its text.
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.gkey_actions[0],
+            gkey::GAction::Text {
+                text: "hello world".into()
+            }
+        );
+        assert_eq!(macro_text(&reopened.gkey_actions, 1), "hello world");
+
+        let cleared = save_macro_action(&mut app, 1, "   ").unwrap();
+        assert_eq!(
+            app.gkey_actions[0],
+            gkey::GAction::Text {
+                text: String::new()
+            },
+            "empty text clears the macro"
+        );
+        assert_eq!(cleared.current, "Not bound");
+        assert_eq!(cleared.function, "Unbound");
+        assert_eq!(cleared.bind_result, "G1 macro cleared");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A normal key can never grow a macro action: the editor requires a
+    /// selected G key and leaves the G action store untouched otherwise.
+    #[test]
+    fn a_normal_key_has_no_macro_action() {
+        let dir = temp_dir("gkey-macro-normal");
+        let mut app = AppState::new_at(dir.clone());
+        let before = app.gkey_actions.clone();
+
+        assert!(save_macro_action(&mut app, 0, "hello").is_err());
+        assert_eq!(app.gkey_actions, before);
+        assert_eq!(macro_text(&app.gkey_actions, 0), "");
+        assert_eq!(
+            binding_function(4, 0, &app.gkey_actions, &[]),
+            "No host remap"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The KEY BINDINGS page body, from its tab conditional to LIGHTING.
+    fn key_bindings_page(slint: &str) -> &str {
+        let start = slint
+            .find("if root.k95-page == 0 : VerticalBox {")
+            .expect("the KEY BINDINGS page block");
+        let tail = &slint[start..];
+        let end = tail
+            .find("if root.k95-page == 1 : VerticalBox {")
+            .expect("the LIGHTING page after KEY BINDINGS");
+        &tail[..end]
+    }
+
+    /// One inspector for every key. The dedicated G-key section, its badge and
+    /// its status words are gone; the card is the selected key's binding, its
+    /// function, and the actions that apply to that key.
+    #[test]
+    fn the_key_bindings_page_is_one_shared_inspector() {
+        let slint = include_str!("../ui/app.slint");
+        let page = key_bindings_page(slint);
+
+        for forbidden in [
+            "G-KEY REMAP",
+            "SET G-KEYS",
+            "RemapStatus",
+            "SectionLabel { label: \"KEY BINDING\"; }",
+            "\"ACTIVE\"",
+            "\"INACTIVE\"",
+            "\"CONNECTED\"",
+            "remap active",
+            "Click a key on the board to inspect or rebind it.",
+        ] {
+            assert!(
+                !page.contains(forbidden),
+                "the KEY BINDINGS page must not contain {forbidden}"
+            );
+        }
+
+        for required in [
+            "if root.inspector-open : KeyboardFocusCard {",
+            "text: \"Select a key to modify.\";",
+            "root.selected-key-label",
+            "root.key-kind(root.selected-key-g)",
+            "text: \"CURRENT BINDING\";",
+            "text: root.binding-current;",
+            "text: \"FUNCTION\";",
+            "text: root.binding-function;",
+            "label: \"SET NEW KEYBIND\"",
+            "label: \"CLEAR KEYBIND\"",
+            "root.selected-key-g > 0 : GameButton { label: \"ADD MACRO\"",
+            "root.open-macro-editor();",
+            "if root.capture-active : VerticalBox {",
+            "text: \"WAITING FOR KEY\";",
+            "text: \"Press the key to send, or click it on the keyboard above.\";",
+            "root.cancel-capture();",
+            "height: 42px;",
+            "label: \"ENABLE G-KEY OUTPUT\"",
+            "root.start-g-remap();",
+            "label: \"ALLOW ACCESSIBILITY\"",
+            "root.open-accessibility();",
+            "label: \"ALLOW INPUT MONITORING\"",
+            "root.open-input-monitoring();",
+        ] {
+            assert!(
+                page.contains(required),
+                "the KEY BINDINGS page is missing {required}"
+            );
+        }
+
+        // "Esc cancels" belongs to the capture state only.
+        assert_eq!(
+            page.matches("Esc cancels").count(),
+            1,
+            "Esc cancels must appear once, inside the capture state"
+        );
+        // The old floating capture panel would duplicate the card state.
+        assert!(
+            !slint.contains("Click the key on the keyboard below, or press it now."),
+            "the duplicated floating capture panel must be gone"
+        );
+    }
+
+    /// Every G-labelled cap is a clickable key on the shared keyboard, so the
+    /// inspector is the only G-key editor. G1-G6 are the K95's six bindable G
+    /// slots and `G` is the ordinary letter cap; `key-hits` is the single
+    /// hit-target source for all seven.
+    #[test]
+    fn every_g_key_cap_is_in_the_key_hits() {
+        let slint = include_str!("../ui/app.slint");
+        let start = slint
+            .find("out property <[KeyHit]> key-hits: [")
+            .expect("AppWindow declares key-hits");
+        let hits = &slint[start..];
+        let end = hits.find("];").expect("key-hits is a closed array");
+        let hits = &hits[..end];
+
+        for g in 1..=gkey::GKEY_COUNT {
+            assert!(
+                hits.contains(&format!("label: \"G{g}\", usage: 0, g: {g},")),
+                "G{g} must be a clickable key on the keyboard"
+            );
+        }
+        assert!(
+            hits.contains("label: \"G\", usage: 10, g: 0,"),
+            "the ordinary G cap must be clickable too"
+        );
+        assert_eq!(
+            hits.matches("label: \"G").count(),
+            gkey::GKEY_COUNT + 1,
+            "all seven G-labelled caps must be in key-hits"
+        );
+        assert_eq!(
+            hits.matches(" usage: 0, g: ").count(),
+            gkey::GKEY_COUNT,
+            "the keyboard must expose exactly the six bindable G slots"
+        );
     }
 
     #[test]

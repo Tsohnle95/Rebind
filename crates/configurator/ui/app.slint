@@ -393,46 +393,6 @@ component PageHeader inherits Rectangle {
     height: content.preferred-height;
 }
 
-// Compact four-state G-key remap readout (A02): one lime dot plus the state
-// word, no box, no fill. `state` is the Rust-owned contract: 0 = inactive,
-// 1 = active, 2 = permission needed (Accessibility), 3 = input monitoring
-// needed (TCC ListenEvent).
-component RemapStatus inherits HorizontalBox {
-    in property <int> state: 0;
-    height: 16px;
-    spacing: 6px;
-    alignment: start;
-
-    Rectangle {
-        width: 6px;
-        height: 6px;
-        border-radius: 3px;
-        background: root.state == 1 ? Theme.success
-            : root.state == 3 ? Theme.danger
-            : root.state == 2 ? Theme.warning
-            : Theme.faint;
-    }
-    // The label reserves its own size: a status row must never let the text
-    // collapse to zero next to a fixed-size dot.
-    Text {
-        text: root.state == 1 ? "ACTIVE"
-            : root.state == 2 ? "PERMISSION NEEDED"
-            : root.state == 3 ? "INPUT MONITORING NEEDED"
-            : "INACTIVE";
-        color: root.state == 1 ? Theme.success
-            : root.state == 3 ? Theme.danger
-            : root.state == 2 ? Theme.warning
-            : Theme.muted;
-        font-size: 9px;
-        font-weight: 800;
-        letter-spacing: 1.2px;
-        min-width: 170px;
-        min-height: 12px;
-        overflow: elide;
-        vertical-alignment: center;
-    }
-}
-
 // Buttons, B02: quiet neutral surfaces with violet ink and a violet hover rim.
 // `primary` is the same language inverted (violet fill, dark ink); `danger` is
 // the muted coral destructive treatment. Disabled keeps its own colours and
@@ -2792,6 +2752,110 @@ component SaveToMouseConfirm inherits Rectangle {
     }
 }
 
+// The ADD MACRO editor: one line of text for a G key to type. It is a modal
+// over the page, opened from the inspector's ADD MACRO action only, and Esc is
+// the same cancel as the button. The hint states what the G key will do, so no
+// second explanatory panel is needed.
+component MacroEditorModal inherits Rectangle {
+    in property <string> target-label;
+    in-out property <string> text;
+    callback cancel;
+    callback save;
+
+    width: 420px;
+    height: 212px;
+    border-radius: Theme.radius;
+    background: Theme.surface-raised;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalBox {
+        padding: 16px;
+        spacing: 10px;
+        alignment: start;
+
+        HorizontalBox {
+            height: 24px;
+            spacing: 8px;
+            Text {
+                text: "ADD MACRO · " + root.target-label;
+                color: Theme.violet;
+                font-size: 10px;
+                font-weight: 800;
+                letter-spacing: 1.2px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GameButton {
+                label: "×";
+                ghost: true;
+                btn-width: 26px;
+                btn-height: 26px;
+                text-size: 13px;
+                clicked => { root.cancel(); }
+            }
+        }
+
+        InputFrame {
+            height: 38px;
+            focused: macro-input.has-focus;
+
+            macro-input := TextInput {
+                x: 10px;
+                y: 0;
+                width: max(parent.width - 20px, 24px);
+                height: parent.height;
+                text <=> root.text;
+                color: Theme.text;
+                selection-background-color: Theme.violet;
+                selection-foreground-color: Theme.violet-ink;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "Macro text";
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.cancel();
+                        accept
+                    } else {
+                        reject
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: "The G key types this text.";
+            color: Theme.dim;
+            font-size: 10px;
+        }
+
+        Rectangle { height: 1px; background: Theme.border-soft; }
+
+        HorizontalBox {
+            height: 34px;
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            GameButton {
+                label: "CANCEL";
+                ghost: true;
+                btn-width: 96px;
+                btn-height: 34px;
+                clicked => { root.cancel(); }
+            }
+            GameButton {
+                label: "SAVE MACRO";
+                primary: true;
+                btn-width: 132px;
+                btn-height: 34px;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Rebind";
     preferred-width: 1180px;
@@ -3160,11 +3224,30 @@ export component AppWindow inherits Window {
         }
     }
 
+    // The inspector's one-line key kind: a normal cap or which G key.
+    function key-kind(g: int) -> string {
+        if g == 1 { return "G-KEY 1"; }
+        if g == 2 { return "G-KEY 2"; }
+        if g == 3 { return "G-KEY 3"; }
+        if g == 4 { return "G-KEY 4"; }
+        if g == 5 { return "G-KEY 5"; }
+        if g == 6 { return "G-KEY 6"; }
+        return "KEY";
+    }
+
     in-out property <bool> capture-active: false;
     in-out property <string> capture-label: "A";
     in-out property <string> bind-result: "";
     in-out property <string> binding-current: "Not bound";
+    // What the selected key's binding does, in the owner's words. Rust owns
+    // the value: a G key is Key press / Chord / Text macro / Sequence /
+    // Unbound; a normal key is Host key remap / No host remap.
+    in-out property <string> binding-function: "No host remap";
     in-out property <bool> inspector-open: false;
+    // The ADD MACRO modal, opened from the selected G key's inspector row.
+    in-out property <bool> macro-open: false;
+    in-out property <string> macro-text: "";
+    in-out property <string> macro-target-label: "";
     in-out property <bool> g-remap-active: false;
     // 0 = INACTIVE, 1 = ACTIVE, 2 = PERMISSION NEEDED (Accessibility),
     // 3 = INPUT MONITORING NEEDED (TCC ListenEvent). Rust owns this; the
@@ -3201,6 +3284,11 @@ export component AppWindow inherits Window {
     callback edit-changed();
     callback clear-keybind();
     callback refresh-binding(int, int);
+    // The selected G key's macro editor. Opening prefills the current text;
+    // saving persists the Text action and restarts the live remap.
+    callback open-macro-editor();
+    callback cancel-macro-editor();
+    callback save-macro-editor();
     callback scan-gkeys();
     callback stop-g-scan();
     callback start-g-remap();
@@ -4483,85 +4571,72 @@ export component AppWindow inherits Window {
                                     padding: KeyboardLayout.card-padding;
                                     spacing: KeyboardLayout.card-gap;
                                     alignment: start;
-                                    // Selected key, then its current binding,
-                                    // then the primary action: the card reads
-                                    // in the order the user works.
+                                    // One inspector for every key: the selected
+                                    // key, then what it does, then the actions.
+                                    // G keys and ordinary caps use the same
+                                    // layout; only ADD MACRO is G-key-only.
                                     HorizontalBox {
-                                        spacing: 8px;
-                                        SectionLabel { label: "KEY BINDING"; }
+                                        spacing: 10px;
+                                        VerticalBox {
+                                            spacing: 2px;
+                                            alignment: center;
+                                            Text {
+                                                text: root.selected-key-label;
+                                                color: Theme.violet;
+                                                font-size: 22px;
+                                                font-weight: 800;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.key-kind(root.selected-key-g);
+                                                color: Theme.dim;
+                                                font-size: 9px;
+                                                font-weight: 800;
+                                                letter-spacing: 1.2px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
                                         Rectangle { horizontal-stretch: 1; }
-                                        Text { text: root.selected-key-label; color: Theme.violet; font-size: 16px; font-weight: 800; vertical-alignment: center; }
-                                        GameButton { label: "×"; ghost: true; btn-width: 30px; btn-height: 26px; clicked => { root.inspector-open = false; } }
+                                        GameButton { label: "×"; ghost: true; btn-width: 30px; btn-height: 30px; clicked => { root.inspector-open = false; } }
                                     }
                                     VerticalBox {
                                         spacing: 3px;
                                         Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
                                         Text { text: root.binding-current; color: Theme.text; font-size: 15px; font-weight: 700; }
                                     }
-                                    HorizontalBox {
+                                    VerticalBox {
+                                        spacing: 3px;
+                                        Text { text: "FUNCTION"; color: Theme.dim; font-size: 9px; font-weight: 800; }
+                                        Text { text: root.binding-function; color: Theme.text; font-size: 13px; font-weight: 600; }
+                                    }
+                                    // Capture replaces the action row in place.
+                                    if root.capture-active : VerticalBox {
                                         spacing: 8px;
+                                        Text {
+                                            text: "WAITING FOR KEY";
+                                            color: Theme.violet;
+                                            font-size: 10px;
+                                            font-weight: 800;
+                                            letter-spacing: 1.2px;
+                                        }
+                                        Text {
+                                            text: "Press the key to send, or click it on the keyboard above.";
+                                            color: Theme.text;
+                                            font-size: 12px;
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            GameButton { label: "CANCEL"; ghost: true; btn-width: 96px; btn-height: 32px; clicked => { root.cancel-capture(); } }
+                                            Text { text: "Esc cancels."; color: Theme.dim; font-size: 10px; vertical-alignment: center; }
+                                        }
+                                    }
+                                    if !root.capture-active : HorizontalBox {
+                                        spacing: 8px;
+                                        alignment: start;
                                         GameButton { label: "SET NEW KEYBIND"; primary: true; btn-width: 156px; btn-height: 32px; enabled: !root.busy; clicked => { root.bind-result = ""; root.capture-label = root.selected-key-label; root.capture-active = true; root.begin-capture(); } }
                                         GameButton { label: "CLEAR KEYBIND"; ghost: true; btn-width: 132px; btn-height: 32px; enabled: !root.busy; clicked => { root.clear-keybind(); } }
-                                        Text { text: "Esc cancels a new binding."; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
-                                    }
-                                    Rectangle { height: 1px; background: Theme.border-soft; }
-                                    // The G-key remap is the one global action
-                                    // on this page. It lives with the binding
-                                    // card, beside the selected-key state it
-                                    // acts on, instead of on a separate tab.
-                                    VerticalBox {
-                                        spacing: 8px;
-                                        HorizontalBox {
-                                            spacing: 8px;
-                                            SectionLabel { label: "G-KEY REMAP"; }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            RemapStatus { state: root.g-remap-state; }
-                                        }
-                                        HorizontalBox {
-                                            spacing: 8px;
-                                            GameButton {
-                                                label: root.g-remap-active ? "UPDATE G-KEYS" : "SET G-KEYS";
-                                                ghost: true;
-                                                btn-width: 142px;
-                                                btn-height: 30px;
-                                                enabled: !root.busy;
-                                                clicked => { root.start-g-remap(); }
-                                            }
-                                            GameButton {
-                                                label: "STOP";
-                                                ghost: true;
-                                                btn-width: 80px;
-                                                btn-height: 30px;
-                                                enabled: root.g-remap-active;
-                                                clicked => { root.stop-g-remap(); }
-                                            }
-                                            if root.g-remap-state == 2 : GameButton {
-                                                label: "OPEN ACCESSIBILITY";
-                                                primary: true;
-                                                btn-width: 148px;
-                                                btn-height: 30px;
-                                                clicked => { root.open-accessibility(); }
-                                            }
-                                            if root.g-remap-state == 3 : GameButton {
-                                                label: "OPEN INPUT MONITORING";
-                                                primary: true;
-                                                btn-width: 178px;
-                                                btn-height: 30px;
-                                                clicked => { root.open-input-monitoring(); }
-                                            }
-                                        }
-                                        if root.g-remap-state == 2 : Text {
-                                            text: "macOS needs Accessibility permission before this app can send the bound keys.";
-                                            color: Theme.dim;
-                                            font-size: 10px;
-                                            wrap: word-wrap;
-                                        }
-                                        if root.g-remap-state == 3 : Text {
-                                            text: "macOS needs Input Monitoring permission before this app can read the G keys.";
-                                            color: Theme.dim;
-                                            font-size: 10px;
-                                            wrap: word-wrap;
-                                        }
+                                        if root.selected-key-g > 0 : GameButton { label: "ADD MACRO"; ghost: true; btn-width: 112px; btn-height: 32px; enabled: !root.busy; clicked => { root.open-macro-editor(); } }
                                     }
                                     // The bind result is part of the card, not a
                                     // separate band: it keeps a reserved fixed
@@ -4605,6 +4680,37 @@ export component AppWindow inherits Window {
                                             vertical-alignment: center;
                                             horizontal-alignment: left;
                                             overflow: elide;
+                                        }
+                                    }
+                                    // A G key only: the inspector offers the one
+                                    // action that makes the binding live. When
+                                    // macOS needs a grant, the same slot becomes
+                                    // the grant button. No status word, no STOP,
+                                    // no separate G-key section.
+                                    if root.selected-key-g > 0 && !root.g-remap-active : HorizontalBox {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        if root.g-remap-state == 2 : GameButton {
+                                            label: "ALLOW ACCESSIBILITY";
+                                            primary: true;
+                                            btn-width: 172px;
+                                            btn-height: 30px;
+                                            clicked => { root.open-accessibility(); }
+                                        }
+                                        if root.g-remap-state == 3 : GameButton {
+                                            label: "ALLOW INPUT MONITORING";
+                                            primary: true;
+                                            btn-width: 196px;
+                                            btn-height: 30px;
+                                            clicked => { root.open-input-monitoring(); }
+                                        }
+                                        if root.g-remap-state != 2 && root.g-remap-state != 3 : GameButton {
+                                            label: "ENABLE G-KEY OUTPUT";
+                                            primary: true;
+                                            btn-width: 176px;
+                                            btn-height: 30px;
+                                            enabled: !root.busy;
+                                            clicked => { root.start-g-remap(); }
                                         }
                                     }
                                 }
@@ -4905,32 +5011,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.capture-active && root.is-k95 && root.inspector-open : Rectangle {
-        x: (root.width - 620px) / 2;
-        y: 96px;
-        width: 620px;
-        height: 136px;
-        border-radius: Theme.radius;
-        background: Theme.surface-card;
-        border-width: 1px;
-        border-color: Theme.border;
-        VerticalBox {
-            padding: 18px;
-            spacing: 6px;
-            HorizontalBox {
-                spacing: 10px;
-                Text { text: "WAITING FOR KEY"; color: Theme.violet; font-size: 11px; font-weight: 800; letter-spacing: 1px; vertical-alignment: center; }
-                Rectangle { horizontal-stretch: 1; }
-                Text { text: root.capture-label; color: Theme.text; font-size: 22px; font-weight: 800; vertical-alignment: center; }
-            }
-            Text { text: "Click the key on the keyboard below, or press it now."; color: Theme.text; font-size: 13px; }
-            HorizontalBox {
-                spacing: 8px;
-                GameButton { label: "CANCEL"; ghost: true; btn-width: 100px; btn-height: 30px; clicked => { root.cancel-capture(); } }
-                Text { text: "Esc also cancels."; color: Theme.dim; font-size: 10px; vertical-alignment: center; }
-            }
-        }
-    }
     // ── modal colour picker ───────────────────────────────────────────────
     // Full-window scrim blocks the page behind the panel; the FocusScope grabs
     // focus when the session opens so Esc reaches the picker. The backdrop
@@ -4978,6 +5058,33 @@ export component AppWindow inherits Window {
                     reject
                 }
             }
+        }
+    }
+
+    // ── modal ADD MACRO editor ────────────────────────────────────────────
+    // Same scrim language as the picker. The editor's TextInput takes focus
+    // when it opens and handles Esc itself, so there is exactly one focused
+    // key target and the backdrop never closes silently.
+    if root.macro-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #050608c4;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { }
+        }
+
+        MacroEditorModal {
+            x: (parent.width - self.width) / 2;
+            y: max((parent.height - self.height) / 2, 24px);
+            target-label: root.macro-target-label;
+            text <=> root.macro-text;
+            cancel => { root.cancel-macro-editor(); }
+            save => { root.save-macro-editor(); }
         }
     }
 }
