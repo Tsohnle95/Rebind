@@ -8155,14 +8155,17 @@ mod tests {
             );
         }
 
+        // Leaders stop on the measured outer perimeter of the mouse/button,
+        // not at a part centre: primary clicks at the side edge, side buttons
+        // at their outermost edge, and the wheel centred over the body.
         for (number, command) in [
-            (1, "M 86 56 L 175 78"),
-            (2, "M 374 56 L 305 78"),
-            (3, "M 234 8 L 245 52"),
-            (4, "M 82 142 L 168 148"),
-            (5, "M 78 182 L 164 183"),
-            (6, "M 378 142 L 292 148"),
-            (7, "M 382 182 L 296 183"),
+            (1, "M 86 56 L 178 56"),
+            (2, "M 374 56 L 311 56"),
+            (3, "M 245 6 L 245 65"),
+            (4, "M 82 142 L 181 142"),
+            (5, "M 78 182 L 178 182"),
+            (6, "M 378 142 L 308 142"),
+            (7, "M 382 182 L 311 182"),
         ] {
             assert!(
                 page.contains(&format!("commands: \"{command}\"")),
