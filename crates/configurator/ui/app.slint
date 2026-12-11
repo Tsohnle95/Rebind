@@ -126,15 +126,31 @@ export global SenseiLayout {
     out property <length> header-height: 14px;
     out property <length> page-spacing: 16px;
     out property <length> column-gap: 20px;
-    // The per-page column's flex basis. A side-by-side row needs
-    // 480 + 20 + 320 = 820px of page content.
-    out property <length> column-width: 320px;
-    out property <length> column-max-width: 380px;
+    // The focus card (layout 5): one centered Panel surface inside the page
+    // frame. The card never grows past its focus max, so on a wide window the
+    // page header stays full width while the working surface stays readable.
+    out property <length> focus-max-width: 860px;
+    // The card's inner padding on all four sides. The card inner width is
+    // derived from it in AppWindow, never re-typed in a page.
+    out property <length> card-padding: 20px;
+    // Vertical rhythm inside the card: the gap between the stage row, the
+    // hairline and the footer strip.
+    out property <length> card-gap: 16px;
+    // The one-pixel rule and the footer placeholder. The shell reserves the
+    // footer height but leaves it empty; the page agents fill the strip.
+    out property <length> card-rule: 1px;
+    out property <length> footer-height: 0px;
+    // The per-page column's flex basis. The focus card's column is narrower
+    // than the old full-width page column: a side-by-side card needs
+    // 480 + 20 + 280 = 780px of card inner width.
+    out property <length> column-width: 280px;
+    out property <length> column-max-width: 340px;
     // The one explicit breakpoint. The window may show the row side by side
     // only when it can hold the whole frame with the column at its basis:
-    // 300px device sidebar + 16px left inset + 32px right inset + 480px stage
-    // + 20px gutter + 320px column = 1168px. Below this the column stacks
-    // under the stage. No flex wrap is allowed to make this decision.
+    // 300px device sidebar + 16px left inset + 32px right inset + the card's
+    // two 20px paddings + 480px stage + 20px gutter + 280px column = 1168px.
+    // Below this the column stacks under the stage. No flex wrap is allowed
+    // to make this decision.
     out property <length> split-width: 1168px;
 }
 
@@ -153,6 +169,21 @@ component Panel inherits Rectangle {
         height: 1px;
         background: Theme.hairline;
     }
+}
+
+// One horizontal rule inside a card: the separator between the working body
+// and the footer strip. It stretches to its layout's inner width.
+component Hairline inherits Rectangle {
+    height: SenseiLayout.card-rule;
+    background: Theme.border-soft;
+}
+
+// The layout-5 "focus card": the one centered Panel surface that wraps every
+// Sensei page body. The page sets its width from AppWindow's
+// `sensei-card-width` and its height from the content that goes inside it, so
+// the card is never a fixed rectangle and never grows past the focus width.
+component SenseiFocusCard inherits Panel {
+    clip: true;
 }
 
 // One sunken well for data readouts: darkest surface in a card, 1px inner
@@ -2478,10 +2509,23 @@ export component AppWindow inherits Window {
     // second copy of the threshold anywhere in the pages.
     out property <bool> sensei-side-by-side: root.width >= SenseiLayout.split-width;
     // The Sensei row's usable width: the ScrollView viewport minus the one
-    // page frame. The column uses this (not the flickable content element's
-    // width) so its right edge always lands at window - right-inset.
+    // page frame. The focus card derives from this (not from the flickable
+    // content element's width) so its right edge always lands at
+    // window - right-inset.
     out property <length> sensei-content-width: max(
         page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,
+        0px
+    );
+    // The layout-5 focus card: never wider than the focus max, centered in the
+    // page content rect by each page's centering rail.
+    out property <length> sensei-card-width: min(
+        root.sensei-content-width,
+        SenseiLayout.focus-max-width
+    );
+    // What actually holds the stage and the column: the card minus its two
+    // paddings. Both sides derive from the card so no page re-types the inset.
+    out property <length> sensei-card-inner-width: max(
+        root.sensei-card-width - SenseiLayout.card-padding * 2,
         0px
     );
     in-out property <string> selected-key-label: "A";
@@ -2920,11 +2964,13 @@ export component AppWindow inherits Window {
                                 TabButton { label: "MOUSE BUTTONS"; active: root.sensei-page == 2; clicked => { root.sensei-page = 2; } }
                             }
                         }
-                        // The three pages below share one frame: the H03 page
-                        // header, 16px page spacing, then a row whose first item
-                        // is always the same 480px SenseiStage. Only the
-                        // per-page column after the stage differs. That is why
-                        // the mouse occupies identical pixels on every tab.
+                        // The three pages below share one shell: the H03 page
+                        // header, 16px page spacing, then the layout-5 focus
+                        // card. Inside the card the first item is always the
+                        // same 480px SenseiStage and only the per-page column
+                        // after it differs. The stage is pinned at (0,0) in the
+                        // card's inner rect, so the mouse occupies identical
+                        // pixels on every tab.
                         if root.sensei-page == 0 : VerticalBox {
                             padding: 0px;
                             spacing: SenseiLayout.page-spacing;
@@ -2935,117 +2981,149 @@ export component AppWindow inherits Window {
                                 state-label: root.busy ? "WORKING" : "CONNECTED";
                                 state-ok: !root.busy;
                             }
-                            // Explicit breakpoint row (the threshold is
-                            // SenseiLayout.split-width): side by side at/above
-                            // it, stacked below. The stage is pinned at (0,0)
-                            // in both modes, so the mouse never moves.
+                            // Layout-5 focus shell: one centered card surface.
+                            // The outer Rectangle is the page-wide centering
+                            // rail; the card itself is capped at the focus
+                            // width. The card's height is content-derived from
+                            // the stage row plus both paddings, the two gaps
+                            // around the rule and the footer strip, so a taller
+                            // column is never cut off and the page scrolls.
                             Rectangle {
                                 width: root.sensei-content-width;
-                                height: root.sensei-side-by-side
-                                    ? max(SenseiLayout.stage-height, lighting-column.height)
-                                    : SenseiLayout.stage-height + SenseiLayout.column-gap + lighting-column.height;
-                                SenseiStage {
-                                    x: 0;
+                                height: lighting-card.preferred-height;
+                                SenseiFocusCard {
+                                    x: (parent.width - self.width) / 2;
                                     y: 0;
-                                    width: SenseiLayout.stage-width;
-                                    height: SenseiLayout.stage-height;
-                                    selected-zone <=> root.palette-target;
-                                    show-light-cues: true;
-                                    lighting-enabled: root.sensei-lighting-enabled;
-                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                    zone(z) => {
-                                        if z == 1 || z == 2 {
-                                            root.palette-target = z;
-                                            root.select-mouse-light(z);
-                                        }
-                                    }
-                                    // Each chip names the light and shows the
-                                    // staged colour twice: the swatch and the
-                                    // live hex. Clicking it is the only
-                                    // selection step; the card follows
-                                    // palette-target. The leaders live in
-                                    // SenseiStage so they stay under the board.
-                                    MouseCallout {
-                                        x: SenseiLayout.callout-x;
-                                        y: 65px;
-                                        chip-width: 140px;
-                                        violet-hover: true;
-                                        badge: "";
-                                        label: "WHEEL";
-                                        detail: root.sensei-lighting-enabled
-                                            ? root.wheel-hex
-                                            : "COLOUR DISABLED";
-                                        // The colour stays in the indicator in
-                                        // both states; only the words change.
-                                        swatch: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                        show-swatch: true;
-                                        selected: root.palette-target == 2;
-                                        clicked => { root.palette-target = 2; root.select-mouse-light(2); }
-                                    }
-                                    MouseCallout {
-                                        x: SenseiLayout.callout-x;
-                                        y: 238px;
-                                        chip-width: 140px;
-                                        violet-hover: true;
-                                        badge: "";
-                                        label: "LOGO";
-                                        detail: root.sensei-lighting-enabled
-                                            ? root.logo-hex
-                                            : "COLOUR DISABLED";
-                                        // Same rule as WHEEL: keep the stored
-                                        // colour visible and fade the words.
-                                        swatch: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                        show-swatch: true;
-                                        selected: root.palette-target == 1;
-                                        clicked => { root.palette-target = 1; root.select-mouse-light(1); }
-                                    }
-                                }
-                                // One card in the space the two used to take:
-                                // title, lens, RGB readout, sliders and the
-                                // saved palette all belong to whichever part is
-                                // selected on the mouse.
-                                lighting-column := VerticalBox {
-                                    padding: 0px;
-                                    // The one placement rule: beside the stage
-                                    // at/above the breakpoint, below it otherwise.
-                                    x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;
-                                    y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
-                                    width: root.sensei-side-by-side
-                                        ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
-                                        : min(root.sensei-content-width, SenseiLayout.column-max-width);
-                                    height: self.preferred-height;
-                                    alignment: start;
-                                    spacing: 8px;
-                                    // The switch sits directly above the
-                                    // colour card it governs: same column,
-                                    // same left edge, one compact row.
-                                    LightingToggle {
+                                    width: root.sensei-card-width;
+                                    height: parent.height;
+                                    lighting-card := VerticalBox {
+                                        x: 0;
+                                        y: 0;
                                         width: parent.width;
-                                        enabled: root.sensei-lighting-toggle-enabled;
-                                        checked <=> root.sensei-lighting-enabled;
-                                        toggled(checked) => {
-                                            root.dirty = true;
-                                            root.set-sensei-lighting-enabled(checked);
+                                        height: self.preferred-height;
+                                        padding: SenseiLayout.card-padding;
+                                        spacing: SenseiLayout.card-gap;
+                                        alignment: start;
+                                        // Explicit breakpoint row (the threshold
+                                        // is SenseiLayout.split-width): side by
+                                        // side at/above it, stacked below. The
+                                        // stage stays pinned at (0,0) in both
+                                        // modes, so the mouse never moves.
+                                        Rectangle {
+                                            width: root.sensei-card-inner-width;
+                                            height: root.sensei-side-by-side
+                                                ? max(SenseiLayout.stage-height, lighting-column.height)
+                                                : SenseiLayout.stage-height + SenseiLayout.column-gap + lighting-column.height;
+                                            SenseiStage {
+                                                x: 0;
+                                                y: 0;
+                                                width: SenseiLayout.stage-width;
+                                                height: SenseiLayout.stage-height;
+                                                selected-zone <=> root.palette-target;
+                                                show-light-cues: true;
+                                                lighting-enabled: root.sensei-lighting-enabled;
+                                                logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                                wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                                zone(z) => {
+                                                    if z == 1 || z == 2 {
+                                                        root.palette-target = z;
+                                                        root.select-mouse-light(z);
+                                                    }
+                                                }
+                                                // Each chip names the light and shows the
+                                                // staged colour twice: the swatch and the
+                                                // live hex. Clicking it is the only
+                                                // selection step; the card follows
+                                                // palette-target. The leaders live in
+                                                // SenseiStage so they stay under the board.
+                                                MouseCallout {
+                                                    x: SenseiLayout.callout-x;
+                                                    y: 65px;
+                                                    chip-width: 140px;
+                                                    violet-hover: true;
+                                                    badge: "";
+                                                    label: "WHEEL";
+                                                    detail: root.sensei-lighting-enabled
+                                                        ? root.wheel-hex
+                                                        : "COLOUR DISABLED";
+                                                    // The colour stays in the indicator in
+                                                    // both states; only the words change.
+                                                    swatch: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                                    show-swatch: true;
+                                                    selected: root.palette-target == 2;
+                                                    clicked => { root.palette-target = 2; root.select-mouse-light(2); }
+                                                }
+                                                MouseCallout {
+                                                    x: SenseiLayout.callout-x;
+                                                    y: 238px;
+                                                    chip-width: 140px;
+                                                    violet-hover: true;
+                                                    badge: "";
+                                                    label: "LOGO";
+                                                    detail: root.sensei-lighting-enabled
+                                                        ? root.logo-hex
+                                                        : "COLOUR DISABLED";
+                                                    // Same rule as WHEEL: keep the stored
+                                                    // colour visible and fade the words.
+                                                    swatch: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                                    show-swatch: true;
+                                                    selected: root.palette-target == 1;
+                                                    clicked => { root.palette-target = 1; root.select-mouse-light(1); }
+                                                }
+                                            }
+                                            // One card in the space the two used to take:
+                                            // title, lens, RGB readout, sliders and the
+                                            // saved palette all belong to whichever part is
+                                            // selected on the mouse.
+                                            lighting-column := VerticalBox {
+                                                padding: 0px;
+                                                // The one placement rule: beside the stage
+                                                // at/above the breakpoint, below it otherwise.
+                                                x: root.sensei-side-by-side ? root.sensei-card-inner-width - self.width : 0px;
+                                                y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
+                                                width: root.sensei-side-by-side
+                                                    ? min(max(root.sensei-card-inner-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                                    : min(root.sensei-card-inner-width, SenseiLayout.column-max-width);
+                                                height: self.preferred-height;
+                                                alignment: start;
+                                                spacing: 8px;
+                                                // The switch sits directly above the
+                                                // colour card it governs: same column,
+                                                // same left edge, one compact row.
+                                                LightingToggle {
+                                                    width: parent.width;
+                                                    enabled: root.sensei-lighting-toggle-enabled;
+                                                    checked <=> root.sensei-lighting-enabled;
+                                                    toggled(checked) => {
+                                                        root.dirty = true;
+                                                        root.set-sensei-lighting-enabled(checked);
+                                                    }
+                                                }
+                                                MouseLightingCard {
+                                                    min-width: 0px;
+                                                    vertical-stretch: 0;
+                                                    part: root.palette-target;
+                                                    lighting-enabled: root.sensei-lighting-enabled;
+                                                    logo-red <=> root.logo-red;
+                                                    logo-green <=> root.logo-green;
+                                                    logo-blue <=> root.logo-blue;
+                                                    wheel-red <=> root.wheel-red;
+                                                    wheel-green <=> root.wheel-green;
+                                                    wheel-blue <=> root.wheel-blue;
+                                                    saved-colors: root.saved-colors;
+                                                    changed => { root.dirty = true; root.edit-changed(); }
+                                                    open-picker => { root.open-picker(root.palette-target); }
+                                                    pick-saved(c) => { root.pick-saved-color(c, root.palette-target); }
+                                                    save-saved => { root.save-saved-color(root.palette-target); }
+                                                    forget-saved(c) => { root.forget-saved-color(c); }
+                                                }
+                                            }
                                         }
-                                    }
-                                    MouseLightingCard {
-                                        min-width: 0px;
-                                        vertical-stretch: 0;
-                                        part: root.palette-target;
-                                        lighting-enabled: root.sensei-lighting-enabled;
-                                        logo-red <=> root.logo-red;
-                                        logo-green <=> root.logo-green;
-                                        logo-blue <=> root.logo-blue;
-                                        wheel-red <=> root.wheel-red;
-                                        wheel-green <=> root.wheel-green;
-                                        wheel-blue <=> root.wheel-blue;
-                                        saved-colors: root.saved-colors;
-                                        changed => { root.dirty = true; root.edit-changed(); }
-                                        open-picker => { root.open-picker(root.palette-target); }
-                                        pick-saved(c) => { root.pick-saved-color(c, root.palette-target); }
-                                        save-saved => { root.save-saved-color(root.palette-target); }
-                                        forget-saved(c) => { root.forget-saved-color(c); }
+                                        Hairline { vertical-stretch: 0; }
+                                        Rectangle {
+                                            height: SenseiLayout.footer-height;
+                                            vertical-stretch: 0;
+                                        }
                                     }
                                 }
                             }
@@ -3060,123 +3138,155 @@ export component AppWindow inherits Window {
                                 state-label: root.busy ? "WORKING" : "CONNECTED";
                                 state-ok: !root.busy;
                             }
-                            // Explicit breakpoint row (the threshold is
-                            // SenseiLayout.split-width): side by side at/above
-                            // it, stacked below. The stage is pinned at (0,0)
-                            // in both modes, so the mouse never moves.
+                            // Layout-5 focus shell: one centered card surface.
+                            // The outer Rectangle is the page-wide centering
+                            // rail; the card itself is capped at the focus
+                            // width. The card's height is content-derived from
+                            // the stage row plus both paddings, the two gaps
+                            // around the rule and the footer strip, so a taller
+                            // column is never cut off and the page scrolls.
                             Rectangle {
                                 width: root.sensei-content-width;
-                                height: root.sensei-side-by-side
-                                    ? max(SenseiLayout.stage-height, dpi-column.height)
-                                    : SenseiLayout.stage-height + SenseiLayout.column-gap + dpi-column.height;
-                                SenseiStage {
-                                    x: 0;
+                                height: dpi-card.preferred-height;
+                                SenseiFocusCard {
+                                    x: (parent.width - self.width) / 2;
                                     y: 0;
-                                    width: SenseiLayout.stage-width;
-                                    height: SenseiLayout.stage-height;
-                                    selected-zone <=> root.mouse-zone;
-                                    lighting-enabled: root.sensei-lighting-enabled;
-                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                    zone(z) => { root.mouse-zone = z; }
-                                }
-                                // The current-value readout sits with the
-                                // presets it writes, so the stage row above
-                                // cannot be pushed down by page extras.
-                                dpi-column := VerticalBox {
-                                    padding: 0px;
-                                    x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;
-                                    y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
-                                    width: root.sensei-side-by-side
-                                        ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
-                                        : min(root.sensei-content-width, SenseiLayout.column-max-width);
-                                    height: self.preferred-height;
-                                    spacing: 14px;
-                                    alignment: start;
-                                    VerticalBox {
-                                        padding: 0px;
-                                        spacing: 2px;
-                                        HorizontalBox {
-                                            padding: 0px;
-                                            height: 16px;
-                                            Text { text: "CURRENT DPI"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            Text { text: "100–12000"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
-                                        }
-                                        // Field left, its two actions right,
-                                        // one row and one baseline. The pair
-                                        // is flush with the column's right
-                                        // edge (the card grid), so READ and
-                                        // SET CURRENT read as the field's
-                                        // actions instead of a stray column.
-                                        HorizontalBox {
-                                            padding: 0px;
-                                            spacing: 6px;
-                                            cross-axis-alignment: center;
-                                            // Same input frame as the preset
-                                            // cards so the current value reads
-                                            // as a device readout.
-                                            InputFrame {
-                                                width: 120px;
-                                                height: 46px;
-                                                focused: current-dpi-input.has-focus;
-                                                current-dpi-input := DpiInput {
-                                                    x: 7px;
-                                                    y: 5px;
-                                                    value: root.current-dpi;
-                                                    input-width: 106px;
-                                                    changed(v) => { root.current-dpi = v; }
+                                    width: root.sensei-card-width;
+                                    height: parent.height;
+                                    dpi-card := VerticalBox {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width;
+                                        height: self.preferred-height;
+                                        padding: SenseiLayout.card-padding;
+                                        spacing: SenseiLayout.card-gap;
+                                        alignment: start;
+                                        // Explicit breakpoint row (the threshold
+                                        // is SenseiLayout.split-width): side by
+                                        // side at/above it, stacked below. The
+                                        // stage stays pinned at (0,0) in both
+                                        // modes, so the mouse never moves.
+                                        Rectangle {
+                                            width: root.sensei-card-inner-width;
+                                            height: root.sensei-side-by-side
+                                                ? max(SenseiLayout.stage-height, dpi-column.height)
+                                                : SenseiLayout.stage-height + SenseiLayout.column-gap + dpi-column.height;
+                                            SenseiStage {
+                                                x: 0;
+                                                y: 0;
+                                                width: SenseiLayout.stage-width;
+                                                height: SenseiLayout.stage-height;
+                                                selected-zone <=> root.mouse-zone;
+                                                lighting-enabled: root.sensei-lighting-enabled;
+                                                logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                                wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                                zone(z) => { root.mouse-zone = z; }
+                                            }
+                                            // The current-value readout sits with the
+                                            // presets it writes, so the stage row above
+                                            // cannot be pushed down by page extras.
+                                            dpi-column := VerticalBox {
+                                                padding: 0px;
+                                                x: root.sensei-side-by-side ? root.sensei-card-inner-width - self.width : 0px;
+                                                y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
+                                                width: root.sensei-side-by-side
+                                                    ? min(max(root.sensei-card-inner-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                                    : min(root.sensei-card-inner-width, SenseiLayout.column-max-width);
+                                                height: self.preferred-height;
+                                                spacing: 14px;
+                                                alignment: start;
+                                                VerticalBox {
+                                                    padding: 0px;
+                                                    spacing: 2px;
+                                                    HorizontalBox {
+                                                        padding: 0px;
+                                                        height: 16px;
+                                                        Text { text: "CURRENT DPI"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                        Text { text: "100–12000"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                                    }
+                                                    // Field left, its two actions right,
+                                                    // one row and one baseline. The pair
+                                                    // is flush with the column's right
+                                                    // edge (the card grid), so READ and
+                                                    // SET CURRENT read as the field's
+                                                    // actions instead of a stray column.
+                                                    HorizontalBox {
+                                                        padding: 0px;
+                                                        spacing: 6px;
+                                                        cross-axis-alignment: center;
+                                                        // Same input frame as the preset
+                                                        // cards so the current value reads
+                                                        // as a device readout.
+                                                        InputFrame {
+                                                            width: 120px;
+                                                            height: 46px;
+                                                            focused: current-dpi-input.has-focus;
+                                                            current-dpi-input := DpiInput {
+                                                                x: 7px;
+                                                                y: 5px;
+                                                                value: root.current-dpi;
+                                                                input-width: 106px;
+                                                                changed(v) => { root.current-dpi = v; }
+                                                            }
+                                                        }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                        HorizontalBox {
+                                                            padding: 0px;
+                                                            spacing: 6px;
+                                                            alignment: end;
+                                                            cross-axis-alignment: center;
+                                                            GameButton { label: "READ"; ghost: true; btn-width: 56px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                                                            GameButton { label: "SET CURRENT"; primary: true; btn-width: 96px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                                                        }
+                                                    }
+                                                }
+                                                DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                                DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                                if root.preset-count >= 3 : DpiCard { title: "PRESET 3"; value <=> root.dpi3; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                                if root.preset-count >= 4 : DpiCard { title: "PRESET 4"; value <=> root.dpi4; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+                                                HorizontalBox {
+                                                    spacing: 8px;
+                                                    GameButton {
+                                                        label: "+ ADD PRESET";
+                                                        ghost: true;
+                                                        btn-width: 138px;
+                                                        btn-height: 32px;
+                                                        enabled: root.preset-count < 4;
+                                                        clicked => {
+                                                            if root.preset-count == 2 { root.dpi3 = 2400; }
+                                                            if root.preset-count == 3 { root.dpi4 = 3200; }
+                                                            root.preset-count = root.preset-count + 1;
+                                                            root.dirty = true;
+                                                            root.edit-changed();
+                                                        }
+                                                    }
+                                                    GameButton {
+                                                        label: "REMOVE LAST";
+                                                        ghost: true;
+                                                        btn-width: 132px;
+                                                        btn-height: 32px;
+                                                        enabled: root.preset-count > 2;
+                                                        clicked => {
+                                                            root.preset-count = root.preset-count - 1;
+                                                            root.dirty = true;
+                                                            root.edit-changed();
+                                                        }
+                                                    }
+                                                }
+                                                Text {
+                                                    text: "USE applies a preset to the mouse. Presets 3–4 are app-side; the mouse CPI button only cycles its two onboard presets.";
+                                                    color: Theme.dim;
+                                                    font-size: 9px;
+                                                    wrap: word-wrap;
                                                 }
                                             }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            HorizontalBox {
-                                                padding: 0px;
-                                                spacing: 6px;
-                                                alignment: end;
-                                                cross-axis-alignment: center;
-                                                GameButton { label: "READ"; ghost: true; btn-width: 56px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
-                                                GameButton { label: "SET CURRENT"; primary: true; btn-width: 96px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
-                                            }
                                         }
-                                    }
-                                    DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                    DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                    if root.preset-count >= 3 : DpiCard { title: "PRESET 3"; value <=> root.dpi3; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                    if root.preset-count >= 4 : DpiCard { title: "PRESET 4"; value <=> root.dpi4; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                    HorizontalBox {
-                                        spacing: 8px;
-                                        GameButton {
-                                            label: "+ ADD PRESET";
-                                            ghost: true;
-                                            btn-width: 138px;
-                                            btn-height: 32px;
-                                            enabled: root.preset-count < 4;
-                                            clicked => {
-                                                if root.preset-count == 2 { root.dpi3 = 2400; }
-                                                if root.preset-count == 3 { root.dpi4 = 3200; }
-                                                root.preset-count = root.preset-count + 1;
-                                                root.dirty = true;
-                                                root.edit-changed();
-                                            }
+                                        Hairline { vertical-stretch: 0; }
+                                        Rectangle {
+                                            height: SenseiLayout.footer-height;
+                                            vertical-stretch: 0;
                                         }
-                                        GameButton {
-                                            label: "REMOVE LAST";
-                                            ghost: true;
-                                            btn-width: 132px;
-                                            btn-height: 32px;
-                                            enabled: root.preset-count > 2;
-                                            clicked => {
-                                                root.preset-count = root.preset-count - 1;
-                                                root.dirty = true;
-                                                root.edit-changed();
-                                            }
-                                        }
-                                    }
-                                    Text {
-                                        text: "USE applies a preset to the mouse. Presets 3–4 are app-side; the mouse CPI button only cycles its two onboard presets.";
-                                        color: Theme.dim;
-                                        font-size: 9px;
-                                        wrap: word-wrap;
                                     }
                                 }
                             }
@@ -3191,64 +3301,96 @@ export component AppWindow inherits Window {
                                 state-label: root.busy ? "WORKING" : "CONNECTED";
                                 state-ok: !root.busy;
                             }
-                            // Explicit breakpoint row (the threshold is
-                            // SenseiLayout.split-width): side by side at/above
-                            // it, stacked below. The stage is pinned at (0,0)
-                            // in both modes, so the mouse never moves.
+                            // Layout-5 focus shell: one centered card surface.
+                            // The outer Rectangle is the page-wide centering
+                            // rail; the card itself is capped at the focus
+                            // width. The card's height is content-derived from
+                            // the stage row plus both paddings, the two gaps
+                            // around the rule and the footer strip, so a taller
+                            // column is never cut off and the page scrolls.
                             Rectangle {
                                 width: root.sensei-content-width;
-                                height: root.sensei-side-by-side
-                                    ? max(SenseiLayout.stage-height, buttons-column.height)
-                                    : SenseiLayout.stage-height + SenseiLayout.column-gap + buttons-column.height;
-                                SenseiStage {
-                                    x: 0;
+                                height: buttons-card.preferred-height;
+                                SenseiFocusCard {
+                                    x: (parent.width - self.width) / 2;
                                     y: 0;
-                                    width: SenseiLayout.stage-width;
-                                    height: SenseiLayout.stage-height;
-                                    selected-zone <=> root.mouse-zone;
-                                    lighting-enabled: root.sensei-lighting-enabled;
-                                    logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
-                                    wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                    zone(z) => {
-                                        root.mouse-zone = z;
-                                        if z == 2 { root.button-index = 3; }
-                                        if z == 3 { root.button-index = 4; }
-                                        if z == 4 { root.button-index = 5; }
-                                        if z == 5 { root.button-index = 6; }
-                                        if z == 6 { root.button-index = 7; }
-                                        if z == 7 { root.button-index = 8; }
-                                        if z == 8 { root.button-index = 1; }
-                                        if z == 9 { root.button-index = 2; }
-                                    }
-                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 140 L 183 150"; stroke: root.button-index == 4 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 196 L 180 185"; stroke: root.button-index == 5 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 140 L 306 150"; stroke: root.button-index == 6 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                    Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 196 L 309 185"; stroke: root.button-index == 7 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                    Rectangle { x: 179px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.violet : Theme.faint; }
-                                    Rectangle { x: 176px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.violet : Theme.faint; }
-                                    Rectangle { x: 302px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.violet : Theme.faint; }
-                                    Rectangle { x: 305px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.violet : Theme.faint; }
-                                    MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
-                                    MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
-                                    MouseCallout { x: SenseiLayout.callout-x; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
-                                    MouseCallout { x: SenseiLayout.callout-x; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
-                                }
-                                buttons-column := VerticalBox {
-                                    padding: 0px;
-                                    x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;
-                                    y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
-                                    width: root.sensei-side-by-side
-                                        ? min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
-                                        : min(root.sensei-content-width, SenseiLayout.column-max-width);
-                                    height: self.preferred-height;
-                                    alignment: start;
-                                    if root.button-card-open : BindingCard {
-                                        badge-label: root.button-label(root.button-index);
-                                        binding-label: root.button-binding;
-                                        busy: root.busy;
-                                        close => { root.button-card-open = false; }
-                                        set-new => { root.begin-button-capture(); }
-                                        clear => { root.clear-button(); }
+                                    width: root.sensei-card-width;
+                                    height: parent.height;
+                                    buttons-card := VerticalBox {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width;
+                                        height: self.preferred-height;
+                                        padding: SenseiLayout.card-padding;
+                                        spacing: SenseiLayout.card-gap;
+                                        alignment: start;
+                                        // Explicit breakpoint row (the threshold
+                                        // is SenseiLayout.split-width): side by
+                                        // side at/above it, stacked below. The
+                                        // stage stays pinned at (0,0) in both
+                                        // modes, so the mouse never moves.
+                                        Rectangle {
+                                            width: root.sensei-card-inner-width;
+                                            height: root.sensei-side-by-side
+                                                ? max(SenseiLayout.stage-height, buttons-column.height)
+                                                : SenseiLayout.stage-height + SenseiLayout.column-gap + buttons-column.height;
+                                            SenseiStage {
+                                                x: 0;
+                                                y: 0;
+                                                width: SenseiLayout.stage-width;
+                                                height: SenseiLayout.stage-height;
+                                                selected-zone <=> root.mouse-zone;
+                                                lighting-enabled: root.sensei-lighting-enabled;
+                                                logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
+                                                wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
+                                                zone(z) => {
+                                                    root.mouse-zone = z;
+                                                    if z == 2 { root.button-index = 3; }
+                                                    if z == 3 { root.button-index = 4; }
+                                                    if z == 4 { root.button-index = 5; }
+                                                    if z == 5 { root.button-index = 6; }
+                                                    if z == 6 { root.button-index = 7; }
+                                                    if z == 7 { root.button-index = 8; }
+                                                    if z == 8 { root.button-index = 1; }
+                                                    if z == 9 { root.button-index = 2; }
+                                                }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 140 L 183 150"; stroke: root.button-index == 4 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 196 L 180 185"; stroke: root.button-index == 5 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 140 L 306 150"; stroke: root.button-index == 6 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 196 L 309 185"; stroke: root.button-index == 7 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
+                                                Rectangle { x: 179px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.violet : Theme.faint; }
+                                                Rectangle { x: 176px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.violet : Theme.faint; }
+                                                Rectangle { x: 302px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.violet : Theme.faint; }
+                                                Rectangle { x: 305px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.violet : Theme.faint; }
+                                                MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
+                                                MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
+                                                MouseCallout { x: SenseiLayout.callout-x; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
+                                                MouseCallout { x: SenseiLayout.callout-x; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
+                                            }
+                                            buttons-column := VerticalBox {
+                                                padding: 0px;
+                                                x: root.sensei-side-by-side ? root.sensei-card-inner-width - self.width : 0px;
+                                                y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;
+                                                width: root.sensei-side-by-side
+                                                    ? min(max(root.sensei-card-inner-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
+                                                    : min(root.sensei-card-inner-width, SenseiLayout.column-max-width);
+                                                height: self.preferred-height;
+                                                alignment: start;
+                                                if root.button-card-open : BindingCard {
+                                                    badge-label: root.button-label(root.button-index);
+                                                    binding-label: root.button-binding;
+                                                    busy: root.busy;
+                                                    close => { root.button-card-open = false; }
+                                                    set-new => { root.begin-button-capture(); }
+                                                    clear => { root.clear-button(); }
+                                                }
+                                            }
+                                        }
+                                        Hairline { vertical-stretch: 0; }
+                                        Rectangle {
+                                            height: SenseiLayout.footer-height;
+                                            vertical-stretch: 0;
+                                        }
                                     }
                                 }
                             }

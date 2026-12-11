@@ -9,6 +9,8 @@ mod bench;
 mod gkey;
 mod lab;
 mod layout_lab;
+#[cfg(test)]
+mod ui_render_tests;
 mod worker;
 
 slint::include_modules!();
@@ -7442,16 +7444,21 @@ mod tests {
     /// The Sensei page row must never depend on a flex layout's own wrap
     /// decision. The window width is compared with one declared breakpoint and
     /// the stage is pinned at (0,0) on every page, so the mouse cannot move
-    /// between the side-by-side and stacked forms. The threshold is the sum of
-    /// the real frame widths: 300px sidebar + 16px left inset + 32px right
-    /// inset (page frame plus the scrollbar lane) + 480px stage + 20px gutter
-    /// + 320px column basis = 1168px.
+    /// between the side-by-side and stacked forms.
     ///
-    /// The column is placed inside the page content rect, not from a
-    /// stage-relative literal: at the 1180 default the content is 832 wide, the
-    /// column starts at 316 + 480 + 20 = 816 and is 332 wide, so it ends at
-    /// 1148 = 1180 - 32. The 380px cap needs 1228px of window and only binds
-    /// above that.
+    /// The layout-5 focus shell adds one centered card around the row. Its two
+    /// 20px paddings are part of the frame arithmetic, and the row inside it
+    /// uses the card's derived inner width rather than the page width. The
+    /// threshold is 300px sidebar + 16px left inset + 32px right inset +
+    /// 2 * 20px card padding + 480px stage + 20px gutter + 280px column basis
+    /// = 1168px.
+    ///
+    /// At the 1180 default the page content and card are 832 wide, the card
+    /// inner width is 792 = 480 + 20 + 292, and the column ends exactly on
+    /// window - right-inset. At 1168 the inner width is the 780px row minimum
+    /// and the column is at its 280px basis. The 860px focus max binds at a
+    /// 1208px window, where the inner width is 820 and the column is 320; that
+    /// is below the 340px cap, so the cap is a guard, not a second breakpoint.
     #[test]
     fn sensei_pages_share_one_explicit_breakpoint() {
         let slint = include_str!("../ui/app.slint");
@@ -7460,15 +7467,19 @@ mod tests {
         let sidebar = 300;
         let page_left = 16;
         let page_right = 32;
+        let card_padding = 20;
         let stage = 480;
         let gutter = 20;
-        let column_min = 320;
-        let column_max = 380;
+        let column_min = 280;
+        let column_max = 340;
+        let focus_max = 860;
         let default_width = 1180;
         let min_width = 980;
+        let split_width = 1168;
+        assert_eq!(focus_max, 860);
         assert_eq!(
-            sidebar + page_left + page_right + stage + gutter + column_min,
-            1168,
+            sidebar + page_left + page_right + card_padding * 2 + stage + gutter + column_min,
+            split_width,
             "the breakpoint must be the exact sum of the frame widths"
         );
         assert_eq!(
@@ -7477,45 +7488,96 @@ mod tests {
             "the right side reserves the page inset twice for the scrollbar lane"
         );
 
-        // The default window fits the side-by-side frame with the column
-        // between its floor and its cap; the cap needs 1228px.
+        // The default window fits the side-by-side card with the column
+        // between its floor and its cap. The column's right edge lands on
+        // window - right-inset, and the card is centered inside the page
+        // content rect (it is exactly as wide as that rect at this size).
         let content_at_default = default_width - sidebar - page_left - page_right;
         assert_eq!(content_at_default, 832);
-        let column_at_default = (content_at_default - stage - gutter).clamp(column_min, column_max);
-        assert_eq!(column_at_default, 332);
+        let card_at_default = content_at_default.min(focus_max);
+        assert_eq!(card_at_default, 832);
+        let inner_at_default = card_at_default - card_padding * 2;
+        assert_eq!(inner_at_default, 792);
+        let column_at_default = (inner_at_default - stage - gutter).clamp(column_min, column_max);
+        assert_eq!(column_at_default, 292);
         assert_eq!(
-            sidebar + page_left + stage + gutter + column_at_default + page_right,
+            sidebar
+                + page_left
+                + card_padding
+                + stage
+                + gutter
+                + column_at_default
+                + card_padding
+                + page_right,
             default_width,
             "the column's right edge must land exactly on window - right-inset"
         );
         assert_eq!(
-            sidebar + page_left + stage + gutter + column_max + page_right,
-            1228,
-            "the 380px cap only fits once the window is 1228px wide"
-        );
-        // The whole frame at the column cap fits inside a 1440-wide window;
-        // narrower windows clamp the column between its 320px floor and the
-        // space that is actually left.
-        let window_max = 1440;
-        assert!(
-            sidebar + page_left + stage + gutter + column_max + page_right <= window_max,
-            "the capped Sensei frame must fit within the widest supported window"
-        );
-        assert!(
-            1168 <= default_width,
-            "the declared breakpoint must be usable at the default width"
+            stage + gutter + column_at_default,
+            inner_at_default,
+            "the default side-by-side row fills the card's inner width exactly"
         );
 
-        // At the 980 minimum the row stacks: full content width, 380px column.
+        // At the declared breakpoint the card's inner width is exactly the
+        // row's minimum: stage + gutter + the 280px column basis.
+        let content_at_split = split_width - sidebar - page_left - page_right;
+        assert_eq!(content_at_split, 820);
+        let inner_at_split = content_at_split.min(focus_max) - card_padding * 2;
+        assert_eq!(inner_at_split, 780);
+        assert_eq!(stage + gutter + column_min, inner_at_split);
+        let column_at_split = (inner_at_split - stage - gutter).clamp(column_min, column_max);
+        assert_eq!(column_at_split, column_min);
+
+        // The focus max binds before the column cap can: at a 1208px window
+        // the card is 860, the inner width is 820 and the column is 320, so
+        // the cap never makes a second breakpoint.
+        let window_at_focus_max = focus_max + page_left + page_right + sidebar;
+        assert_eq!(window_at_focus_max, 1208);
+        let inner_at_focus_max = focus_max - card_padding * 2;
+        assert_eq!(inner_at_focus_max, 820);
+        let column_at_focus_max =
+            (inner_at_focus_max - stage - gutter).clamp(column_min, column_max);
+        assert_eq!(column_at_focus_max, 320);
+        assert_eq!(
+            column_at_focus_max,
+            column_max.min(inner_at_focus_max - stage - gutter),
+            "the capped card is what limits the column, not the 340px cap"
+        );
+        // The 340px cap alone would need the card to be 880 wide, i.e. a
+        // 1228px window, which the 860px focus max prevents.
+        assert_eq!(
+            sidebar
+                + page_left
+                + card_padding
+                + stage
+                + gutter
+                + column_max
+                + card_padding
+                + page_right,
+            1228,
+            "the 340px cap alone would need a 1228px window"
+        );
+        assert!(window_at_focus_max < 1228);
+
+        // At the 980 minimum the card fits and the row stacks inside it: the
+        // stage keeps its 480px width and the column is capped at 340px.
         assert!(
-            min_width < 1168,
+            min_width < split_width,
             "the 980 minimum must use the stacked form"
         );
         let content_at_min = min_width - sidebar - page_left - page_right;
         assert_eq!(content_at_min, 632);
+        let card_at_min = content_at_min.min(focus_max);
+        assert_eq!(card_at_min, 632);
+        let inner_at_min = card_at_min - card_padding * 2;
+        assert_eq!(inner_at_min, 592);
         assert!(
-            column_max <= content_at_min,
-            "the stacked column must stay inside the 632px content rect"
+            stage <= inner_at_min,
+            "the fixed stage must fit inside the stacked card"
+        );
+        assert!(
+            column_max <= inner_at_min,
+            "the stacked column must stay inside the card's inner width"
         );
 
         for constant in [
@@ -7525,14 +7587,21 @@ mod tests {
             "out property <length> split-width: 1168px;",
             "out property <length> stage-width: 480px;",
             "out property <length> stage-height: 338px;",
-            "out property <length> column-width: 320px;",
-            "out property <length> column-max-width: 380px;",
+            "out property <length> column-width: 280px;",
+            "out property <length> column-max-width: 340px;",
             "out property <length> column-gap: 20px;",
+            "out property <length> focus-max-width: 860px;",
+            "out property <length> card-padding: 20px;",
             "width: PageLayout.sidebar;",
             "width: page-scroll.visible-width;",
             "min-width: 0px;",
             "out property <length> sensei-content-width: max(",
             "page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,",
+            "out property <length> sensei-card-width: min(",
+            "root.sensei-content-width,",
+            "SenseiLayout.focus-max-width",
+            "out property <length> sensei-card-inner-width: max(",
+            "root.sensei-card-width - SenseiLayout.card-padding * 2,",
         ] {
             assert!(
                 slint.contains(constant),
@@ -7540,31 +7609,104 @@ mod tests {
             );
         }
 
-        // The column is right-aligned inside the row: its right edge IS the
-        // row's right edge, whatever the origin turns out to be. The row is
-        // explicitly the page content rect.
+        // All three pages use the one focus shell: a page-wide centering rail,
+        // the derived card width, both card paddings and the derived inner
+        // width. The card's height is content-derived, never a fixed one.
         assert_eq!(
-            slint
-                .matches(
-                    "x: root.sensei-side-by-side ? root.sensei-content-width - self.width : 0px;"
-                )
-                .count(),
+            slint.matches("SenseiFocusCard {").count(),
             3,
-            "all three columns must be right-aligned in the row"
+            "all three Sensei pages must use the focus card"
         );
         assert_eq!(
             slint.matches("width: root.sensei-content-width;").count(),
             3,
-            "all three row Rectangles must be the explicit content rect"
+            "all three pages must have one page-wide centering rail"
+        );
+        assert_eq!(
+            slint.matches("width: root.sensei-card-width;").count(),
+            3,
+            "all three cards must take AppWindow's derived card width"
+        );
+        for (index, block) in slint.split("SenseiFocusCard {").skip(1).enumerate() {
+            let head = &block[..block.len().min(320)];
+            assert!(
+                head.contains("x: (parent.width - self.width) / 2;"),
+                "focus card {index} must be centered inside its page rail"
+            );
+            assert!(
+                !head.contains("height: 620px;"),
+                "focus card {index} must not use a fixed 620px height"
+            );
+        }
+        assert_eq!(
+            slint.matches("padding: SenseiLayout.card-padding;").count(),
+            3,
+            "all three cards must use the shared card padding"
+        );
+        assert_eq!(
+            slint
+                .matches("width: root.sensei-card-inner-width;")
+                .count(),
+            3,
+            "all three rows must be the card's explicit inner rect"
+        );
+        for column in ["lighting", "dpi", "buttons"] {
+            assert!(
+                slint.contains(&format!("{column}-card := VerticalBox {{")),
+                "{column} must own its focus-card body layout"
+            );
+            assert!(
+                slint.contains(&format!("height: {column}-card.preferred-height;")),
+                "{column} card height must be content-derived from its body"
+            );
+        }
+        for (marker, expected) in [
+            ("Hairline { vertical-stretch: 0; }", 3),
+            ("height: SenseiLayout.footer-height;", 3),
+        ] {
+            assert_eq!(
+                slint.matches(marker).count(),
+                expected,
+                "all three cards must reserve the rule and footer strip"
+            );
+        }
+        assert_eq!(
+            slint.matches("860px").count(),
+            1,
+            "the focus max width must be declared once in SenseiLayout"
+        );
+
+        // The column is right-aligned inside the card's inner rect: its right
+        // edge IS the inner rect's right edge, whatever the origin turns out
+        // to be. No page may fall back to the page width or a bare offset.
+        assert_eq!(
+            slint
+                .matches(
+                    "x: root.sensei-side-by-side ? root.sensei-card-inner-width - self.width : 0px;"
+                )
+                .count(),
+            3,
+            "all three columns must be right-aligned in the card's inner rect"
         );
         assert_eq!(
             slint
                 .matches(
-                    "min(max(root.sensei-content-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)"
+                    "? min(max(root.sensei-card-inner-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)"
                 )
                 .count(),
             3,
-            "all three columns must derive their width from the content rect"
+            "all three columns must derive their width from the card's inner rect"
+        );
+        assert_eq!(
+            slint
+                .matches(": min(root.sensei-card-inner-width, SenseiLayout.column-max-width);")
+                .count(),
+            3,
+            "all three stacked columns must be capped inside the card's inner rect"
+        );
+        assert!(
+            !slint.contains("root.sensei-content-width - self.width"),
+            "the column must not be placed from the page width"
         );
         assert!(
             !slint.contains("sensei-column-x"),
