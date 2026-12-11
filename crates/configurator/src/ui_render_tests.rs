@@ -21,8 +21,10 @@
 
 use crate::{AppWindow, DeviceEntry};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PlatformError, WindowAdapter};
-use slint::{ComponentHandle, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
+use slint::platform::{
+    Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -227,7 +229,12 @@ fn convert_with_sips(ppm: &Path, png: &Path) {
 
 /// Write one binary P6 PPM, the same capture format the layout lab uses.
 fn write_ppm(path: &PathBuf, buffer: &[Rgb8Pixel]) {
-    let mut ppm = format!("P6\n{W} {H}\n255\n").into_bytes();
+    write_ppm_at(path, buffer, W, H);
+}
+
+/// Write one P6 PPM with explicit dimensions.
+fn write_ppm_at(path: &PathBuf, buffer: &[Rgb8Pixel], width: usize, height: usize) {
+    let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
     for pixel in buffer {
         ppm.extend_from_slice(&[pixel.r, pixel.g, pixel.b]);
     }
@@ -334,6 +341,12 @@ fn render_sensei_pages() {
     ui.set_new_profile_open(true);
     render_k95_frame(&window, &dir, "profile-panel-new-profile");
 
+    // A duplicate name keeps the modal open and shows the reason inline.
+    ui.set_new_profile_error(
+        "A profile named \"Tournament\" already exists for Corsair K95 RGB Platinum.".into(),
+    );
+    render_k95_frame(&window, &dir, "profile-panel-new-profile-duplicate");
+    ui.set_new_profile_error("".into());
     ui.set_new_profile_open(false);
     ui.set_new_profile_name("".into());
     ui.set_saved_toast_visible(true);
@@ -343,17 +356,176 @@ fn render_sensei_pages() {
     slint::platform::update_timers_and_animations();
     render_k95_frame(&window, &dir, "profile-panel-saved-toast");
     ui.set_saved_toast_visible(false);
+
+    // ── NEW PROFILE modal interaction ────────────────────────────────────
+    // The offscreen platform dispatches real window events, so this proves the
+    // modal's text input takes focus on open and that Esc closes it. No OS
+    // window, device or AppState is involved.
+    ui.set_new_profile_open(true);
+    for ch in ["D", "a", "i", "l", "y"] {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: ch.into() });
+    }
+    assert_eq!(
+        ui.get_new_profile_name().as_str(),
+        "Daily",
+        "the modal's name field must take focus when the modal opens"
+    );
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    assert!(
+        !ui.get_new_profile_open(),
+        "Esc in the focused name field must cancel the modal"
+    );
+    ui.set_new_profile_name("".into());
+
+    // The min-width / min-height floor, with the profile panel and the saved
+    // toast still on screen. The panel is in the fixed sidebar, so this is the
+    // narrowest the owner can make the window.
+    window.set_size(PhysicalSize::new(980, 620));
+    ui.set_saved_profiles(ModelRc::from(Rc::new(VecModel::from(
+        ["Focus Shell", "Tournament"]
+            .into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ))));
+    ui.set_profile_name("Focus Shell".into());
+    render_frame_at(&window, &dir, "profile-panel-980x620", 980, 620);
+
+    // ── saved-profile dropdown, 2 / 3 / 10 entries ───────────────────────
+    // A real click on the readout opens the popup; on the offscreen backend it
+    // is painted as an embedded child window, so the captures show the exact
+    // row geometry the owner sees. The list opens upward from the bottom
+    // panel, so its bottom edge sits 6px above the field (y=792 here): the last
+    // row ends at y=782 and is probed at y=776.
+    window.set_size(PhysicalSize::new(W as u32, H as u32));
+    let names = |count: usize| -> Vec<slint::SharedString> {
+        (1..=count)
+            .map(|i| format!("Tournament profile {i}").into())
+            .collect()
+    };
+    ui.set_profile_name("Tournament profile 1".into());
+    let field_center = LogicalPosition::new(150.0, 817.0);
+    let click = |position: LogicalPosition| {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+    // Zero or one saved profile: the readout is inert and opens no list.
+    for count in [0usize, 1] {
+        ui.set_saved_profiles(ModelRc::from(Rc::new(VecModel::from(names(count)))));
+        let closed = render_frame_at(
+            &window,
+            &dir,
+            &format!("profile-panel-dropdown-inert-{count}"),
+            W,
+            H,
+        );
+        click(field_center);
+        let after = render_frame_at(
+            &window,
+            &dir,
+            &format!("profile-panel-dropdown-inert-{count}-clicked"),
+            W,
+            H,
+        );
+        // A popup would paint at x=150 either as a single row above the field
+        // or as the multi-row overlay this section opens for 2+ profiles.
+        let probe = 776 * W + 150;
+        assert_eq!(
+            after[probe], closed[probe],
+            "{count} profiles: the readout must not open a list"
+        );
+    }
+    let closed = render_frame_at(&window, &dir, "profile-panel-dropdown-closed", W, H);
+    // For every count the popup opens upward from the bottom panel, so its
+    // bottom edge is fixed and the full declared height (n * 28 + 8) must be
+    // painted between the top of the first row and the bottom of the last.
+    // Reopen it per count because its window geometry is fixed while shown.
+    for count in [2usize, 3, 10] {
+        ui.set_saved_profiles(ModelRc::from(Rc::new(VecModel::from(names(count)))));
+        click(field_center);
+        let opened = render_frame_at(
+            &window,
+            &dir,
+            &format!("profile-panel-dropdown-{count}"),
+            W,
+            H,
+        );
+        let changed: Vec<usize> = (0..H)
+            .filter(|&y| opened[y * W + 150] != closed[y * W + 150])
+            .collect();
+        let (first, last) = (
+            *changed.first().expect("the popup must paint"),
+            *changed.last().expect("the popup must paint"),
+        );
+        assert_eq!(
+            last - first + 1,
+            count * 28 + 8,
+            "{count} profiles: the whole popup must be on screen (no clipped rows)"
+        );
+        // Click outside the popup to dismiss it before the next count is
+        // drawn. The row callbacks are not installable in this HID-free
+        // harness; the one-click adoption is pinned by the Slint wiring tests.
+        click(LogicalPosition::new(600.0, 400.0));
+    }
+
+    // The same 10-entry list at the 980x620 floor: the panel readout has moved
+    // up with the shorter window, so the popup must still fit above it.
+    window.set_size(PhysicalSize::new(980, 620));
+    let closed_980 = render_frame_at(
+        &window,
+        &dir,
+        "profile-panel-dropdown-closed-980x620",
+        980,
+        620,
+    );
+    click(LogicalPosition::new(150.0, 522.0));
+    let opened_980 = render_frame_at(&window, &dir, "profile-panel-dropdown-10-980x620", 980, 620);
+    let changed_980: Vec<usize> = (0..620)
+        .filter(|&y| opened_980[y * 980 + 150] != closed_980[y * 980 + 150])
+        .collect();
+    let (first_980, last_980) = (
+        *changed_980
+            .first()
+            .expect("the popup must paint at 980x620"),
+        *changed_980.last().expect("the popup must paint at 980x620"),
+    );
+    assert_eq!(
+        last_980 - first_980 + 1,
+        288,
+        "10 profiles at 980x620: the whole popup must stay on screen"
+    );
 }
 
 /// Paint the current K95 state into `target/ui-render/{stem}.ppm` and, on
 /// macOS, convert it to PNG. The page is already on `k95-page == 0`.
 fn render_k95_frame(window: &MinimalSoftwareWindow, dir: &Path, stem: &str) {
-    window.set_size(PhysicalSize::new(W as u32, H as u32));
+    render_frame_at(window, dir, stem, W, H);
+}
+
+/// Paint the current window state at an explicit size. The window's `width` and
+/// `height` are what the layout reads, so `set_size` is the only way to capture
+/// the 980x620 floor.
+fn render_frame_at(
+    window: &MinimalSoftwareWindow,
+    dir: &Path,
+    stem: &str,
+    width: usize,
+    height: usize,
+) -> Vec<Rgb8Pixel> {
+    window.set_size(PhysicalSize::new(width as u32, height as u32));
     window.request_redraw();
 
-    let mut buffer = vec![Rgb8Pixel::default(); W * H];
+    let mut buffer = vec![Rgb8Pixel::default(); width * height];
     let painted = window.draw_if_needed(|renderer| {
-        renderer.render(buffer.as_mut_slice(), W);
+        renderer.render(buffer.as_mut_slice(), width);
     });
     assert!(painted, "{stem} did not paint");
 
@@ -366,7 +538,8 @@ fn render_k95_frame(window: &MinimalSoftwareWindow, dir: &Path, stem: &str) {
     );
 
     let path = dir.join(format!("{stem}.ppm"));
-    write_ppm(&path, &buffer);
-    println!("rendered {} ({W}x{H})", path.display());
+    write_ppm_at(&path, &buffer, width, height);
+    println!("rendered {} ({width}x{height})", path.display());
     convert_with_sips(&path, &dir.join(format!("{stem}.png")));
+    buffer
 }
