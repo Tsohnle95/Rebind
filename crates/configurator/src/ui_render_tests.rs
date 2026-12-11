@@ -67,10 +67,23 @@ fn fill_sensei_state(ui: &AppWindow) {
     ui.set_current_dpi(1600);
     ui.set_active_preset(2);
 
-    // The seventh mouse button, as the binding card would show it.
+    // The seventh mouse button, as the binding card would show it. The list
+    // model carries all seven bindable rows; slot 8 (CPI) is not present.
     ui.set_button_index(7);
+    ui.set_mouse_zone(6);
     ui.set_button_binding("MOUSE 4 · BACK".into());
     ui.set_button_card_open(true);
+    let bindings = [
+        "MOUSE BUTTON 1",
+        "MOUSE BUTTON 2",
+        "MOUSE BUTTON 3",
+        "MOUSE BUTTON 4",
+        "MOUSE BUTTON 5",
+        "PAGE DOWN",
+        "MOUSE 4 · BACK",
+    ];
+    let bindings: Vec<slint::SharedString> = bindings.into_iter().map(Into::into).collect();
+    ui.set_button_bindings(ModelRc::from(Rc::new(VecModel::from(bindings))));
 
     ui.set_profile_name("Focus Shell".into());
     ui.set_last_applied("Staged colours applied to the mouse.".into());

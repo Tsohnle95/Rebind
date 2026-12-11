@@ -2223,113 +2223,140 @@ component SenseiStage inherits Rectangle {
     @children
 }
 
-// The mouse-button binding card. Every callback is forwarded to AppWindow,
-// which owns the state.
-component BindingCard inherits Panel {
-    in property <string> badge-label;
-    in property <string> binding-label;
-    in property <bool> busy: false;
-    callback close;
-    callback set-new;
-    callback clear;
+// One numbered marker on the mouse stage: a 20px puck with a larger invisible
+// touch target. Inactive is a raised neutral surface with a muted number;
+// selected is a violet fill/rim with a bright number. The marker follows
+// `button-index`, so a row, a footer chip and a stage marker always show the
+// same button.
+component ButtonNumberBadge inherits Rectangle {
+    in property <int> number;
+    in property <bool> selected;
+    callback clicked;
 
-    VerticalBox {
-        padding: 12px;
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.selected ? Theme.violet : Theme.surface-raised;
+    border-width: 1px;
+    border-color: root.selected ? Theme.violet : Theme.border-hot;
+
+    Text {
+        text: "\{root.number}";
+        color: root.selected ? Theme.text : Theme.muted;
+        font-size: 9px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        // The puck is deliberately compact; the hit area is not.
+        x: -6px;
+        y: -6px;
+        width: parent.width + 12px;
+        height: parent.height + 12px;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One row of the button list: number, name and the current binding. The
+// selected row carries the violet surface/rim and a violet number; every row
+// forwards the click to AppWindow's one `select-button` path.
+component ButtonListRow inherits Rectangle {
+    in property <int> number;
+    in property <string> name;
+    in property <string> binding;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 32px;
+    border-radius: 8px;
+    background: root.selected ? Theme.surface-selected
+        : row-ta.has-hover ? Theme.surface-hover
+        : transparent;
+    border-width: root.selected ? 1px : 0px;
+    border-color: Theme.violet-line;
+
+    HorizontalBox {
+        padding-left: 8px;
+        padding-right: 8px;
         spacing: 8px;
-        alignment: start;
-
-        // Header: the close control is fixed and the title yields (elides)
-        // before it can ever be pushed outside the padding.
-        HorizontalBox {
-            height: 28px;
-            spacing: 8px;
-            SectionLabel {
-                label: "BUTTON BINDING";
-                height: 28px;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            GameButton {
-                label: "×";
-                ghost: true;
-                btn-width: 28px;
-                btn-height: 28px;
-                text-size: 14px;
-                clicked => { root.close(); }
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.selected ? Theme.violet-soft : Theme.panel-2;
+            border-width: 1px;
+            border-color: root.selected ? Theme.violet : Theme.border;
+            Text {
+                text: "\{root.number}";
+                color: root.selected ? Theme.violet : Theme.muted;
+                font-size: 9px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
-
-        // Which mouse button is being edited: plain violet type on the card
-        // surface, with no tinted plate behind it.
         Text {
-            height: 30px;
-            text: root.badge-label;
-            color: Theme.violet;
-            font-size: 12px;
+            text: root.name;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            color: root.selected ? Theme.violet-text : Theme.text;
+            font-size: 10px;
             font-weight: 800;
-            letter-spacing: 0.4px;
             vertical-alignment: center;
             overflow: elide;
         }
-
-        Rectangle { height: 1px; background: Theme.border-soft; }
-
-        // Current binding: the readout is the focal point of the card.
-        VerticalBox {
-            spacing: 6px;
-            Text {
-                text: "CURRENT BINDING";
-                color: Theme.dim;
-                font-size: 10px;
-                font-weight: 800;
-                letter-spacing: 1px;
-            }
-            // Sunken readout well: the darkest surface in the card.
-            Well {
-                height: 50px;
-                HorizontalBox {
-                    padding-left: 13px;
-                    padding-right: 13px;
-                    Text {
-                        text: root.binding-label;
-                        color: Theme.text;
-                        font-size: 18px;
-                        font-weight: 700;
-                        letter-spacing: 0.2px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-            }
-        }
-
-
-        HorizontalBox {
-            spacing: 8px;
-            GameButton {
-                label: "SET NEW BINDING";
-                primary: true;
-                stretch: true;
-                btn-width: 0px;
-                btn-height: 38px;
-                enabled: !root.busy;
-                clicked => { root.set-new(); }
-            }
-            GameButton {
-                label: "CLEAR BINDING";
-                ghost: true;
-                stretch: true;
-                btn-width: 0px;
-                btn-height: 38px;
-                enabled: !root.busy;
-                clicked => { root.clear(); }
-            }
-        }
         Text {
-            text: "Click any button on the mouse, then press a key to bind it.";
-            color: Theme.muted;
-            font-size: 10px;
-            wrap: word-wrap;
+            text: root.binding;
+            width: 92px;
+            color: root.selected ? Theme.violet : Theme.muted;
+            font-size: 9px;
+            font-weight: 700;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
         }
+    }
+    row-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One footer chip in the BUTTON MAP strip. Seven of these replace the old
+// side-button chips and mirror the seven numbered markers on the stage.
+component ButtonMapChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 34px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 9px;
+    background: root.selected ? Theme.surface-selected
+        : chip-ta.has-hover ? Theme.surface-hover
+        : Theme.surface-raised;
+    border-width: 1px;
+    border-color: root.selected ? Theme.violet
+        : chip-ta.has-hover ? Theme.border-hot
+        : Theme.border;
+
+    Text {
+        text: root.label;
+        color: root.selected ? Theme.violet-text : Theme.muted;
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.6px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    chip-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -2722,6 +2749,20 @@ export component AppWindow inherits Window {
     in-out property <int> button-kind: 0;
     in-out property <int> button-value: 4;
     in-out property <string> button-binding: "";
+    // The seven bindable buttons' current actions, in button-number order.
+    // Slot 8 of the device map is the CPI/DPI key and is deliberately absent:
+    // the list, the numbered callouts and the footer chips expose 1..7 only.
+    // Rust republishes this from `ButtonMap.buttons[..7]` whenever the map
+    // changes; the literal is the same default map the codec starts from.
+    in-out property <[string]> button-bindings: [
+        "Mouse Button 1",
+        "Mouse Button 2",
+        "Mouse Button 3",
+        "Mouse Button 4",
+        "Mouse Button 5",
+        "PageDown",
+        "PageUp",
+    ];
     in-out property <bool> button-capture-active: false;
     in-out property <bool> button-card-open: true;
     callback refresh-button();
@@ -2973,6 +3014,36 @@ export component AppWindow inherits Window {
         if index == 6 { return "RIGHT BUTTON 1"; }
         if index == 7 { return "RIGHT BUTTON 2"; }
         return "CPI BUTTON";
+    }
+    // The MouseBoard draws physical parts by its own zone ids, which are not
+    // the UI button numbers. 8/9 are the two primary clicks, 2 is the wheel and
+    // 3..6 are the four side buttons. 0 means "not bindable on this page":
+    // zone 7 is the CPI/DPI key and zone 1 is the logo.
+    function button-zone(index: int) -> int {
+        if index == 1 { return 8; }
+        if index == 2 { return 9; }
+        if index == 3 { return 2; }
+        if index == 4 { return 3; }
+        if index == 5 { return 4; }
+        if index == 6 { return 5; }
+        if index == 7 { return 6; }
+        return 0;
+    }
+    // The one selection path: the inspector, the list rows, the stage badges
+    // and the footer chips all call this, so `button-index` (the active badge
+    // and inspector) and `mouse-zone` (the board's part highlight) can never
+    // disagree. Numbers outside 1..7 are ignored, which is what keeps the
+    // CPI key out of the page.
+    function select-button(index: int) {
+        if index >= 1 && index <= 7 {
+            root.button-index = index;
+            root.mouse-zone = root.button-zone(index);
+        }
+    }
+    changed sensei-page => {
+        if root.sensei-page == 2 {
+            root.select-button(root.button-index);
+        }
     }
 
     in-out property <bool> capture-active: false;
@@ -3902,28 +3973,35 @@ export component AppWindow inherits Window {
                                                 logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                                 wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
                                                 zone(z) => {
-                                                    root.mouse-zone = z;
-                                                    if z == 2 { root.button-index = 3; }
-                                                    if z == 3 { root.button-index = 4; }
-                                                    if z == 4 { root.button-index = 5; }
-                                                    if z == 5 { root.button-index = 6; }
-                                                    if z == 6 { root.button-index = 7; }
-                                                    if z == 7 { root.button-index = 8; }
-                                                    if z == 8 { root.button-index = 1; }
-                                                    if z == 9 { root.button-index = 2; }
+                                                    // Seven bindable buttons only: zone 7 is
+                                                    // the CPI key and zone 1 the logo, and
+                                                    // clicking either does nothing here.
+                                                    if z == 8 { root.select-button(1); }
+                                                    else if z == 9 { root.select-button(2); }
+                                                    else if z == 2 { root.select-button(3); }
+                                                    else if z == 3 { root.select-button(4); }
+                                                    else if z == 4 { root.select-button(5); }
+                                                    else if z == 5 { root.select-button(6); }
+                                                    else if z == 6 { root.select-button(7); }
                                                 }
-                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 140 L 183 150"; stroke: root.button-index == 4 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 138 196 L 180 185"; stroke: root.button-index == 5 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 140 L 306 150"; stroke: root.button-index == 6 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 352 196 L 309 185"; stroke: root.button-index == 7 ? Theme.violet : Theme.border-hot; stroke-width: 2px; }
-                                                Rectangle { x: 179px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 4 ? Theme.violet : Theme.faint; }
-                                                Rectangle { x: 176px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 5 ? Theme.violet : Theme.faint; }
-                                                Rectangle { x: 302px; y: 146px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 6 ? Theme.violet : Theme.faint; }
-                                                Rectangle { x: 305px; y: 181px; width: 8px; height: 8px; border-radius: 4px; background: root.button-index == 7 ? Theme.violet : Theme.faint; }
-                                                MouseCallout { x: 0; y: 120px; badge: "1"; label: "LEFT BUTTON 1"; selected: root.button-index == 4; clicked => { root.button-index = 4; root.mouse-zone = 3; } }
-                                                MouseCallout { x: 0; y: 176px; badge: "2"; label: "LEFT BUTTON 2"; selected: root.button-index == 5; clicked => { root.button-index = 5; root.mouse-zone = 4; } }
-                                                MouseCallout { x: SenseiLayout.callout-x; y: 120px; badge: "1"; label: "RIGHT BUTTON 1"; selected: root.button-index == 6; clicked => { root.button-index = 6; root.mouse-zone = 5; } }
-                                                MouseCallout { x: SenseiLayout.callout-x; y: 176px; badge: "2"; label: "RIGHT BUTTON 2"; selected: root.button-index == 7; clicked => { root.button-index = 7; root.mouse-zone = 6; } }
+                                                // Leader lines first, badges on top. Each line
+                                                // runs from the 20px badge's centre to the
+                                                // physical button it names, so the markers read
+                                                // as vectors rather than a detached legend.
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 86 56 L 175 78"; stroke: root.button-index == 1 ? Theme.violet : Theme.border-hot; stroke-width: 1px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 374 56 L 305 78"; stroke: root.button-index == 2 ? Theme.violet : Theme.border-hot; stroke-width: 1px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 234 8 L 245 52"; stroke: root.button-index == 3 ? Theme.violet : Theme.border-hot; stroke-width: 1px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 82 142 L 168 148"; stroke: root.button-index == 4 ? Theme.violet : Theme.border-hot; stroke-width: 1px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 78 182 L 164 183"; stroke: root.button-index == 5 ? Theme.violet : Theme.border-hot; stroke-width: 1px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 378 142 L 292 148"; stroke: root.button-index == 6 ? Theme.violet : Theme.border-hot; stroke-width: 1px; }
+                                                Path { x: 0; y: 0; width: SenseiLayout.stage-width; height: SenseiLayout.stage-height; viewbox-width: 480.0; viewbox-height: 338.0; commands: "M 382 182 L 296 183"; stroke: root.button-index == 7 ? Theme.violet : Theme.border-hot; stroke-width: 1px; }
+                                                ButtonNumberBadge { x: 76px; y: 46px; number: 1; selected: root.button-index == 1; clicked => { root.select-button(1); } }
+                                                ButtonNumberBadge { x: 364px; y: 46px; number: 2; selected: root.button-index == 2; clicked => { root.select-button(2); } }
+                                                ButtonNumberBadge { x: 224px; y: -2px; number: 3; selected: root.button-index == 3; clicked => { root.select-button(3); } }
+                                                ButtonNumberBadge { x: 72px; y: 132px; number: 4; selected: root.button-index == 4; clicked => { root.select-button(4); } }
+                                                ButtonNumberBadge { x: 68px; y: 172px; number: 5; selected: root.button-index == 5; clicked => { root.select-button(5); } }
+                                                ButtonNumberBadge { x: 368px; y: 132px; number: 6; selected: root.button-index == 6; clicked => { root.select-button(6); } }
+                                                ButtonNumberBadge { x: 372px; y: 172px; number: 7; selected: root.button-index == 7; clicked => { root.select-button(7); } }
                                             }
                                             buttons-column := VerticalBox {
                                                 padding: 0px;
@@ -3934,20 +4012,283 @@ export component AppWindow inherits Window {
                                                     : min(root.sensei-card-inner-width, SenseiLayout.column-max-width);
                                                 height: self.preferred-height;
                                                 alignment: start;
-                                                if root.button-card-open : BindingCard {
-                                                    badge-label: root.button-label(root.button-index);
-                                                    binding-label: root.button-binding;
-                                                    busy: root.busy;
-                                                    close => { root.button-card-open = false; }
-                                                    set-new => { root.begin-button-capture(); }
-                                                    clear => { root.clear-button(); }
+                                                // One inspector card: header, selected-button
+                                                // readout, the always-visible seven-row list,
+                                                // then the two actions and the hint. The list is
+                                                // never gated on `button-card-open`.
+                                                Panel {
+                                                    VerticalBox {
+                                                        padding: 12px;
+                                                        spacing: 8px;
+                                                        alignment: start;
+
+                                                        HorizontalBox {
+                                                            height: 14px;
+                                                            padding: 0px;
+                                                            spacing: 8px;
+                                                            SectionLabel {
+                                                                label: "MOUSE BUTTONS";
+                                                            }
+                                                            Rectangle { horizontal-stretch: 1; }
+                                                            Text {
+                                                                text: "7 BINDABLE";
+                                                                width: 64px;
+                                                                min-height: 10px;
+                                                                color: Theme.muted;
+                                                                font-size: 9px;
+                                                                font-weight: 800;
+                                                                letter-spacing: 1px;
+                                                                horizontal-alignment: right;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+
+                                                        // The selected button's name, its number
+                                                        // and the one state chip.
+                                                        VerticalBox {
+                                                            padding: 0px;
+                                                            spacing: 3px;
+                                                            alignment: start;
+                                                            Text {
+                                                                text: root.button-label(root.button-index);
+                                                                color: Theme.text;
+                                                                font-size: 18px;
+                                                                font-weight: 800;
+                                                                vertical-alignment: center;
+                                                                overflow: elide;
+                                                            }
+                                                            HorizontalBox {
+                                                                height: 18px;
+                                                                padding: 0px;
+                                                                spacing: 8px;
+                                                                cross-axis-alignment: center;
+                                                                Text {
+                                                                    text: "BUTTON \{root.button-index}";
+                                                                    color: Theme.dim;
+                                                                    font-size: 9px;
+                                                                    font-weight: 800;
+                                                                    letter-spacing: 1px;
+                                                                    vertical-alignment: center;
+                                                                }
+                                                                Rectangle {
+                                                                    width: 64px;
+                                                                    height: 18px;
+                                                                    border-radius: 9px;
+                                                                    background: Theme.violet-soft;
+                                                                    border-width: 1px;
+                                                                    border-color: Theme.violet-line;
+                                                                    Text {
+                                                                        text: "SELECTED";
+                                                                        color: Theme.violet;
+                                                                        font-size: 8px;
+                                                                        font-weight: 800;
+                                                                        letter-spacing: 1px;
+                                                                        horizontal-alignment: center;
+                                                                        vertical-alignment: center;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        // The current binding. The detail is
+                                                        // FIRMWARE MAP, not HOST MAP: this value
+                                                        // is written to the mouse's map, not to
+                                                        // the host remapper.
+                                                        Well {
+                                                            height: 54px;
+                                                            VerticalBox {
+                                                                padding: 9px;
+                                                                padding-left: 12px;
+                                                                padding-right: 12px;
+                                                                spacing: 2px;
+                                                                alignment: start;
+                                                                Text {
+                                                                    text: root.button-binding;
+                                                                    color: Theme.text;
+                                                                    font-size: 15px;
+                                                                    font-weight: 700;
+                                                                    vertical-alignment: center;
+                                                                    overflow: elide;
+                                                                }
+                                                                Text {
+                                                                    text: "FIRMWARE MAP";
+                                                                    color: Theme.dim;
+                                                                    font-size: 8px;
+                                                                    font-weight: 800;
+                                                                    letter-spacing: 1px;
+                                                                    vertical-alignment: center;
+                                                                }
+                                                            }
+                                                        }
+
+                                                        // All seven bindable buttons, always
+                                                        // visible: the row is the selection control
+                                                        // and shows the same number as its stage
+                                                        // marker and footer chip.
+                                                        VerticalBox {
+                                                            padding: 0px;
+                                                            spacing: 2px;
+                                                            alignment: start;
+                                                            ButtonListRow {
+                                                                number: 1;
+                                                                name: root.button-label(1);
+                                                                binding: root.button-bindings[0];
+                                                                selected: root.button-index == 1;
+                                                                clicked => { root.select-button(1); }
+                                                            }
+                                                            ButtonListRow {
+                                                                number: 2;
+                                                                name: root.button-label(2);
+                                                                binding: root.button-bindings[1];
+                                                                selected: root.button-index == 2;
+                                                                clicked => { root.select-button(2); }
+                                                            }
+                                                            ButtonListRow {
+                                                                number: 3;
+                                                                name: root.button-label(3);
+                                                                binding: root.button-bindings[2];
+                                                                selected: root.button-index == 3;
+                                                                clicked => { root.select-button(3); }
+                                                            }
+                                                            ButtonListRow {
+                                                                number: 4;
+                                                                name: root.button-label(4);
+                                                                binding: root.button-bindings[3];
+                                                                selected: root.button-index == 4;
+                                                                clicked => { root.select-button(4); }
+                                                            }
+                                                            ButtonListRow {
+                                                                number: 5;
+                                                                name: root.button-label(5);
+                                                                binding: root.button-bindings[4];
+                                                                selected: root.button-index == 5;
+                                                                clicked => { root.select-button(5); }
+                                                            }
+                                                            ButtonListRow {
+                                                                number: 6;
+                                                                name: root.button-label(6);
+                                                                binding: root.button-bindings[5];
+                                                                selected: root.button-index == 6;
+                                                                clicked => { root.select-button(6); }
+                                                            }
+                                                            ButtonListRow {
+                                                                number: 7;
+                                                                name: root.button-label(7);
+                                                                binding: root.button-bindings[6];
+                                                                selected: root.button-index == 7;
+                                                                clicked => { root.select-button(7); }
+                                                            }
+                                                        }
+
+                                                        HorizontalBox {
+                                                            height: 36px;
+                                                            padding: 0px;
+                                                            spacing: 8px;
+                                                            GameButton {
+                                                                label: "SET NEW BINDING";
+                                                                primary: true;
+                                                                stretch: true;
+                                                                btn-width: 0px;
+                                                                btn-height: 36px;
+                                                                enabled: !root.busy;
+                                                                clicked => { root.begin-button-capture(); }
+                                                            }
+                                                            GameButton {
+                                                                label: "CLEAR BINDING";
+                                                                ghost: true;
+                                                                stretch: true;
+                                                                btn-width: 0px;
+                                                                btn-height: 36px;
+                                                                enabled: !root.busy;
+                                                                clicked => { root.clear-button(); }
+                                                            }
+                                                        }
+
+                                                        Text {
+                                                            text: root.button-capture-active
+                                                                ? "PRESS A KEY TO BIND IT. ESC CANCELS."
+                                                                : "Click a button, then SET NEW BINDING and press the key it should send.";
+                                                            color: root.button-capture-active ? Theme.ice : Theme.muted;
+                                                            font-size: 10px;
+                                                            wrap: word-wrap;
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                         Hairline { vertical-stretch: 0; }
+                                        // The footer strip: a BUTTON MAP with the same
+                                        // seven numbers the stage and list use. The
+                                        // active chip follows `button-index`; clicking a
+                                        // chip takes the one `select-button` path.
                                         Rectangle {
                                             height: SenseiLayout.footer-height;
                                             vertical-stretch: 0;
+                                            VerticalBox {
+                                                padding: 0px;
+                                                spacing: 8px;
+                                                alignment: start;
+                                                HorizontalBox {
+                                                    height: 14px;
+                                                    padding: 0px;
+                                                    spacing: 8px;
+                                                    SectionLabel {
+                                                        label: "BUTTON MAP";
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                    Text {
+                                                        text: "7 BINDABLE";
+                                                        width: 64px;
+                                                        min-height: 10px;
+                                                        color: Theme.muted;
+                                                        font-size: 9px;
+                                                        font-weight: 800;
+                                                        letter-spacing: 1px;
+                                                        horizontal-alignment: right;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                HorizontalBox {
+                                                    height: 34px;
+                                                    padding: 0px;
+                                                    spacing: 6px;
+                                                    ButtonMapChip {
+                                                        label: "1 LEFT";
+                                                        selected: root.button-index == 1;
+                                                        clicked => { root.select-button(1); }
+                                                    }
+                                                    ButtonMapChip {
+                                                        label: "2 RIGHT";
+                                                        selected: root.button-index == 2;
+                                                        clicked => { root.select-button(2); }
+                                                    }
+                                                    ButtonMapChip {
+                                                        label: "3 MIDDLE";
+                                                        selected: root.button-index == 3;
+                                                        clicked => { root.select-button(3); }
+                                                    }
+                                                    ButtonMapChip {
+                                                        label: "4 L1";
+                                                        selected: root.button-index == 4;
+                                                        clicked => { root.select-button(4); }
+                                                    }
+                                                    ButtonMapChip {
+                                                        label: "5 L2";
+                                                        selected: root.button-index == 5;
+                                                        clicked => { root.select-button(5); }
+                                                    }
+                                                    ButtonMapChip {
+                                                        label: "6 R1";
+                                                        selected: root.button-index == 6;
+                                                        clicked => { root.select-button(6); }
+                                                    }
+                                                    ButtonMapChip {
+                                                        label: "7 R2";
+                                                        selected: root.button-index == 7;
+                                                        clicked => { root.select-button(7); }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
