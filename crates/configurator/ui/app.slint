@@ -3664,18 +3664,10 @@ export component AppWindow inherits Window {
                         VerticalBox {
                             padding: 12px;
                             spacing: 8px;
-                            // Quiet form header: no accent tick, just the label
-                            // and the actions menu in the corner.
-                            HorizontalBox {
-                                height: 22px;
-                                spacing: 8px;
-                                SectionLabel { label: "PROFILE"; height: 22px; }
-                                Rectangle { horizontal-stretch: 1; }
-                                ProfileMenu {
-                                    can-delete: root.can-delete-profile && !root.busy;
-                                    delete-profile => { root.delete-loaded-profile(); }
-                                }
-                            }
+                            // Quiet form header: just the label. The actions
+                            // menu lives on the panel's own top-right corner
+                            // below, not in this row above the name field.
+                            SectionLabel { label: "PROFILE"; height: 22px; }
                             // A read-only readout of the loaded profile. With
                             // two or more saved profiles the whole field opens
                             // the list; picking a row adopts it immediately.
@@ -3703,6 +3695,14 @@ export component AppWindow inherits Window {
                                     root.new-profile-open = true;
                                 }
                             }
+                        }
+                        // Anchored to the panel itself, not to the header row:
+                        // the 28x22 target sits 8px inside the top-right corner.
+                        ProfileMenu {
+                            x: parent.width - self.width - 8px;
+                            y: 8px;
+                            can-delete: root.can-delete-profile && !root.busy;
+                            delete-profile => { root.delete-loaded-profile(); }
                         }
                     }
                 }

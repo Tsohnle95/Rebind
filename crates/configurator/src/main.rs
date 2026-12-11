@@ -8651,6 +8651,18 @@ mod tests {
             !menu.contains("HorizontalBox") && !menu.contains("VerticalBox"),
             "the dots must not be re-centred by content-sized nested layouts"
         );
+        assert!(
+            slint.contains(
+                "ProfileMenu {\n                            x: parent.width - self.width - 8px;\n                            y: 8px;"
+            ),
+            "the PROFILE menu must sit on the panel's top-right corner"
+        );
+        assert!(
+            !slint.contains(
+                "SectionLabel { label: \"PROFILE\"; height: 22px; }\n                                Rectangle { horizontal-stretch: 1; }\n                                ProfileMenu {"
+            ),
+            "the menu must not remain inside the header row above the input"
+        );
     }
 
     /// The no-device screen is a plain centered empty state: one illustration,
