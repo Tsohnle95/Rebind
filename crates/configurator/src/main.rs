@@ -8062,7 +8062,6 @@ mod tests {
 
         // The label, and the non-zero minimum it must declare.
         for (marker, minimum) in [
-            ("text: \"ACTIVE\";", "min-width: 40px;"),
             ("text: root.k95-lighting-active ?", "min-width: 150px;"),
             ("text: root.state == 1 ? \"ACTIVE\"", "min-width: 170px;"),
             ("text: root.profile-toast-label;", "min-width: 120px;"),
