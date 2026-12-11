@@ -8175,6 +8175,40 @@ mod tests {
         }
     }
 
+    /// DPI is a readout page: the mouse board is a preview, not a selector.
+    /// Clicking a primary or side button there must do nothing and must not
+    /// leave a stale highlight from the MOUSE BUTTONS page.
+    #[test]
+    fn dpi_mouse_board_is_a_non_interactive_preview() {
+        let slint = include_str!("../ui/app.slint");
+        let dpi = slint
+            .split("if root.sensei-page == 1 : VerticalBox {")
+            .nth(1)
+            .and_then(|rest| {
+                rest.split("if root.sensei-page == 2 : VerticalBox {")
+                    .next()
+            })
+            .expect("the DPI page block");
+        assert!(
+            dpi.contains("selected-zone: 0;") && dpi.contains("interactive: false;"),
+            "the DPI stage must be inert and unhighlighted"
+        );
+        assert!(
+            !dpi.contains("selected-zone <=> root.mouse-zone") && !dpi.contains("zone(z) =>"),
+            "the DPI stage must not carry a button-selection callback"
+        );
+        assert!(
+            slint.contains(
+                "enabled: root.interactive && (!root.show-light-cues || part.light-tag != \"\");"
+            ),
+            "MouseBoard hit targets must be gated by interactive"
+        );
+        assert!(
+            slint.contains("mouse-cursor: root.interactive ? pointer : default;"),
+            "the inert board must not show a pointer cursor"
+        );
+    }
+
     /// The Sensei page row must never depend on a flex layout's own wrap
     /// decision. The window width is compared with one declared breakpoint and
     /// the stage is pinned at (0,0) on every page, so the mouse cannot move

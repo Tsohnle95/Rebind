@@ -2073,6 +2073,9 @@ export component MouseBoard inherits Rectangle {
     in property <bool> show-light-cues: false;
     // Draw the two lightable zones black and faint while the switch is off.
     in property <bool> lighting-enabled: true;
+    // False on pages where the board is a preview only (DPI): the artwork
+    // still renders, but no part is selectable and no pointer cursor appears.
+    in property <bool> interactive: true;
     callback zone(int);
 
     width: 250px;
@@ -2156,8 +2159,8 @@ export component MouseBoard inherits Rectangle {
             y: part.top;
             width: part.width;
             height: part.height;
-            enabled: !root.show-light-cues || part.light-tag != "";
-            mouse-cursor: pointer;
+            enabled: root.interactive && (!root.show-light-cues || part.light-tag != "");
+            mouse-cursor: root.interactive ? pointer : default;
             clicked => { root.zone(part.id); }
         }
 
@@ -2284,6 +2287,8 @@ component SenseiStage inherits Rectangle {
     // False while LIGHTING ENABLED is off: the two lightable zones go black
     // on the artwork so the board cannot look lit when it is not.
     in property <bool> lighting-enabled: true;
+    // DPI only needs the artwork; the stage is inert there.
+    in property <bool> interactive: true;
     callback zone(int);
 
     preferred-width: SenseiLayout.stage-width;
@@ -2331,6 +2336,7 @@ component SenseiStage inherits Rectangle {
         wheel-color: root.wheel-color;
         show-light-cues: root.show-light-cues;
         lighting-enabled: root.lighting-enabled;
+        interactive: root.interactive;
         zone(z) => { root.zone(z); }
     }
     // Per-page annotation (button leaders, callouts) drawn above the board.
@@ -4004,11 +4010,15 @@ export component AppWindow inherits Window {
                                                 y: 0;
                                                 width: SenseiLayout.stage-width;
                                                 height: SenseiLayout.stage-height;
-                                                selected-zone <=> root.mouse-zone;
+                                                // DPI has no mouse-part selection:
+                                                // the board is a preview, not a
+                                                // control, so no button can light
+                                                // up or be clicked here.
+                                                selected-zone: 0;
+                                                interactive: false;
                                                 lighting-enabled: root.sensei-lighting-enabled;
                                                 logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                                 wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
-                                                zone(z) => { root.mouse-zone = z; }
                                             }
                                             // The current-value readout sits with the
                                             // presets it writes, so the stage row above
