@@ -287,6 +287,21 @@ fn render_sensei_pages() {
         println!("rendered {} ({W}x{H})", path.display());
     }
 
+    // ── no-device empty state: one centered illustration and scan action ──
+    ui.set_has_selection(false);
+    ui.set_is_sensei(false);
+    ui.set_is_k95(false);
+    ui.set_selected_index(-1);
+    ui.set_devices(ModelRc::from(Rc::new(VecModel::from(
+        Vec::<DeviceEntry>::new(),
+    ))));
+    ui.set_profile_name("Default".into());
+    ui.set_saved_profiles(ModelRc::from(Rc::new(VecModel::from(Vec::<
+        slint::SharedString,
+    >::new()))));
+    render_frame_at(&window, &dir, "no-device", W, H);
+    render_frame_at(&window, &dir, "no-device-980x620", 980, 620);
+
     // ── K95 layout-5 pages: keyboard on the page, one settings card ──────
     fill_k95_state(&ui);
     for page in 0..2 {

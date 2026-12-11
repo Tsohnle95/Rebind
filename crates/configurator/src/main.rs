@@ -8555,6 +8555,40 @@ mod tests {
         }
     }
 
+    /// The no-device screen is a plain centered empty state: one illustration,
+    /// two lines of copy and the scan action. It is deliberately not a card
+    /// and carries none of the old "select a device on the left" filler.
+    #[test]
+    fn no_device_state_is_centered_and_minimal() {
+        let slint = include_str!("../ui/app.slint");
+        for marker in [
+            "component EmptyDeviceGlyph inherits Rectangle {",
+            "if !root.has-selection : Rectangle {",
+            "height: max(page-scroll.visible-height - PageLayout.inset * 2, 320px);",
+            "text: \"No device connected\";",
+            "text: \"Connect a device to continue.\";",
+            "label: \"SCAN FOR DEVICES\";",
+            "clicked => { root.refresh(); }",
+            "alignment: center;",
+        ] {
+            assert!(
+                slint.contains(marker),
+                "the no-device state is missing {marker}"
+            );
+        }
+        assert!(!slint.contains("NO DEVICE SELECTED"));
+        assert!(!slint.contains("Choose a supported device on the left."));
+        let block = slint
+            .split("if !root.has-selection : Rectangle {")
+            .nth(1)
+            .and_then(|rest| rest.split("// ── pinned action bar").next())
+            .expect("the no-device block");
+        assert!(
+            !block.contains("Panel {"),
+            "the empty state must not be wrapped in a card"
+        );
+    }
+
     /// A02 status rows are a fixed-size dot plus a label. A label with no
     /// intrinsic size reservation can be solved to zero or negative width and
     /// height next to a fixed dot, which renders as an orphan dot (seen on the
@@ -8789,7 +8823,7 @@ mod tests {
         let k95 = slint
             .split("if root.is-k95 : VerticalBox {")
             .nth(1)
-            .and_then(|rest| rest.split("if !root.has-selection : Panel {").next())
+            .and_then(|rest| rest.split("// ── no-device empty state").next())
             .expect("app.slint declares the K95 page block");
 
         // The layout contract has explicit lengths.

@@ -218,6 +218,65 @@ component KeyboardFocusCard inherits Panel {
     clip: true;
 }
 
+
+// The no-device illustration: a connector slot with a USB plug. It is drawn
+// from primitives so the empty state needs no extra asset and stays crisp at
+// any display scale.
+component EmptyDeviceGlyph inherits Rectangle {
+    width: 180px;
+    height: 180px;
+
+    property <length> inset: 13px;
+    property <length> corner: 13px;
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 24px;
+        background: Theme.surface-well;
+        border-width: 1px;
+        border-color: Theme.border;
+    }
+    for i in 4 : Rectangle {
+        x: i == 1 || i == 3 ? parent.width - root.inset - root.corner : root.inset;
+        y: i < 2 ? root.inset : parent.height - root.inset - root.corner;
+        width: root.corner;
+        height: root.corner;
+        background: transparent;
+        border-width: 1px;
+        border-color: Theme.border-hot;
+        border-radius: 4px;
+    }
+    // The connector body and its cable tail.
+    Rectangle {
+        x: parent.width / 2 - 26px;
+        y: parent.height / 2 - 17px;
+        width: 52px;
+        height: 21px;
+        border-radius: 5px;
+        background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.border-hot;
+    }
+    Rectangle {
+        x: parent.width / 2 - 9px;
+        y: parent.height / 2 + 4px;
+        width: 18px;
+        height: 12px;
+        border-radius: 2px;
+        background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.border-hot;
+    }
+    Rectangle {
+        x: parent.width / 2 - 1px;
+        y: parent.height / 2 + 16px;
+        width: 2px;
+        height: 24px;
+        background: Theme.border-hot;
+    }
+}
+
 // One sunken well for data readouts: darkest surface in a card, 1px inner
 // shadow on the top edge and a faint reflected line at the bottom. The binding
 // readout uses it; inputs use InputFrame, which carries the same sunken tone.
@@ -4958,12 +5017,53 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if !root.has-selection : Panel {
+                    // ── no-device empty state ─────────────────────────────
+                    // Deliberately not a card: one centered illustration, two
+                    // lines of copy and the one action that can change the
+                    // state. The device sidebar and profile panel stay put.
+                    if !root.has-selection : Rectangle {
+                        width: page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset;
+                        height: max(page-scroll.visible-height - PageLayout.inset * 2, 320px);
+                        background: transparent;
+
                         VerticalBox {
-                            padding: 40px;
-                            spacing: 6px;
-                            Text { text: "NO DEVICE SELECTED"; color: Theme.text; font-size: 18px; font-weight: 800; horizontal-alignment: center; }
-                            Text { text: "Choose a supported device on the left."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                            alignment: center;
+                            spacing: 14px;
+                            HorizontalBox {
+                                alignment: center;
+                                height: 180px;
+                                EmptyDeviceGlyph {}
+                            }
+
+                            VerticalBox {
+                                spacing: 4px;
+                                Text {
+                                    text: "No device connected";
+                                    color: Theme.text;
+                                    font-size: 22px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: "Connect a device to continue.";
+                                    color: Theme.muted;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            HorizontalBox {
+                                alignment: center;
+                                height: 36px;
+                                GameButton {
+                                    label: "SCAN FOR DEVICES";
+                                    primary: true;
+                                    btn-width: 176px;
+                                    btn-height: 36px;
+                                    enabled: !root.busy;
+                                    clicked => { root.refresh(); }
+                                }
+                            }
                         }
                     }
 
