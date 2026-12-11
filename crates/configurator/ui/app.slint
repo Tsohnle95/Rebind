@@ -1374,6 +1374,9 @@ component DpiInput inherits SpinBox {
 component DpiCard inherits Panel {
     in property <string> title;
     in property <bool> active;
+    // The DPI page's 2x2 grid uses the compact form: no long slider, smaller
+    // padding and a narrower input so four cards fit under the field row.
+    in property <bool> compact: false;
     in-out property <int> value;
     callback changed;
     callback apply-preset(int);
@@ -1382,8 +1385,13 @@ component DpiCard inherits Panel {
     // marked by a raised surface and the lime ACTIVE status: no accent rim.
     background: root.active ? Theme.surface-raised : Theme.surface-card;
     border-color: Theme.border;
+    min-width: 0px;
+    // The compact grid cell is 78px: 8px padding, an 18px header, 5px gap and
+    // the 38px input row. The explicit height keeps both 2x2 rows from
+    // collapsing when the card is a HorizontalBox child.
+    height: root.compact ? 78px : self.preferred-height;
 
-    VerticalBox {
+    if !root.compact : VerticalBox {
         padding: 14px;
         spacing: 8px;
         HorizontalBox {
@@ -1449,6 +1457,126 @@ component DpiCard inherits Panel {
                 root.changed();
             }
         }
+    }
+
+    // The compact form is the DPI page grid cell: title, active dot and USE on
+    // one 18px line, then the editable value at 38px. The slider is gone, but
+    // typing an exact value and applying it keep the full DpiCard behavior.
+    if root.compact : VerticalBox {
+        padding: 8px;
+        spacing: 5px;
+        HorizontalBox {
+            padding: 0px;
+            height: 18px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+            SectionLabel { label: root.title; height: 18px; }
+            Rectangle { horizontal-stretch: 1; }
+            if root.active : Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.lime;
+            }
+            GameButton { label: "USE"; ghost: true; btn-width: 34px; btn-height: 18px; text-size: 9px; clicked => { root.apply-preset(root.value); } }
+        }
+        HorizontalBox {
+            padding: 0px;
+            height: 38px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+            InputFrame {
+                width: 88px;
+                height: 38px;
+                focused: compact-dpi-input.has-focus;
+                compact-dpi-input := DpiInput {
+                    x: 6px;
+                    y: 1px;
+                    value: root.value;
+                    input-width: 74px;
+                    changed(v) => { root.value = v; root.changed(); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "DPI";
+                color: Theme.dim;
+                font-size: 8px;
+                font-weight: 800;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// One quick-preset tile in the DPI card's footer strip: the value and the
+// stage label, the active one lime-highlighted, and one click that applies it
+// to the mouse exactly like a DpiCard's USE. Four of them fill the 104px
+// footer beside the ADD/REMOVE controls.
+component DpiQuickPreset inherits Rectangle {
+    in property <int> value;
+    in property <string> stage-label;
+    in property <bool> active;
+    in property <bool> available: true;
+    callback apply;
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    // A zero preferred width makes the four tiles split the footer strip
+    // equally instead of following their digit widths.
+    preferred-width: 0px;
+    height: 54px;
+    border-radius: Theme.radius-well;
+    background: root.active ? Theme.surface-selected
+        : quick-ta.has-hover ? Theme.surface-hover
+        : Theme.surface-well;
+    border-width: 1px;
+    border-color: root.active ? Theme.violet-line : Theme.border;
+    opacity: root.available ? 1.0 : 0.45;
+
+    VerticalBox {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 2px;
+        alignment: start;
+        HorizontalBox {
+            padding: 0px;
+            height: 20px;
+            spacing: 6px;
+            Text {
+                text: "\{root.value}";
+                color: root.active ? Theme.lime : Theme.text;
+                font-size: 16px;
+                font-weight: 700;
+                font-family: "Menlo";
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.active : Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.lime;
+            }
+        }
+        Text {
+            text: root.stage-label;
+            color: root.active ? Theme.lime : Theme.dim;
+            font-size: 8px;
+            font-weight: 800;
+            letter-spacing: 1px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    quick-ta := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { root.apply(); }
     }
 }
 
@@ -3418,65 +3546,249 @@ export component AppWindow inherits Window {
                                                     ? min(max(root.sensei-card-inner-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)
                                                     : min(root.sensei-card-inner-width, SenseiLayout.column-max-width);
                                                 height: self.preferred-height;
-                                                spacing: 14px;
+                                                // Compact 4-preset control: label, big
+                                                // current readout, one mono well, the
+                                                // field row and a 2x2 grid. The grid is
+                                                // ~164px tall, so the column stays close
+                                                // to the stage row instead of making the
+                                                // card scroll.
+                                                spacing: 8px;
                                                 alignment: start;
-                                                VerticalBox {
+
+                                                // 1. Preset count (and the model) on one
+                                                // 14px section line.
+                                                HorizontalBox {
                                                     padding: 0px;
-                                                    spacing: 2px;
-                                                    HorizontalBox {
-                                                        padding: 0px;
-                                                        height: 16px;
-                                                        Text { text: "CURRENT DPI"; color: Theme.muted; font-size: 9px; font-weight: 800; vertical-alignment: center; }
-                                                        Rectangle { horizontal-stretch: 1; }
-                                                        Text { text: "100–12000"; color: Theme.dim; font-size: 9px; vertical-alignment: center; }
+                                                    height: 14px;
+                                                    spacing: 8px;
+                                                    SectionLabel { label: "DPI PRESETS"; }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                    Text {
+                                                        text: "SENSEI 310 · \{root.preset-count}/4";
+                                                        color: Theme.dim;
+                                                        font-size: 9px;
+                                                        font-weight: 800;
+                                                        letter-spacing: 0.8px;
+                                                        vertical-alignment: center;
                                                     }
-                                                    // Field left, its two actions right,
-                                                    // one row and one baseline. The pair
-                                                    // is flush with the column's right
-                                                    // edge (the card grid), so READ and
-                                                    // SET CURRENT read as the field's
-                                                    // actions instead of a stray column.
-                                                    HorizontalBox {
-                                                        padding: 0px;
-                                                        spacing: 6px;
-                                                        cross-axis-alignment: center;
-                                                        // Same input frame as the preset
-                                                        // cards so the current value reads
-                                                        // as a device readout.
-                                                        InputFrame {
-                                                            width: 120px;
-                                                            height: 46px;
-                                                            focused: current-dpi-input.has-focus;
-                                                            current-dpi-input := DpiInput {
-                                                                x: 7px;
-                                                                y: 5px;
-                                                                value: root.current-dpi;
-                                                                input-width: 106px;
-                                                                changed(v) => { root.current-dpi = v; }
-                                                            }
-                                                        }
-                                                        Rectangle { horizontal-stretch: 1; }
+                                                }
+
+                                                // 2. The value the mouse is on, at the
+                                                // scale of the page title, with the lime
+                                                // ACTIVE chip only when the on-device
+                                                // preset is known.
+                                                HorizontalBox {
+                                                    padding: 0px;
+                                                    height: 44px;
+                                                    spacing: 8px;
+                                                    cross-axis-alignment: center;
+                                                    Text {
+                                                        text: "\{root.current-dpi}";
+                                                        color: Theme.text;
+                                                        font-size: 32px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Text {
+                                                        text: "DPI";
+                                                        color: Theme.dim;
+                                                        font-size: 9px;
+                                                        font-weight: 800;
+                                                        letter-spacing: 1.2px;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                    if root.active-preset > 0 : Rectangle {
+                                                        width: 92px;
+                                                        height: 26px;
+                                                        border-radius: 13px;
+                                                        background: Theme.surface-raised;
+                                                        border-width: 1px;
+                                                        border-color: Theme.border-hot;
                                                         HorizontalBox {
                                                             padding: 0px;
                                                             spacing: 6px;
-                                                            alignment: end;
+                                                            alignment: center;
                                                             cross-axis-alignment: center;
-                                                            GameButton { label: "READ"; ghost: true; btn-width: 56px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
-                                                            GameButton { label: "SET CURRENT"; primary: true; btn-width: 96px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                                                            Rectangle {
+                                                                width: 6px;
+                                                                height: 6px;
+                                                                border-radius: 3px;
+                                                                background: Theme.lime;
+                                                            }
+                                                            Text {
+                                                                text: "ACTIVE";
+                                                                color: Theme.lime;
+                                                                font-size: 9px;
+                                                                font-weight: 800;
+                                                                letter-spacing: 0.8px;
+                                                                min-width: 40px;
+                                                                min-height: 12px;
+                                                                vertical-alignment: center;
+                                                            }
                                                         }
                                                     }
                                                 }
-                                                DpiCard { title: "PRESET 1"; value <=> root.dpi1; active: root.active-preset == 1; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                                DpiCard { title: "PRESET 2"; value <=> root.dpi2; active: root.active-preset == 2; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                                if root.preset-count >= 3 : DpiCard { title: "PRESET 3"; value <=> root.dpi3; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
-                                                if root.preset-count >= 4 : DpiCard { title: "PRESET 4"; value <=> root.dpi4; active: false; changed => { root.dirty = true; root.edit-changed(); } apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); } }
+
+                                                // 3. One sunken well for the numbers the
+                                                // mouse reports. Polling rate is not
+                                                // queried, so the second column is the
+                                                // preset count, not an invented Hz value.
+                                                Well {
+                                                    width: parent.width;
+                                                    height: 30px;
+                                                    HorizontalBox {
+                                                        x: 12px;
+                                                        y: 0;
+                                                        width: parent.width - 24px;
+                                                        height: parent.height;
+                                                        padding: 0px;
+                                                        spacing: 16px;
+                                                        cross-axis-alignment: center;
+                                                        Text {
+                                                            text: "X \{root.current-dpi}";
+                                                            color: Theme.muted;
+                                                            font-size: 10px;
+                                                            font-family: "Menlo";
+                                                            vertical-alignment: center;
+                                                        }
+                                                        Text {
+                                                            text: "Y \{root.current-dpi}";
+                                                            color: Theme.muted;
+                                                            font-size: 10px;
+                                                            font-family: "Menlo";
+                                                            vertical-alignment: center;
+                                                        }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                        Text {
+                                                            text: "PRESETS \{root.preset-count}/4";
+                                                            color: Theme.dim;
+                                                            font-size: 10px;
+                                                            font-family: "Menlo";
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+
+                                                // 4. Field left, its two actions right,
+                                                // one row and one baseline. The pair is
+                                                // flush with the column's right edge (the
+                                                // card grid), so READ and SET CURRENT
+                                                // read as the field's actions instead of
+                                                // a stray column.
                                                 HorizontalBox {
+                                                    padding: 0px;
+                                                    spacing: 6px;
+                                                    cross-axis-alignment: center;
+                                                    // Same input frame as the preset
+                                                    // cards so the current value reads
+                                                    // as a device readout.
+                                                    InputFrame {
+                                                        width: 120px;
+                                                        height: 46px;
+                                                        focused: current-dpi-input.has-focus;
+                                                        current-dpi-input := DpiInput {
+                                                            x: 7px;
+                                                            y: 5px;
+                                                            value: root.current-dpi;
+                                                            input-width: 106px;
+                                                            changed(v) => { root.current-dpi = v; }
+                                                        }
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                    HorizontalBox {
+                                                        padding: 0px;
+                                                        spacing: 6px;
+                                                        alignment: end;
+                                                        cross-axis-alignment: center;
+                                                        GameButton { label: "READ"; ghost: true; btn-width: 56px; btn-height: 28px; enabled: !root.busy; clicked => { root.query-device-dpi(); } }
+                                                        GameButton { label: "SET CURRENT"; primary: true; btn-width: 96px; btn-height: 28px; enabled: !root.busy; clicked => { root.set-current-dpi(); } }
+                                                    }
+                                                }
+
+                                                // 5. The four presets as a 2x2 grid of
+                                                // compact cards. Each keeps the editable
+                                                // spin box, the USE action and the lime
+                                                // ACTIVE mark; only the long slider and
+                                                // the wide padding are removed.
+                                                HorizontalBox {
+                                                    padding: 0px;
                                                     spacing: 8px;
+                                                    DpiCard {
+                                                        compact: true;
+                                                        title: "PRESET 1";
+                                                        value <=> root.dpi1;
+                                                        active: root.active-preset == 1;
+                                                        changed => { root.dirty = true; root.edit-changed(); }
+                                                        apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); }
+                                                    }
+                                                    DpiCard {
+                                                        compact: true;
+                                                        title: "PRESET 2";
+                                                        value <=> root.dpi2;
+                                                        active: root.active-preset == 2;
+                                                        changed => { root.dirty = true; root.edit-changed(); }
+                                                        apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); }
+                                                    }
+                                                }
+                                                HorizontalBox {
+                                                    padding: 0px;
+                                                    spacing: 8px;
+                                                    if root.preset-count >= 3 : DpiCard {
+                                                        compact: true;
+                                                        title: "PRESET 3";
+                                                        value <=> root.dpi3;
+                                                        active: root.active-preset == 3;
+                                                        changed => { root.dirty = true; root.edit-changed(); }
+                                                        apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); }
+                                                    }
+                                                    if root.preset-count >= 4 : DpiCard {
+                                                        compact: true;
+                                                        title: "PRESET 4";
+                                                        value <=> root.dpi4;
+                                                        active: root.active-preset == 4;
+                                                        changed => { root.dirty = true; root.edit-changed(); }
+                                                        apply-preset(v) => { root.current-dpi = v; root.set-current-dpi(); }
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: "USE applies a preset. Presets 3–4 are app-side; the mouse CPI button cycles two onboard presets.";
+                                                    color: Theme.dim;
+                                                    font-size: 9px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                        Hairline { vertical-stretch: 0; }
+                                        // Footer strip: four quick presets fill the
+                                        // 104px height, with the ADD/REMOVE controls
+                                        // on the section line. A tile applies exactly
+                                        // what a card's USE applies.
+                                        Rectangle {
+                                            height: SenseiLayout.footer-height;
+                                            vertical-stretch: 0;
+                                            VerticalBox {
+                                                x: 0;
+                                                y: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                padding: 0px;
+                                                padding-top: 12px;
+                                                spacing: 8px;
+                                                alignment: start;
+                                                HorizontalBox {
+                                                    padding: 0px;
+                                                    height: 22px;
+                                                    spacing: 8px;
+                                                    SectionLabel { label: "QUICK PRESETS"; height: 22px; }
+                                                    Rectangle { horizontal-stretch: 1; }
                                                     GameButton {
-                                                        label: "+ ADD PRESET";
+                                                        label: "+ ADD";
                                                         ghost: true;
-                                                        btn-width: 138px;
-                                                        btn-height: 32px;
+                                                        btn-width: 62px;
+                                                        btn-height: 22px;
+                                                        text-size: 9px;
                                                         enabled: root.preset-count < 4;
                                                         clicked => {
                                                             if root.preset-count == 2 { root.dpi3 = 2400; }
@@ -3489,8 +3801,9 @@ export component AppWindow inherits Window {
                                                     GameButton {
                                                         label: "REMOVE LAST";
                                                         ghost: true;
-                                                        btn-width: 132px;
-                                                        btn-height: 32px;
+                                                        btn-width: 104px;
+                                                        btn-height: 22px;
+                                                        text-size: 9px;
                                                         enabled: root.preset-count > 2;
                                                         clicked => {
                                                             root.preset-count = root.preset-count - 1;
@@ -3499,18 +3812,38 @@ export component AppWindow inherits Window {
                                                         }
                                                     }
                                                 }
-                                                Text {
-                                                    text: "USE applies a preset to the mouse. Presets 3–4 are app-side; the mouse CPI button only cycles its two onboard presets.";
-                                                    color: Theme.dim;
-                                                    font-size: 9px;
-                                                    wrap: word-wrap;
+                                                HorizontalBox {
+                                                    padding: 0px;
+                                                    height: 54px;
+                                                    spacing: 8px;
+                                                    DpiQuickPreset {
+                                                        value: root.dpi1;
+                                                        stage-label: "STAGE 1";
+                                                        active: root.active-preset == 1;
+                                                        apply => { root.current-dpi = root.dpi1; root.set-current-dpi(); }
+                                                    }
+                                                    DpiQuickPreset {
+                                                        value: root.dpi2;
+                                                        stage-label: "STAGE 2";
+                                                        active: root.active-preset == 2;
+                                                        apply => { root.current-dpi = root.dpi2; root.set-current-dpi(); }
+                                                    }
+                                                    DpiQuickPreset {
+                                                        value: root.dpi3;
+                                                        stage-label: "STAGE 3";
+                                                        active: root.active-preset == 3;
+                                                        available: root.preset-count >= 3;
+                                                        apply => { root.current-dpi = root.dpi3; root.set-current-dpi(); }
+                                                    }
+                                                    DpiQuickPreset {
+                                                        value: root.dpi4;
+                                                        stage-label: "STAGE 4";
+                                                        active: root.active-preset == 4;
+                                                        available: root.preset-count >= 4;
+                                                        apply => { root.current-dpi = root.dpi4; root.set-current-dpi(); }
+                                                    }
                                                 }
                                             }
-                                        }
-                                        Hairline { vertical-stretch: 0; }
-                                        Rectangle {
-                                            height: SenseiLayout.footer-height;
-                                            vertical-stretch: 0;
                                         }
                                     }
                                 }
