@@ -5145,18 +5145,18 @@ export component AppWindow inherits Window {
         y: 18px;
         width: 148px;
         height: 30px;
-        border-radius: 15px;
-        background: Theme.surface-raised;
-        border-width: 1px;
-        border-color: Theme.border;
+        // No card, pill or border: the confirmation is the dot and the words.
+        background: transparent;
         opacity: root.saved-toast-visible ? 1.0 : 0.0;
         visible: root.saved-toast-visible || self.opacity > 0.0;
         animate opacity { duration: 180ms; }
         HorizontalBox {
-            x: 12px;
-            width: parent.width - 24px;
+            x: 0;
+            width: parent.width;
             height: parent.height;
-            alignment: center;
+            alignment: end;
+            cross-axis-alignment: center;
+            padding-right: 2px;
             spacing: 7px;
             Rectangle {
                 width: 6px;

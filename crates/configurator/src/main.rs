@@ -10994,6 +10994,21 @@ mod tests {
             slint.contains("background: Theme.lime;"),
             "the achieved state needs its lime confirmation dot"
         );
+        let toast = slint
+            .split("// ── settings-saved toast")
+            .nth(1)
+            .and_then(|rest| rest.split("if root.button-capture-active").next())
+            .expect("the settings-saved toast block");
+        assert!(
+            toast.contains("cross-axis-alignment: center;"),
+            "the lime dot must share the text's vertical centre"
+        );
+        assert!(
+            !toast.contains("background: Theme.surface-raised;")
+                && !toast.contains("border-width: 1px;")
+                && !toast.contains("border-radius: 15px;"),
+            "the confirmation must be just the dot and the text, with no card"
+        );
         // The centred profile-button toast stays where it is; the new card is
         // right-anchored, so the two never share an anchor.
         assert!(slint.contains("x: 300px + (root.width - 300px - 220px) / 2;"));
