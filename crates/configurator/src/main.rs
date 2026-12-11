@@ -693,6 +693,11 @@ struct AppState {
     /// this?", which SAVE needs to rename in place instead of appending a
     /// second copy under the new name.
     loaded_profile: Option<String>,
+    /// The device whose staged values the fields above currently hold. A
+    /// refresh can fall back to a different device after an unplug; without
+    /// this, the old device's values could be auto-saved into the new device's
+    /// profile under whatever name the window happened to keep.
+    staged_model: Option<Model>,
     /// The K95 profile the hardware profile button last selected. It anchors
     /// the cycle while the window is showing the other device, where
     /// `profile_name` belongs to that device. When the K95 is selected,
@@ -889,6 +894,7 @@ impl AppState {
             k95_active: false,
             profile_name: "Default".to_string(),
             loaded_profile: None,
+            staged_model: None,
             k95_cycle_name: None,
             profile_warning: warnings.join(" "),
             first_inventory_at: None,
@@ -1104,6 +1110,7 @@ impl AppState {
         }
         self.profile_name = profile.name.clone();
         self.loaded_profile = Some(profile.id.clone());
+        self.staged_model = Some(profile.model);
         self.dirty = false;
         self.edit_revision = self.edit_revision.wrapping_add(1);
     }
@@ -1139,6 +1146,7 @@ impl AppState {
             self.keyboard = Rgb::BLACK;
             self.profile_name = "Default".to_string();
             self.loaded_profile = None;
+            self.staged_model = Some(model);
             self.dirty = false;
             self.edit_revision = self.edit_revision.wrapping_add(1);
         }
@@ -1232,16 +1240,18 @@ impl AppState {
             .filter(|profile| profile.model == model)
             .cloned()
             .or_else(|| self.profiles.find_named(model, &self.profile_name).cloned());
+        if let Some(profile) = &stored {
+            // Auto-save updates the target in place. It must not turn into a
+            // rename just because the window's name drifted in case or space.
+            // Resolve the name even when the values are already equal: the
+            // delete menu and launch apply resolve the profile from this name.
+            self.profile_name = profile.name.clone();
+        }
         if stored
             .as_ref()
             .is_some_and(|profile| profile.settings == settings)
         {
             return Ok(None);
-        }
-        if let Some(profile) = &stored {
-            // Auto-save updates the target in place. It must not turn into a
-            // rename just because the window's name drifted in case or space.
-            self.profile_name = profile.name.clone();
         }
         let message = self.save_profile_settings_for(model, settings)?;
         // `save_profile_settings_for` only adopts an id when one was already
@@ -1287,6 +1297,7 @@ impl AppState {
         }
         self.profile_name = name.to_string();
         self.loaded_profile = Some(id);
+        self.staged_model = Some(model);
         Ok(format!(
             "Created profile \"{name}\" for {}.",
             model.display_name()
@@ -1766,7 +1777,17 @@ impl AppState {
         self.selected = next_selected;
         let mut kept_edits = false;
         if model_changed && let Some(model) = self.selected_model() {
-            kept_edits = !self.adopt_profile_if_clean(model);
+            // Staged values belong to the device that last adopted them. A
+            // refresh can fall back to a different device after an unplug;
+            // carrying the old device's values over would make the next
+            // auto-save write them into this device's profile under a name
+            // that belongs to the old one. A temporary loss (no selection)
+            // keeps the staged values for the reconnect of the same device.
+            if self.staged_model.is_some_and(|staged| staged != model) {
+                self.adopt_saved_profile(model);
+            } else {
+                kept_edits = !self.adopt_profile_if_clean(model);
+            }
         }
         kept_edits
     }
@@ -2071,6 +2092,15 @@ impl AppState {
                 )),
                 None,
             );
+        }
+        // Auto-save is synchronous, so an edit made while the write was in
+        // flight is already on disk under the profile that was loaded then.
+        // Re-saving the queue-time snapshot would roll that newer value back
+        // (or, after a profile switch, write one profile's values into the
+        // other). The completion records what reached the device, not what the
+        // profile must now hold.
+        if newer_edits {
+            return (None, None);
         }
         match self.save_profile_settings_for(model, sent) {
             Ok(_) => (None, None),
@@ -13426,5 +13456,943 @@ mod tests {
             placement_action(false, PLACEMENT_TICK_BUDGET, 0),
             PlacementAction::Apply
         );
+    }
+
+    // ── independent adversarial verification (wt/verify-profile-state) ─────
+    //
+    // These tests were written as attacks on the auto-save feature, not from
+    // its implementation tests. They drive `AppState` through the same state
+    // transitions the Slint callbacks perform and reopen `profiles.json` from
+    // disk to prove the durable store agrees with a fresh `AppState`.
+
+    fn stored_sensei(profile: &Profile) -> &peripheral_core::profile::SenseiSettings {
+        match &profile.settings {
+            Settings::Sensei310(settings) => settings,
+            Settings::K95Platinum(_) => panic!("expected a Sensei profile"),
+        }
+    }
+
+    /// Every staged value a profile stores, including the optional presets and
+    /// the lighting switch, survives 600 deterministic mixed operations across
+    /// both models. After *every* step the on-disk store is read by a fresh
+    /// `AppState` and compared with memory, and the loaded profile must be the
+    /// one the staged values describe.
+    #[test]
+    fn adversarial_disk_equals_memory_over_a_long_mixed_sequence() {
+        let dir = temp_dir("adversarial-mixed-600");
+        let mut app = AppState::new_at(dir.clone());
+        let mouse = push_test_device(&mut app, Model::Sensei310);
+        let _keyboard = push_test_device(&mut app, Model::K95Platinum);
+        app.selected = Some(mouse);
+        app.adopt_saved_profile(Model::Sensei310);
+        app.logo = Rgb::new(9, 8, 7);
+        app.create_profile_named("Seed").unwrap();
+
+        let mut seed = 0x5EED_F00D_1234_ABCDu64;
+        let mut next = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % bound
+        };
+        let dpi = |next: &mut dyn FnMut(usize) -> usize| (100 + 100 * next(119)) as u16;
+
+        for step in 0..600 {
+            match next(11) {
+                // Four weights of ordinary edits: colour, wheel, DPI and the
+                // preset count / lighting switch, exactly the fields the
+                // auto-save contract covers.
+                0..=3 => {
+                    let model = app.selected_model().expect("a device is selected");
+                    match model {
+                        Model::Sensei310 => match next(5) {
+                            0 => {
+                                app.logo =
+                                    Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8)
+                            }
+                            1 => {
+                                app.wheel =
+                                    Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8)
+                            }
+                            2 => app.dpi1 = dpi(&mut next),
+                            3 => match next(3) {
+                                0 => {
+                                    app.dpi3 = None;
+                                    app.dpi4 = None;
+                                }
+                                1 => {
+                                    app.dpi3 = Some(dpi(&mut next));
+                                    app.dpi4 = None;
+                                }
+                                _ => {
+                                    app.dpi3 = Some(dpi(&mut next));
+                                    app.dpi4 = Some(dpi(&mut next));
+                                }
+                            },
+                            _ => {
+                                app.sensei_lighting_enabled = !app.sensei_lighting_enabled;
+                            }
+                        },
+                        Model::K95Platinum => {
+                            app.keyboard =
+                                Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8)
+                        }
+                    }
+                    app.dirty = true;
+                    app.edit_revision = app.edit_revision.wrapping_add(1);
+                    app.autosave_profile().unwrap();
+                }
+                // Queue an apply, then sometimes edit while the write is in
+                // flight and complete the write afterwards. A clean completion
+                // is a no-op for the profile; an in-flight edit must not be
+                // rolled back to the queue-time snapshot.
+                4 => {
+                    let model = app.selected_model().expect("a device is selected");
+                    let sent = app.staged_settings(model);
+                    let wire = match model {
+                        Model::Sensei310 => Some(app.sensei_send_settings()),
+                        Model::K95Platinum => None,
+                    };
+                    let sent_colour = match &sent {
+                        Settings::K95Platinum(settings) => Some(settings.static_color),
+                        Settings::Sensei310(_) => None,
+                    };
+                    app.note_apply_queued(model, sent, None);
+                    if next(3) == 0 {
+                        match model {
+                            Model::Sensei310 => {
+                                app.logo =
+                                    Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8)
+                            }
+                            Model::K95Platinum => {
+                                app.keyboard =
+                                    Rgb::new(next(256) as u8, next(256) as u8, next(256) as u8)
+                            }
+                        }
+                        app.dirty = true;
+                        app.edit_revision = app.edit_revision.wrapping_add(1);
+                        app.autosave_profile().unwrap();
+                    }
+                    let (_, error) = app.complete_apply(model, wire.as_ref(), None, sent_colour);
+                    assert!(
+                        error.is_none(),
+                        "step {step}: apply completion auto-save failed: {error:?}"
+                    );
+                    app.busy = false;
+                }
+                // A redundant auto-save must not invent a change.
+                5 => {
+                    app.autosave_profile().unwrap();
+                }
+                // Switch to a stored profile of the selected model.
+                6 => {
+                    let model = app.selected_model().expect("a device is selected");
+                    let names = app.profiles.names_for(model);
+                    if !names.is_empty() {
+                        let name = names[next(names.len())].clone();
+                        app.load_profile_named(&name).unwrap();
+                    }
+                }
+                // Create a new profile from the current staged values.
+                7 => {
+                    let name = format!("New {step}");
+                    app.create_profile_named(&name).unwrap();
+                }
+                // Delete a stored profile, including the loaded one.
+                8 => {
+                    let model = app.selected_model().expect("a device is selected");
+                    let names = app.profiles.names_for(model);
+                    if !names.is_empty() {
+                        let name = names[next(names.len())].clone();
+                        app.delete_profile_named(&name).unwrap();
+                    }
+                }
+                // Switch between the two attached devices.
+                9 => {
+                    let target = match app.selected_model().expect("a device is selected") {
+                        Model::Sensei310 => Model::K95Platinum,
+                        Model::K95Platinum => Model::Sensei310,
+                    };
+                    let index = app
+                        .inventory
+                        .devices
+                        .iter()
+                        .position(|row| row.model == target)
+                        .expect("both devices are attached");
+                    app.select_device_index(Some(index));
+                }
+                // Restart-only observation step.
+                _ => {}
+            }
+
+            // The durable store must be exactly what memory holds, as seen by
+            // a brand-new process.
+            let reopened = AppState::new_at(dir.clone());
+            assert_eq!(
+                reopened.profiles, app.profiles,
+                "step {step}: profiles.json disagreed with the in-memory store"
+            );
+
+            // No duplicate names per model, no duplicate ids anywhere, and no
+            // ghost entry that `names_for` cannot resolve.
+            for model in [Model::Sensei310, Model::K95Platinum] {
+                let names = reopened.profiles.names_for(model);
+                assert_eq!(
+                    names.len(),
+                    reopened.profiles.profiles_for(model).count(),
+                    "step {step}: {model:?} has a ghost profile"
+                );
+                let mut seen = BTreeSet::new();
+                for name in &names {
+                    assert!(
+                        seen.insert(name.to_lowercase()),
+                        "step {step}: duplicate profile name {name:?} for {model:?}"
+                    );
+                }
+            }
+            let mut ids = BTreeSet::new();
+            for profile in &reopened.profiles.profiles {
+                assert!(
+                    ids.insert(profile.id.clone()),
+                    "step {step}: duplicate profile id {:?}",
+                    profile.id
+                );
+                assert!(!profile.id.trim().is_empty(), "step {step}: empty id");
+            }
+
+            // The loaded profile must belong to the selected model and hold
+            // exactly the values the window stages.
+            if let Some(model) = app.selected_model() {
+                match app.loaded_profile.as_deref() {
+                    Some(id) => {
+                        let profile = app.profiles.get(id).unwrap_or_else(|| {
+                            panic!("step {step}: loaded profile id {id:?} is a ghost")
+                        });
+                        assert_eq!(
+                            profile.model, model,
+                            "step {step}: loaded profile belongs to another device"
+                        );
+                        assert!(
+                            profile.name.eq_ignore_ascii_case(app.profile_name.trim()),
+                            "step {step}: window name {:?} disagrees with loaded {:?}",
+                            app.profile_name,
+                            profile.name
+                        );
+                        assert_eq!(
+                            profile.settings,
+                            app.staged_settings(model),
+                            "step {step}: the loaded profile lost the latest staged values"
+                        );
+                    }
+                    None => {
+                        assert_eq!(
+                            app.profile_name, "Default",
+                            "step {step}: no adopted profile but the window names one"
+                        );
+                        assert!(
+                            app.profiles.find_named(model, "Default").is_none(),
+                            "step {step}: loaded_profile is None but Default is stored"
+                        );
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Attack #3: a stale write must never overwrite a newer value. The apply
+    /// completion still holds the queue-time snapshot; if the owner moves a
+    /// slider while the write is in flight, auto-save has already stored the
+    /// newer value and the completion must not roll it back.
+    #[test]
+    fn apply_completion_must_not_roll_back_a_newer_autosaved_edit() {
+        let dir = temp_dir("adversarial-apply-newer-edit");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let sent_colour = Rgb::new(34, 230, 255);
+        app.keyboard = sent_colour;
+        app.create_profile_named("Daily").unwrap();
+
+        let sent = app.staged_settings(Model::K95Platinum);
+        app.note_apply_queued(Model::K95Platinum, sent, None);
+
+        // The colour controls stay live while the worker is busy, and every
+        // change auto-saves before its callback returns.
+        let newer = Rgb::new(255, 45, 149);
+        app.keyboard = newer;
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        assert!(
+            app.autosave_profile().unwrap().is_some(),
+            "the in-flight edit must be stored at once"
+        );
+
+        app.busy = false;
+        let (_, error) =
+            app.complete_apply(Model::K95Platinum, None, Some(true), Some(sent_colour));
+        assert!(error.is_none(), "apply completion failed: {error:?}");
+
+        let reopened = AppState::new_at(dir.clone());
+        let stored = reopened
+            .profiles
+            .find_named(Model::K95Platinum, "Daily")
+            .expect("Daily must survive");
+        assert_eq!(
+            stored_k95_colour(stored),
+            newer,
+            "the queue-time snapshot rolled back the newer auto-saved edit"
+        );
+    }
+
+    /// Attack #4: switching profiles while an apply is in flight must not move
+    /// the queued snapshot into the newly loaded profile. The window's profile
+    /// dropdown is not gated on `busy`, so this is reachable by clicking a row.
+    #[test]
+    fn switching_profiles_during_an_apply_must_not_move_the_snapshot() {
+        let dir = temp_dir("adversarial-apply-switch");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let a = Rgb::new(10, 20, 30);
+        let b = Rgb::new(40, 50, 60);
+        app.keyboard = a;
+        app.create_profile_named("A").unwrap();
+        app.keyboard = b;
+        app.create_profile_named("B").unwrap();
+        app.load_profile_named("A").unwrap();
+
+        let sent_colour = Rgb::new(70, 80, 90);
+        app.keyboard = sent_colour;
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+        app.note_apply_queued(
+            Model::K95Platinum,
+            Settings::K95Platinum(K95Settings {
+                static_color: sent_colour,
+            }),
+            None,
+        );
+
+        // The dropdown lists B while the worker is busy; choosing it adopts B.
+        app.load_profile_named("B").unwrap();
+        assert_eq!(app.keyboard, b);
+
+        app.busy = false;
+        let (_, error) =
+            app.complete_apply(Model::K95Platinum, None, Some(true), Some(sent_colour));
+        assert!(error.is_none(), "apply completion failed: {error:?}");
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "B")
+                    .expect("B must survive")
+            ),
+            b,
+            "the other profile received the applied profile's snapshot"
+        );
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "A")
+                    .expect("A must survive")
+            ),
+            sent_colour,
+            "A must hold its applied edit"
+        );
+    }
+
+    /// Attack #5: after deleting the loaded profile the panel falls back. The
+    /// next edit must auto-save into the fallback and must not resurrect the
+    /// deleted name.
+    #[test]
+    fn editing_after_deleting_the_loaded_profile_lands_in_the_fallback() {
+        for model in [Model::K95Platinum, Model::Sensei310] {
+            let dir = temp_dir("adversarial-delete-fallback");
+            let mut app = AppState::new_at(dir.clone());
+            select_device(&mut app, model);
+            match model {
+                Model::K95Platinum => {
+                    app.keyboard = Rgb::new(1, 2, 3);
+                    app.create_profile_named("A").unwrap();
+                    app.keyboard = Rgb::new(4, 5, 6);
+                    app.create_profile_named("B").unwrap();
+                }
+                Model::Sensei310 => {
+                    app.logo = Rgb::new(1, 2, 3);
+                    app.create_profile_named("A").unwrap();
+                    app.logo = Rgb::new(4, 5, 6);
+                    app.create_profile_named("B").unwrap();
+                }
+            }
+            let message = app.delete_profile_named("B").unwrap();
+            assert!(message.contains('B'), "got {message:?}");
+            assert_eq!(app.profile_name, "A", "{model:?} must fall back to A");
+            assert!(!app.dirty);
+
+            match model {
+                Model::K95Platinum => app.keyboard = Rgb::new(7, 8, 9),
+                Model::Sensei310 => app.logo = Rgb::new(7, 8, 9),
+            }
+            app.dirty = true;
+            app.edit_revision = app.edit_revision.wrapping_add(1);
+            let message = app
+                .autosave_profile()
+                .unwrap()
+                .expect("the fallback profile must accept the edit");
+            assert!(message.contains('A'), "got {message:?}");
+
+            let reopened = AppState::new_at(dir.clone());
+            assert_eq!(
+                reopened.profiles.names_for(model),
+                vec!["A".to_string()],
+                "{model:?}: the deleted name must not be resurrected"
+            );
+            let fallback = reopened.profiles.find_named(model, "A").unwrap();
+            match model {
+                Model::K95Platinum => {
+                    assert_eq!(stored_k95_colour(fallback), Rgb::new(7, 8, 9))
+                }
+                Model::Sensei310 => assert_eq!(stored_sensei(fallback).logo, Rgb::new(7, 8, 9)),
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Attack #6: a same-named profile on each device stays model-scoped.
+    #[test]
+    fn same_named_profiles_stay_model_scoped_under_autosave() {
+        let dir = temp_dir("adversarial-same-name");
+        let mut app = AppState::new_at(dir.clone());
+        let mouse = push_test_device(&mut app, Model::Sensei310);
+        let keyboard = push_test_device(&mut app, Model::K95Platinum);
+
+        app.selected = Some(mouse);
+        app.adopt_saved_profile(Model::Sensei310);
+        app.logo = Rgb::new(1, 2, 3);
+        app.create_profile_named("Shared").unwrap();
+        let sensei_id = app.loaded_profile.clone().unwrap();
+
+        app.select_device_index(Some(keyboard));
+        app.keyboard = Rgb::new(4, 5, 6);
+        app.create_profile_named("Shared").unwrap();
+        let k95_id = app.loaded_profile.clone().unwrap();
+        assert_ne!(sensei_id, k95_id, "each model owns its own profile row");
+
+        // Edit the mouse through its own selected page.
+        app.select_device_index(Some(0));
+        app.load_profile_named("Shared").unwrap();
+        app.logo = Rgb::new(7, 8, 9);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+
+        // The keyboard's same-named profile is untouched until its page edits.
+        app.select_device_index(Some(1));
+        app.load_profile_named("Shared").unwrap();
+        assert_eq!(app.keyboard, Rgb::new(4, 5, 6));
+        app.keyboard = Rgb::new(10, 11, 12);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened
+                .profiles
+                .find_named(Model::Sensei310, "Shared")
+                .map(|profile| stored_sensei(profile).logo),
+            Some(Rgb::new(7, 8, 9))
+        );
+        assert_eq!(
+            reopened
+                .profiles
+                .find_named(Model::K95Platinum, "Shared")
+                .map(stored_k95_colour),
+            Some(Rgb::new(10, 11, 12))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Attack #7: a failed write must leave memory equal to the old disk, and a
+    /// later successful edit must be able to save the staged value.
+    #[test]
+    fn a_failed_autosave_rolls_back_and_a_later_edit_recovers() {
+        let dir = temp_dir("adversarial-write-failure");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        app.keyboard = Rgb::new(1, 2, 3);
+        app.create_profile_named("Daily").unwrap();
+
+        // A regular file where a parent directory is required makes the atomic
+        // write fail without destroying the real profiles.json.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let healthy_path = app.profile_path.clone();
+        app.profile_path = blocker.join("profiles.json");
+
+        app.keyboard = Rgb::new(4, 5, 6);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        let error = app
+            .autosave_profile()
+            .expect_err("the unwritable target must fail");
+        assert!(error.contains("profiles.json"), "got {error:?}");
+        assert_eq!(
+            stored_k95_colour(
+                app.profiles
+                    .find_named(Model::K95Platinum, "Daily")
+                    .unwrap()
+            ),
+            Rgb::new(1, 2, 3),
+            "a failed write must roll the in-memory store back"
+        );
+
+        // The real file still holds the old value.
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "Daily")
+                    .unwrap()
+            ),
+            Rgb::new(1, 2, 3)
+        );
+
+        // Fixing the destination lets the next edit persist the staged value.
+        app.profile_path = healthy_path;
+        assert!(
+            app.autosave_profile()
+                .unwrap()
+                .expect("a later edit must be able to save")
+                .contains("Daily")
+        );
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "Daily")
+                    .unwrap()
+            ),
+            Rgb::new(4, 5, 6)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Attack #8: a no-op auto-save must not rewrite the file at all.
+    #[test]
+    fn a_noop_autosave_does_not_touch_the_file() {
+        let dir = temp_dir("adversarial-noop");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        app.logo = Rgb::new(11, 22, 33);
+        app.create_profile_named("Quiet").unwrap();
+
+        let path = app.profile_path.clone();
+        let before_bytes = std::fs::read(&path).unwrap();
+        let before_modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        for _ in 0..5 {
+            assert!(
+                app.autosave_profile().unwrap().is_none(),
+                "identical values must return Ok(None)"
+            );
+        }
+        app.load_profile_named("Quiet").unwrap();
+        assert!(app.autosave_profile().unwrap().is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), before_bytes);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before_modified,
+            "a no-op auto-save rewrote the file"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Attack #9: NEW PROFILE rejects empty/whitespace names and duplicates
+    /// (trimmed, case-insensitively, per model) and adopts what it creates.
+    #[test]
+    fn create_profile_name_edges_are_rejected_and_adoption_holds() {
+        let dir = temp_dir("adversarial-create-edges");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+
+        for name in ["", "   ", "\t\n", "\u{a0}", " \u{2003} "] {
+            let error = app
+                .create_profile_named(name)
+                .expect_err("an empty or whitespace name must be rejected");
+            assert!(error.contains("Enter a profile name"), "got {error:?}");
+        }
+        assert!(app.profiles.names_for(Model::Sensei310).is_empty());
+
+        app.create_profile_named("Work").unwrap();
+        let work_id = app.loaded_profile.clone().unwrap();
+        for duplicate in ["work", " WORK ", "Work\n", "\tWork"] {
+            let error = app
+                .create_profile_named(duplicate)
+                .expect_err("a trimmed, case-insensitive duplicate must be rejected");
+            assert!(error.contains("already exists"), "got {error:?}");
+        }
+        assert_eq!(app.profiles.names_for(Model::Sensei310), vec!["Work"]);
+
+        // Punctuation-only names still get a unique, valid id.
+        app.create_profile_named("---").unwrap();
+        let punctuation_id = app.loaded_profile.clone().unwrap();
+        assert_ne!(punctuation_id, work_id);
+        assert!(app.profiles.get(&punctuation_id).is_some());
+
+        // Same name on the other model is a distinct profile.
+        let keyboard = push_test_device(&mut app, Model::K95Platinum);
+        app.selected = Some(keyboard);
+        app.adopt_saved_profile(Model::K95Platinum);
+        app.create_profile_named("Work").unwrap();
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum),
+            vec!["Work".to_string()]
+        );
+        assert_eq!(
+            app.profiles.names_for(Model::Sensei310),
+            vec!["Work".to_string(), "---".to_string()]
+        );
+
+        // Adoption: the next edit updates the created profile in place.
+        let count = app.profiles.names_for(Model::K95Platinum).len();
+        app.keyboard = Rgb::new(5, 6, 7);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+        assert_eq!(
+            app.profiles.names_for(Model::K95Platinum).len(),
+            count,
+            "an edit after creation must not append"
+        );
+
+        // No device selected: creating is refused rather than writing to a
+        // guessed profile.
+        let mut empty = AppState::new_at(dir.clone());
+        assert!(
+            empty
+                .create_profile_named("Nowhere")
+                .expect_err("no selection")
+                .contains("select a device")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Attack #10: case/whitespace drift in `profile_name` must never rename the
+    /// loaded profile, even when the drifted name belongs to another profile.
+    #[test]
+    fn profile_name_drift_never_renames_the_loaded_profile() {
+        let dir = temp_dir("adversarial-drift");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let a = Rgb::new(1, 2, 3);
+        let b = Rgb::new(4, 5, 6);
+        app.keyboard = a;
+        app.create_profile_named("Alpha").unwrap();
+        app.keyboard = b;
+        app.create_profile_named("Beta").unwrap();
+        app.load_profile_named("Alpha").unwrap();
+        let alpha_id = app.loaded_profile.clone().unwrap();
+
+        for drifted in ["alpha", "  ALPHA  ", "\tAlpha"] {
+            app.profile_name = drifted.to_string();
+            app.keyboard = Rgb::new(7, 8, 9);
+            app.dirty = true;
+            app.edit_revision = app.edit_revision.wrapping_add(1);
+            app.autosave_profile().unwrap();
+            assert_eq!(
+                app.profiles.names_for(Model::K95Platinum),
+                vec!["Alpha".to_string(), "Beta".to_string()],
+                "drift {drifted:?} renamed or duplicated a profile"
+            );
+            assert_eq!(app.profile_name, "Alpha");
+            assert_eq!(app.loaded_profile.as_deref(), Some(alpha_id.as_str()));
+            assert_eq!(
+                stored_k95_colour(
+                    app.profiles
+                        .find_named(Model::K95Platinum, "Alpha")
+                        .unwrap()
+                ),
+                Rgb::new(7, 8, 9)
+            );
+            assert_eq!(
+                stored_k95_colour(app.profiles.find_named(Model::K95Platinum, "Beta").unwrap()),
+                b,
+                "the other profile must not receive the edit"
+            );
+            app.load_profile_named("Alpha").unwrap();
+        }
+
+        // A drift onto the *other* stored profile's exact name must still
+        // update the loaded Alpha, not Beta.
+        app.profile_name = "Beta".to_string();
+        app.keyboard = Rgb::new(10, 11, 12);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+        assert_eq!(app.profile_name, "Alpha");
+        assert_eq!(
+            stored_k95_colour(app.profiles.find_named(Model::K95Platinum, "Beta").unwrap()),
+            b
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A refresh that falls back from an unplugged mouse to the still-attached
+    /// keyboard must adopt the keyboard's profile. Otherwise the keyboard page
+    /// shows the mouse's staged values under a keyboard profile name, and the
+    /// next auto-save writes the wrong values into that profile.
+    #[test]
+    fn unplug_failover_adopts_the_new_devices_profile_before_autosave() {
+        let dir = temp_dir("adversarial-failover");
+        let mut app = AppState::new_at(dir.clone());
+        let mouse = push_test_device(&mut app, Model::Sensei310);
+        let keyboard = push_test_device(&mut app, Model::K95Platinum);
+
+        // Keyboard profiles: Aim is the model's default (created first) and is
+        // red; Keys is blue and is the one the owner last looked at.
+        app.selected = Some(keyboard);
+        app.keyboard = Rgb::new(200, 0, 0);
+        app.create_profile_named("Aim").unwrap();
+        app.keyboard = Rgb::new(0, 0, 200);
+        app.create_profile_named("Keys").unwrap();
+        app.load_profile_named("Keys").unwrap();
+
+        // The mouse has a same-named profile and a dirty (auto-saved but not
+        // applied) edit when it is unplugged.
+        app.select_device_index(Some(mouse));
+        app.logo = Rgb::new(0, 200, 0);
+        app.create_profile_named("Aim").unwrap();
+        app.logo = Rgb::new(0, 255, 0);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+
+        // The mouse disappears; only the keyboard remains, so the refresh has
+        // to select the keyboard even though a staged edit was outstanding.
+        app.inventory.devices.remove(mouse);
+        app.integrate_refresh(Some(0), true, true, false);
+        assert_eq!(app.selected_model(), Some(Model::K95Platinum));
+
+        // The page must be the keyboard's own profile, not the keyboard's old
+        // Keys colour shown under the mouse profile's name.
+        assert_eq!(app.profile_name, "Aim");
+        assert_eq!(
+            app.keyboard,
+            Rgb::new(200, 0, 0),
+            "the keyboard page must start from the keyboard's own profile"
+        );
+        assert!(!app.dirty, "the adopted profile has no unsent edit");
+
+        // Nudging the red channel now edits Aim's own colour.
+        app.keyboard = Rgb::new(210, 0, 0);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "Aim")
+                    .expect("Aim must survive")
+            ),
+            Rgb::new(210, 0, 0)
+        );
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "Keys")
+                    .expect("Keys must survive")
+            ),
+            Rgb::new(0, 0, 200),
+            "the other keyboard profile must be untouched"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Attack #4 (ordering): an in-memory edit that has not reached the
+    /// auto-save callback yet must be discarded by a profile switch, not
+    /// written into either profile. Loading B must show B exactly and leave
+    /// the disk untouched.
+    #[test]
+    fn staged_edits_do_not_leak_across_a_profile_switch() {
+        let dir = temp_dir("adversarial-switch-ordering");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let a = Rgb::new(1, 2, 3);
+        let b = Rgb::new(4, 5, 6);
+        app.keyboard = a;
+        app.create_profile_named("A").unwrap();
+        app.keyboard = b;
+        app.create_profile_named("B").unwrap();
+        app.load_profile_named("A").unwrap();
+        let before = std::fs::read(&app.profile_path).unwrap();
+
+        // The narrow window between a control changing a Rust field and its
+        // edit-changed callback auto-saving it.
+        app.keyboard = Rgb::new(9, 9, 9);
+        app.dirty = true;
+        app.load_profile_named("B").unwrap();
+        assert_eq!(app.profile_name, "B");
+        assert_eq!(
+            app.keyboard, b,
+            "the loaded profile must be adopted exactly"
+        );
+        assert_eq!(
+            std::fs::read(&app.profile_path).unwrap(),
+            before,
+            "a profile switch must not write"
+        );
+
+        // Editing after the switch writes only B.
+        app.keyboard = Rgb::new(7, 7, 7);
+        app.dirty = true;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        app.autosave_profile().unwrap();
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "A")
+                    .unwrap()
+            ),
+            a,
+            "A must keep its own value"
+        );
+        assert_eq!(
+            stored_k95_colour(
+                reopened
+                    .profiles
+                    .find_named(Model::K95Platinum, "B")
+                    .unwrap()
+            ),
+            Rgb::new(7, 7, 7)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Attack #3 (rapid edits): repeating a field, alternating values and
+    /// ending back on the stored value must leave one coherent entry, with no
+    /// stale write and a no-op once the stored value is reached again.
+    #[test]
+    fn rapid_alternating_edits_end_coherent_and_noop_back_to_original() {
+        let dir = temp_dir("adversarial-rapid");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        let a = Rgb::new(1, 2, 3);
+        let b = Rgb::new(4, 5, 6);
+        app.logo = a;
+        app.create_profile_named("Daily").unwrap();
+        app.load_profile_named("Daily").unwrap();
+
+        for step in 0..50 {
+            let value = if step % 2 == 0 { b } else { a };
+            app.logo = value;
+            app.dirty = true;
+            app.edit_revision = app.edit_revision.wrapping_add(1);
+            let written = app.autosave_profile().unwrap();
+            assert!(
+                written.is_some(),
+                "step {step}: an alternating value must write"
+            );
+            assert_eq!(
+                stored_sensei(
+                    app.profiles
+                        .find_named(Model::Sensei310, "Daily")
+                        .expect("Daily must survive")
+                )
+                .logo,
+                value,
+                "step {step}: the store did not hold the latest value"
+            );
+        }
+        // A repeated identical edit is a no-op, not a second write.
+        app.logo = b;
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        assert!(app.autosave_profile().unwrap().is_some());
+        app.edit_revision = app.edit_revision.wrapping_add(1);
+        assert!(app.autosave_profile().unwrap().is_none());
+
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::Sensei310),
+            vec!["Daily".to_string()],
+            "rapid edits must not append profiles"
+        );
+        assert_eq!(
+            stored_sensei(
+                reopened
+                    .profiles
+                    .find_named(Model::Sensei310, "Daily")
+                    .unwrap()
+            )
+            .logo,
+            b
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every callback that can mutate a profile-shaped value must reach the
+    /// auto-save engine. This is a wiring audit, not a substitute for the
+    /// state tests above: it fails if a handler is ever added without a save.
+    #[test]
+    fn every_profile_edit_callback_is_wired_to_autosave() {
+        let source = include_str!("main.rs");
+        for marker in [
+            "ui.on_edit_changed(move || {",
+            "ui.on_set_sensei_lighting_enabled(move |enabled| {",
+            "ui.on_undo(move || {",
+            "ui.on_picker_wheel(move |x, y| {",
+            "ui.on_picker_brightness(move |value| {",
+            "ui.on_picker_cancel(move || {",
+            "ui.on_picker_apply(move || {",
+        ] {
+            let start = source
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing callback {marker}"));
+            let rest = &source[start..];
+            let end = rest
+                .find("\n    });")
+                .unwrap_or_else(|| panic!("unterminated callback {marker}"));
+            assert!(
+                rest[..end].contains("autosave_now("),
+                "{marker} mutates staged settings without auto-saving"
+            );
+        }
+        let palette_pick = source
+            .find("ui.on_pick_saved_color(move |color, target| {")
+            .expect("the saved-palette pick handler must exist");
+        let rest = &source[palette_pick..];
+        let end = rest.find("\n    });").unwrap();
+        assert!(
+            rest[..end].contains("ui.invoke_edit_changed();"),
+            "picking a saved colour must go through the auto-saving edit path"
+        );
+
+        // The window still routes the switch and every colour/DPI control
+        // through an edit callback. LOAD/SAVE are gone from the panel.
+        let slint = include_str!("../ui/app.slint");
+        assert!(slint.contains("root.set-sensei-lighting-enabled(checked);"));
+        assert!(slint.contains("root.save-new-profile(root.new-profile-name);"));
+        assert!(
+            slint.matches("root.edit-changed();").count() >= 8,
+            "each colour and DPI control must emit edit-changed"
+        );
+        for dead in ["root.save-profile()", "root.load-profile()"] {
+            assert!(
+                !slint.contains(dead),
+                "the panel still invokes the removed {dead} control"
+            );
+        }
     }
 }
