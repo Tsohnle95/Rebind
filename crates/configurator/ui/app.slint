@@ -1023,6 +1023,11 @@ component SavedPalette inherits VerticalBox {
     // The mouse card turns this off while lighting is disabled. Every keyboard
     // palette keeps the default.
     in property <bool> enabled: true;
+    // The layout-5 focus card footer is one 104px strip, not a stacked panel:
+    // in strip mode the label, count, every swatch and the add tile share one
+    // row (ten tiles still fit inside the card's inner width), and the hint
+    // stays on the second line. The default stacked form is unchanged.
+    in property <bool> strip: false;
     callback pick(color);
     callback save;
     callback forget(color);
@@ -1033,66 +1038,107 @@ component SavedPalette inherits VerticalBox {
     spacing: 6px;
     alignment: start;
 
-    HorizontalBox {
+    if root.strip : HorizontalBox {
         height: 28px;
-        spacing: 8px;
+        spacing: 6px;
+        cross-axis-alignment: center;
         SectionLabel {
             label: root.label;
             height: 28px;
+            horizontal-stretch: 0;
         }
-        Rectangle { horizontal-stretch: 1; }
         Text {
             text: "\{root.count}/10";
+            horizontal-stretch: 0;
             color: root.full ? Theme.warning : Theme.dim;
             font-size: 10px;
             vertical-alignment: center;
+        }
+        for c in root.saved-colors : SavedSwatch {
+            swatch: c;
+            enabled: root.enabled;
+            picked => { root.pick(c); }
+            forgotten => { root.forget(c); }
         }
         AddSwatch {
             enabled: root.enabled && !root.full;
             clicked => { root.save(); }
         }
+        Rectangle { horizontal-stretch: 1; }
     }
 
-    if root.count > 0 : VerticalBox {
-        spacing: 6px;
-        alignment: start;
-        HorizontalBox {
-            height: 28px;
-            spacing: 8px;
-            alignment: start;
-            for i in 5 : Rectangle {
-                width: 28px;
-                height: 28px;
-                if i < root.count : SavedSwatch {
-                    swatch: root.saved-colors[i];
-                    enabled: root.enabled;
-                    picked => { root.pick(root.saved-colors[i]); }
-                    forgotten => { root.forget(root.saved-colors[i]); }
-                }
-            }
-        }
-        if root.count > 5 : HorizontalBox {
-            height: 28px;
-            spacing: 8px;
-            alignment: start;
-            for i in 5 : Rectangle {
-                width: 28px;
-                height: 28px;
-                if i + 5 < root.count : SavedSwatch {
-                    swatch: root.saved-colors[i + 5];
-                    enabled: root.enabled;
-                    picked => { root.pick(root.saved-colors[i + 5]); }
-                    forgotten => { root.forget(root.saved-colors[i + 5]); }
-                }
-            }
-        }
-    }
-
-    if root.count == 0 : Text {
-        text: "Click + to save the current colour.";
+    if root.strip : Text {
+        text: "Click a swatch to stage it · + saves the current colour.";
         color: Theme.dim;
         font-size: 9px;
         wrap: word-wrap;
+    }
+
+    if !root.strip : VerticalBox {
+        spacing: 6px;
+        alignment: start;
+
+        HorizontalBox {
+            height: 28px;
+            spacing: 8px;
+            SectionLabel {
+                label: root.label;
+                height: 28px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "\{root.count}/10";
+                color: root.full ? Theme.warning : Theme.dim;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+            AddSwatch {
+                enabled: root.enabled && !root.full;
+                clicked => { root.save(); }
+            }
+        }
+
+        if root.count > 0 : VerticalBox {
+            spacing: 6px;
+            alignment: start;
+            HorizontalBox {
+                height: 28px;
+                spacing: 8px;
+                alignment: start;
+                for i in 5 : Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    if i < root.count : SavedSwatch {
+                        swatch: root.saved-colors[i];
+                        enabled: root.enabled;
+                        picked => { root.pick(root.saved-colors[i]); }
+                        forgotten => { root.forget(root.saved-colors[i]); }
+                    }
+                }
+            }
+            if root.count > 5 : HorizontalBox {
+                height: 28px;
+                spacing: 8px;
+                alignment: start;
+                for i in 5 : Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    if i + 5 < root.count : SavedSwatch {
+                        swatch: root.saved-colors[i + 5];
+                        enabled: root.enabled;
+                        picked => { root.pick(root.saved-colors[i + 5]); }
+                        forgotten => { root.forget(root.saved-colors[i + 5]); }
+                    }
+                }
+            }
+        }
+
+        if root.count == 0 : Text {
+            text: "Click + to save the current colour.";
+            color: Theme.dim;
+            font-size: 9px;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -1314,142 +1360,6 @@ component LightingToggle inherits Rectangle {
     }
 }
 
-// The mouse has two lightable areas but only one colour card. `part` is the
-// part selected on the diagram (1 = logo, 2 = wheel); each control writes the
-// selected part directly, so there is one lens, one readout, one set of
-// sliders and one saved palette in the space the two old cards used.
-component MouseLightingCard inherits Panel {
-    in-out property <int> part: 1;
-    in-out property <int> logo-red: 0;
-    in-out property <int> logo-green: 0;
-    in-out property <int> logo-blue: 0;
-    in-out property <int> wheel-red: 0;
-    in-out property <int> wheel-green: 0;
-    in-out property <int> wheel-blue: 0;
-    in property <[color]> saved-colors;
-    // False while LIGHTING ENABLED is off: the card still shows the stored
-    // colour, but dimmed and with its sliders, lens and palette inert.
-    in property <bool> lighting-enabled: true;
-    callback changed;
-    callback pick-saved(color);
-    callback save-saved;
-    callback forget-saved(color);
-    callback open-picker;
-
-    // The selected part's values, so every control and the readout agree.
-    out property <string> part-name: root.part == 2 ? "WHEEL" : "LOGO";
-    out property <int> red: root.part == 2 ? root.wheel-red : root.logo-red;
-    out property <int> green: root.part == 2 ? root.wheel-green : root.logo-green;
-    out property <int> blue: root.part == 2 ? root.wheel-blue : root.logo-blue;
-
-    min-width: 0px;
-    // Keeping the stored colour visible (dimmed) is what tells the user what
-    // will come back when they re-check the switch. The fade, like every other
-    // off-state cue on this page, is opacity-only: nothing moves.
-    opacity: root.lighting-enabled ? 1.0 : 0.4;
-    animate opacity { duration: 150ms; }
-
-    VerticalBox {
-        padding: 12px;
-        spacing: 8px;
-        alignment: start;
-
-        HorizontalBox {
-            height: 44px;
-            spacing: 8px;
-            VerticalBox {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                spacing: 1px;
-                alignment: center;
-                Text {
-                    text: root.part-name;
-                    color: Theme.text;
-                    font-size: 14px;
-                    font-weight: 800;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                Text {
-                    text: "R \{root.red}  G \{root.green}  B \{root.blue}";
-                    color: Theme.dim;
-                    font-size: 9px;
-                    font-weight: 700;
-                    letter-spacing: 0.2px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-            }
-            ColorLens {
-                swatch: rgb(root.red, root.green, root.blue);
-                enabled: root.lighting-enabled;
-                clicked => { root.open-picker(); }
-            }
-        }
-
-        // Persistent state line: the card still shows the stored colour, but
-        // the user must never read it as the colour currently on the mouse.
-        // It is always in the layout with a fixed height and only fades, so
-        // toggling cannot change the card's preferred height or re-lay-out the
-        // page (the old conditional row grew and shrank the whole screen).
-        Text {
-            height: 14px;
-            text: "LIGHTS OFF — STORED COLOUR, APPLY SENDS BLACK";
-            color: Theme.muted;
-            font-size: 8px;
-            font-weight: 800;
-            letter-spacing: 0.6px;
-            vertical-alignment: center;
-            overflow: elide;
-            opacity: root.lighting-enabled ? 0.0 : 1.0;
-            animate opacity { duration: 150ms; }
-        }
-
-        VerticalBox {
-            spacing: 5px;
-            ColorSlider {
-                channel: "R";
-                enabled: root.lighting-enabled;
-                value: root.red;
-                value-changed(v) => {
-                    if root.part == 2 { root.wheel-red = v; } else { root.logo-red = v; }
-                    root.changed();
-                }
-            }
-            ColorSlider {
-                channel: "G";
-                enabled: root.lighting-enabled;
-                value: root.green;
-                value-changed(v) => {
-                    if root.part == 2 { root.wheel-green = v; } else { root.logo-green = v; }
-                    root.changed();
-                }
-            }
-            ColorSlider {
-                channel: "B";
-                enabled: root.lighting-enabled;
-                value: root.blue;
-                value-changed(v) => {
-                    if root.part == 2 { root.wheel-blue = v; } else { root.logo-blue = v; }
-                    root.changed();
-                }
-            }
-        }
-
-        Rectangle { height: 1px; background: Theme.border-soft; }
-
-        // One saved set for the mouse, captioned with the part it will paint.
-        SavedPalette {
-            label: "SAVED · " + root.part-name;
-            saved-colors: root.saved-colors;
-            enabled: root.lighting-enabled;
-            pick(c) => { root.pick-saved(c); }
-            save => { root.save-saved(); }
-            forget(c) => { root.forget-saved(c); }
-        }
-    }
-}
-
 component DpiInput inherits SpinBox {
     in property <length> input-width: 160px;
     width: root.input-width;
@@ -1603,6 +1513,288 @@ component TabButton inherits Rectangle {
         overflow: elide;
     }
     tab-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// One channel row for the focus column. The shared `ColorSlider` is tuned for
+// the padded keyboard/old mouse cards: its layout keeps the default padding,
+// which is fine inside a 12px card but would push these rows past the flat
+// focus body. This row carries the same label / sunken track / value language
+// with the padding zeroed, so the three channels fit one 70px block exactly.
+component LightingChannelSlider inherits Rectangle {
+    in property <string> channel;
+    in property <int> value: 0;
+    in property <bool> enabled: true;
+    callback value-changed(int);
+    height: 20px;
+    HorizontalBox {
+        padding: 0px;
+        spacing: 6px;
+        Text {
+            width: 11px;
+            text: root.channel;
+            color: Theme.muted;
+            font-size: 10px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        GameSlider {
+            enabled: root.enabled;
+            value: root.value * 1.0;
+            minimum: 0.0;
+            maximum: 255.0;
+            height: 20px;
+            track-height: 4px;
+            knob-size: 12px;
+            changed(v) => { root.value-changed(v.round()); }
+        }
+        Text {
+            width: 27px;
+            text: "\{root.value}";
+            horizontal-alignment: right;
+            color: Theme.text;
+            font-size: 10px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The mouse has two lightable areas but only one colour card. `part` is the
+// part selected on the diagram (1 = logo, 2 = wheel); each control writes the
+// selected part directly, so there is one lens, one readout, one set of
+// sliders and one saved palette in the space the two old cards used.
+component MouseLightingCard inherits Rectangle {
+    in-out property <int> part: 1;
+    in-out property <int> logo-red: 0;
+    in-out property <int> logo-green: 0;
+    in-out property <int> logo-blue: 0;
+    in-out property <int> wheel-red: 0;
+    in-out property <int> wheel-green: 0;
+    in-out property <int> wheel-blue: 0;
+    in property <[color]> saved-colors;
+    // The selected part's live hex, straight from the window's real hex
+    // properties, so this card's meta line and the stage callouts agree.
+    in property <string> logo-hex: "#000000";
+    in property <string> wheel-hex: "#000000";
+    // False while LIGHTING ENABLED is off: the card still shows the stored
+    // colour, but dimmed and with its sliders, lens and palette inert.
+    in property <bool> lighting-enabled: true;
+    // The layout-5 focus card is already the one surface: the lighting page
+    // sets flat so this body adds no second frame, padding or glint.
+    in property <bool> flat: false;
+    // The focus card moves the saved palette into its footer strip.
+    in property <bool> show-saved: true;
+    callback changed;
+    callback select-part(int);
+    callback pick-saved(color);
+    callback save-saved;
+    callback forget-saved(color);
+    callback open-picker;
+
+    // The selected part's values, so every control and the readout agree.
+    out property <string> part-name: root.part == 2 ? "WHEEL" : "LOGO";
+    out property <string> part-hex: root.part == 2 ? root.wheel-hex : root.logo-hex;
+    out property <int> red: root.part == 2 ? root.wheel-red : root.logo-red;
+    out property <int> green: root.part == 2 ? root.wheel-green : root.logo-green;
+    out property <int> blue: root.part == 2 ? root.wheel-blue : root.logo-blue;
+
+    min-width: 0px;
+    background: root.flat ? transparent : Theme.surface-card;
+    border-radius: Theme.radius;
+    border-width: root.flat ? 0px : 1px;
+    border-color: Theme.border;
+    if !root.flat : Rectangle {
+        x: Theme.radius;
+        y: 1px;
+        width: max(parent.width - Theme.radius * 2, 0px);
+        height: 1px;
+        background: Theme.hairline;
+    }
+    // Keeping the stored colour visible (dimmed) is what tells the user what
+    // will come back when they re-check the switch. The fade, like every other
+    // off-state cue on this page, is opacity-only: nothing moves.
+    opacity: root.lighting-enabled ? 1.0 : 0.4;
+    animate opacity { duration: 150ms; }
+
+    VerticalBox {
+        padding: root.flat ? 0px : 12px;
+        spacing: 8px;
+        alignment: start;
+
+        // The focus column's own section row: the same H03 kicker language as
+        // the page, with the device named on the trailing edge.
+        HorizontalBox {
+            width: parent.width;
+            height: 14px;
+            padding: 0px;
+            spacing: 8px;
+            SectionLabel { label: "COLOUR"; height: 14px; }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "SENSEI 310";
+                min-width: 64px;
+                color: Theme.dim;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Part name + its live hex and the picker's lens: the lens is the
+        // front door, so it sits with the colour it edits.
+        HorizontalBox {
+            width: parent.width;
+            height: 44px;
+            padding: 0px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+            VerticalBox {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                padding: 0px;
+                spacing: 2px;
+                alignment: center;
+                Text {
+                    text: root.part-name;
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 800;
+                    letter-spacing: 0.4px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.part-hex + "  ·  SENSEI 310";
+                    color: Theme.dim;
+                    font-size: 9px;
+                    font-family: "Menlo";
+                    letter-spacing: 0.2px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            ColorLens {
+                swatch: rgb(root.red, root.green, root.blue);
+                enabled: root.lighting-enabled;
+                clicked => { root.open-picker(); }
+            }
+        }
+
+        // The same segment the stage callouts drive: clicking either cell
+        // selects that light, so the selector and the mouse diagram can never
+        // disagree with `palette-target`.
+        TabWell {
+            width: parent.width;
+            TabButton {
+                label: "LOGO";
+                active: root.part == 1;
+                horizontal-stretch: 1;
+                clicked => { root.select-part(1); }
+            }
+            TabButton {
+                label: "WHEEL";
+                active: root.part == 2;
+                horizontal-stretch: 1;
+                clicked => { root.select-part(2); }
+            }
+        }
+
+        // The mono readout under the well: the numbers the sliders stage.
+        Well {
+            width: parent.width;
+            height: 34px;
+            Text {
+                x: 12px;
+                y: 0;
+                width: parent.width - 24px;
+                height: parent.height;
+                text: "R \{root.red}   G \{root.green}   B \{root.blue}";
+                color: Theme.text;
+                font-size: 11px;
+                font-family: "Menlo";
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Persistent state line: the card still shows the stored colour, but
+        // the user must never read it as the colour currently on the mouse.
+        // It is always in the layout with a fixed height and only fades, so
+        // toggling cannot change the card's preferred height or re-lay-out the
+        // page (the old conditional row grew and shrank the whole screen).
+        Text {
+            height: 14px;
+            text: "LIGHTS OFF — STORED COLOUR, APPLY SENDS BLACK";
+            color: Theme.muted;
+            font-size: 8px;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            vertical-alignment: center;
+            overflow: elide;
+            opacity: root.lighting-enabled ? 0.0 : 1.0;
+            animate opacity { duration: 150ms; }
+        }
+
+        // The three channel rows: one fixed 70px block so the flat body's
+        // height is content-derived and the switch below it never moves.
+        Rectangle {
+            width: parent.width;
+            height: 70px;
+            vertical-stretch: 0;
+            VerticalBox {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                padding: 0px;
+                spacing: 5px;
+                LightingChannelSlider {
+                    channel: "R";
+                    enabled: root.lighting-enabled;
+                    value: root.red;
+                    value-changed(v) => {
+                        if root.part == 2 { root.wheel-red = v; } else { root.logo-red = v; }
+                        root.changed();
+                    }
+                }
+                LightingChannelSlider {
+                    channel: "G";
+                    enabled: root.lighting-enabled;
+                    value: root.green;
+                    value-changed(v) => {
+                        if root.part == 2 { root.wheel-green = v; } else { root.logo-green = v; }
+                        root.changed();
+                    }
+                }
+                LightingChannelSlider {
+                    channel: "B";
+                    enabled: root.lighting-enabled;
+                    value: root.blue;
+                    value-changed(v) => {
+                        if root.part == 2 { root.wheel-blue = v; } else { root.logo-blue = v; }
+                        root.changed();
+                    }
+                }
+            }
+        }
+
+        if root.show-saved : VerticalBox {
+            padding: 0px;
+            spacing: 6px;
+            Rectangle { height: 1px; background: Theme.border-soft; }
+
+            // One saved set for the mouse, captioned with the part it will paint.
+            SavedPalette {
+                label: "SAVED · " + root.part-name;
+                saved-colors: root.saved-colors;
+                enabled: root.lighting-enabled;
+                pick(c) => { root.pick-saved(c); }
+                save => { root.save-saved(); }
+                forget(c) => { root.forget-saved(c); }
+            }
+        }
+    }
 }
 
 struct KeyHit {
@@ -3071,10 +3263,11 @@ export component AppWindow inherits Window {
                                                     clicked => { root.palette-target = 1; root.select-mouse-light(1); }
                                                 }
                                             }
-                                            // One card in the space the two used to take:
-                                            // title, lens, RGB readout, sliders and the
-                                            // saved palette all belong to whichever part is
-                                            // selected on the mouse.
+                                            // The layout-5 focus column: one flat
+                                            // body for whichever light the stage
+                                            // has selected, with the lighting
+                                            // switch under it. The saved palette
+                                            // moves to the card's footer strip.
                                             lighting-column := VerticalBox {
                                                 padding: 0px;
                                                 // The one placement rule: beside the stage
@@ -3087,9 +3280,36 @@ export component AppWindow inherits Window {
                                                 height: self.preferred-height;
                                                 alignment: start;
                                                 spacing: 8px;
-                                                // The switch sits directly above the
-                                                // colour card it governs: same column,
-                                                // same left edge, one compact row.
+                                                MouseLightingCard {
+                                                    min-width: 0px;
+                                                    vertical-stretch: 0;
+                                                    flat: true;
+                                                    show-saved: false;
+                                                    part: root.palette-target;
+                                                    logo-hex: root.logo-hex;
+                                                    wheel-hex: root.wheel-hex;
+                                                    lighting-enabled: root.sensei-lighting-enabled;
+                                                    logo-red <=> root.logo-red;
+                                                    logo-green <=> root.logo-green;
+                                                    logo-blue <=> root.logo-blue;
+                                                    wheel-red <=> root.wheel-red;
+                                                    wheel-green <=> root.wheel-green;
+                                                    wheel-blue <=> root.wheel-blue;
+                                                    saved-colors: root.saved-colors;
+                                                    select-part(p) => {
+                                                        root.palette-target = p;
+                                                        root.select-mouse-light(p);
+                                                    }
+                                                    changed => { root.dirty = true; root.edit-changed(); }
+                                                    open-picker => { root.open-picker(root.palette-target); }
+                                                    pick-saved(c) => { root.pick-saved-color(c, root.palette-target); }
+                                                    save-saved => { root.save-saved-color(root.palette-target); }
+                                                    forget-saved(c) => { root.forget-saved-color(c); }
+                                                }
+                                                // The switch is the last row of the same
+                                                // column: it never inserts or removes
+                                                // anything, so toggling cannot move the
+                                                // card (the no-flicker contract).
                                                 LightingToggle {
                                                     width: parent.width;
                                                     enabled: root.sensei-lighting-toggle-enabled;
@@ -3099,30 +3319,35 @@ export component AppWindow inherits Window {
                                                         root.set-sensei-lighting-enabled(checked);
                                                     }
                                                 }
-                                                MouseLightingCard {
-                                                    min-width: 0px;
-                                                    vertical-stretch: 0;
-                                                    part: root.palette-target;
-                                                    lighting-enabled: root.sensei-lighting-enabled;
-                                                    logo-red <=> root.logo-red;
-                                                    logo-green <=> root.logo-green;
-                                                    logo-blue <=> root.logo-blue;
-                                                    wheel-red <=> root.wheel-red;
-                                                    wheel-green <=> root.wheel-green;
-                                                    wheel-blue <=> root.wheel-blue;
-                                                    saved-colors: root.saved-colors;
-                                                    changed => { root.dirty = true; root.edit-changed(); }
-                                                    open-picker => { root.open-picker(root.palette-target); }
-                                                    pick-saved(c) => { root.pick-saved-color(c, root.palette-target); }
-                                                    save-saved => { root.save-saved-color(root.palette-target); }
-                                                    forget-saved(c) => { root.forget-saved-color(c); }
-                                                }
                                             }
                                         }
                                         Hairline { vertical-stretch: 0; }
                                         Rectangle {
                                             height: SenseiLayout.footer-height;
                                             vertical-stretch: 0;
+                                            // The saved colours for the selected
+                                            // light, one 28px strip plus its hint:
+                                            // it stays inside the 104px footer at
+                                            // every card width, ten swatches included.
+                                            VerticalBox {
+                                                x: 0;
+                                                y: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                padding: 0px;
+                                                spacing: 6px;
+                                                alignment: center;
+                                                SavedPalette {
+                                                    strip: true;
+                                                    padding: 0px;
+                                                    label: "SAVED · " + (root.palette-target == 2 ? "WHEEL" : "LOGO");
+                                                    saved-colors: root.saved-colors;
+                                                    enabled: root.sensei-lighting-enabled;
+                                                    pick(c) => { root.pick-saved-color(c, root.palette-target); }
+                                                    save => { root.save-saved-color(root.palette-target); }
+                                                    forget(c) => { root.forget-saved-color(c); }
+                                                }
+                                            }
                                         }
                                     }
                                 }
