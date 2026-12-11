@@ -7877,9 +7877,20 @@ mod tests {
             );
         }
         assert_eq!(
-            slint.matches("860px").count(),
+            slint
+                .matches("out property <length> focus-max-width: 860px;")
+                .count(),
             1,
             "the focus max width must be declared once in SenseiLayout"
+        );
+        // The keyboard shell has its own, deliberately separate 860px card
+        // cap in KeyboardLayout; it must not be a second copy in a page.
+        assert_eq!(
+            slint
+                .matches("out property <length> card-max-width: 860px;")
+                .count(),
+            1,
+            "the keyboard card max must be declared once in KeyboardLayout"
         );
 
         // The column is right-aligned inside the card's inner rect: its right
@@ -8120,6 +8131,11 @@ mod tests {
     /// box that centres whatever happens to fit. The kicker -> title gap is
     /// 2px, title -> description is 9px, and the page's 16px block spacing
     /// separates the description from the next section label.
+    ///
+    /// The K95 pages no longer use PageHeader: the tab row names the view and
+    /// the keyboard must be the first thing on the page. The component itself
+    /// is still shared with the three Sensei pages, so only its own contract is
+    /// pinned here.
     #[test]
     fn page_header_declares_its_own_rhythm() {
         let slint = include_str!("../ui/app.slint");
@@ -8145,33 +8161,6 @@ mod tests {
         assert!(
             !header.contains("height: 40px;"),
             "the header must be sized by its content, not a fixed 40px box"
-        );
-
-        // The K95 guidance is the header's description, not a sibling Text in
-        // a 4px wrapper; the page's 16px block spacing then gives the
-        // description -> KEYBOARD gap its >=14px separation.
-        let at = slint
-            .find("title: \"Key bindings\";")
-            .expect("the K95 key-bindings header");
-        let rest = &slint[at..];
-        let header_end = rest
-            .find("SectionLabel { label: \"KEYBOARD\"; }")
-            .expect("the KEYBOARD section label follows the header");
-        assert!(
-            rest[..header_end].contains("description: \"Click a key on the keyboard"),
-            "the K95 guidance must be the PageHeader description"
-        );
-        assert!(
-            !slint.contains("spacing: 4px;\n                                PageHeader"),
-            "the K95 page must not wrap PageHeader in its own 4px stack"
-        );
-        // ... and the page's 16px block spacing is what follows the
-        // description, well above the 14px minimum before KEYBOARD.
-        assert!(
-            slint.contains(
-                "if root.k95-page == 0 : VerticalBox {\n                            padding: 0px;\n                            spacing: 16px;"
-            ),
-            "the K95 page must separate the header from KEYBOARD by 16px"
         );
     }
 
@@ -8234,9 +8223,10 @@ mod tests {
         );
     }
 
-    /// No page may scroll sideways. The keyboard diagram keeps its authored
-    /// 740x300 coordinate space but scales to the page width, and its hit
-    /// boxes use the same scale; the page ScrollView is horizontal-off.
+    /// No page may scroll sideways. The K95 keyboard keeps its authored
+    /// 740x300 coordinate space but renders at `min(page content, 740px)` and
+    /// scales its hit boxes by the same ratio; the page ScrollView is
+    /// horizontal-off.
     #[test]
     fn keyboard_diagram_scales_to_the_page() {
         let slint = include_str!("../ui/app.slint");
@@ -8248,15 +8238,27 @@ mod tests {
             slint.contains("vertical-scrollbar-policy: as-needed;"),
             "the vertical bar must be as-needed, not permanent"
         );
+        // The artwork and hit boxes live in one shared component, authored in
+        // the 740x300 space and scaled from the width the page gives it.
         assert!(
-            slint.contains("property <float> key-scale: self.width / 740px;"),
+            slint.contains("component K95Keyboard inherits Rectangle {"),
+            "the K95 keyboard must be one shared component"
+        );
+        assert!(
+            slint.contains(
+                "property <float> key-scale: self.width / KeyboardLayout.board-max-width;"
+            ),
             "the keyboard diagram must derive a scale from its width"
         );
+        assert!(
+            slint.contains("height: self.width * (KeyboardLayout.board-height / KeyboardLayout.board-max-width);"),
+            "the keyboard must keep the authored 740x300 aspect ratio"
+        );
         for scaled in [
-            "x: key.x * keyboard-board.key-scale;",
-            "y: key.y * keyboard-board.key-scale;",
-            "width: key.w * keyboard-board.key-scale;",
-            "height: key.h * keyboard-board.key-scale;",
+            "x: key.x * root.key-scale;",
+            "y: key.y * root.key-scale;",
+            "width: key.w * root.key-scale;",
+            "height: key.h * root.key-scale;",
         ] {
             assert!(
                 slint.contains(scaled),
@@ -8273,6 +8275,162 @@ mod tests {
             ),
             "the keyboard diagram must not be drawn at a fixed width"
         );
+    }
+
+    /// Layout 5 for the K95 pages: both tabs open with the tab row, then the
+    /// same shared keyboard on the page background (outside every card), one
+    /// instruction line, and one centered `KeyboardFocusCard`. KEY BINDINGS
+    /// shows its card only while a key is selected; LIGHTING always shows its
+    /// card. Neither tab has a PageHeader or a KEYBOARD section label.
+    #[test]
+    fn k95_pages_share_the_keyboard_top_shell() {
+        let slint = include_str!("../ui/app.slint");
+        let k95 = slint
+            .split("if root.is-k95 : VerticalBox {")
+            .nth(1)
+            .and_then(|rest| rest.split("if !root.has-selection : Panel {").next())
+            .expect("app.slint declares the K95 page block");
+
+        // The layout contract has explicit lengths.
+        for declaration in [
+            "out property <length> card-max-width: 860px;",
+            "out property <length> card-padding: 20px;",
+            "out property <length> card-gap: 16px;",
+            "out property <length> board-max-width: 740px;",
+            "out property <length> board-height: 300px;",
+        ] {
+            assert!(
+                slint.contains(declaration),
+                "KeyboardLayout is missing {declaration}"
+            );
+        }
+
+        // The shared derived widths: the page frame, the capped card, the card
+        // inner width and the capped board.
+        for declaration in [
+            "out property <length> keyboard-content-width: max(",
+            "out property <length> keyboard-card-width: min(",
+            "root.keyboard-card-width - KeyboardLayout.card-padding * 2,",
+            "out property <length> keyboard-board-width: min(",
+        ] {
+            assert!(
+                slint.contains(declaration),
+                "AppWindow is missing the keyboard derivation {declaration}"
+            );
+        }
+
+        // Both tabs draw the same component, and each one settings card.
+        assert_eq!(
+            k95.matches("K95Keyboard {").count(),
+            2,
+            "KEY BINDINGS and LIGHTING must both reuse the shared K95Keyboard"
+        );
+        assert_eq!(
+            k95.matches("KeyboardFocusCard {").count(),
+            2,
+            "each K95 tab must have exactly one keyboard settings card"
+        );
+        assert_eq!(
+            k95.matches("PageHeader {").count(),
+            0,
+            "the K95 pages must not carry a PageHeader"
+        );
+        assert!(
+            !k95.contains("SectionLabel { label: \"KEYBOARD\"; }"),
+            "the old KEYBOARD section-label wrapper must be gone"
+        );
+
+        // The keyboard is painted outside the settings card on each tab: the
+        // shared component appears before the card, and the card's opening is
+        // guarded by `inspector-open` only on KEY BINDINGS.
+        for page in [
+            "if root.k95-page == 0 : VerticalBox {",
+            "if root.k95-page == 1 : VerticalBox {",
+        ] {
+            let at = k95.find(page).unwrap_or_else(|| panic!("missing {page}"));
+            let rest = &k95[at..];
+            let page_end = rest.find("if root.k95-page ==").filter(|end| *end > 0);
+            let body = page_end.map_or(rest, |end| &rest[..end]);
+            let keyboard_at = body
+                .find("K95Keyboard {")
+                .unwrap_or_else(|| panic!("{page} must draw the keyboard"));
+            let card_at = body
+                .find("KeyboardFocusCard {")
+                .unwrap_or_else(|| panic!("{page} must have a settings card"));
+            assert!(
+                keyboard_at < card_at,
+                "{page} must put the keyboard above the settings card"
+            );
+            // The keyboard block sits in the page layout, never inside the
+            // Panel-derived card.
+            let keyboard = &body[keyboard_at..card_at];
+            assert!(
+                !keyboard.contains("Panel {") && !keyboard.contains("KeyboardFocusCard {"),
+                "{page} must not wrap the keyboard in a card"
+            );
+        }
+
+        // KEY BINDINGS: card only with a selection; the instruction is exactly
+        // the owner's line. LIGHTING: card always shown, static preview and its
+        // own instruction.
+        let key_page = k95
+            .split("if root.k95-page == 0 : VerticalBox {")
+            .nth(1)
+            .and_then(|rest| rest.split("if root.k95-page == 1 : VerticalBox {").next())
+            .expect("the KEY BINDINGS page body");
+        assert!(
+            key_page.contains("if root.inspector-open : KeyboardFocusCard {"),
+            "the KEY BINDINGS card must only exist while a key is selected"
+        );
+        assert!(
+            key_page.contains("text: \"Select a key to modify.\";"),
+            "the KEY BINDINGS instruction line is missing"
+        );
+        assert!(
+            key_page.contains("height: 42px;"),
+            "the bind result must keep its fixed-height row inside the card"
+        );
+        // The bind-result band is now inside the card: its fixed-height
+        // Rectangle must not be a second `if root.inspector-open` sibling.
+        assert_eq!(
+            key_page.matches("if root.inspector-open :").count(),
+            1,
+            "the bind result must not add a second inspector-open layout band"
+        );
+
+        let lighting_page = k95
+            .split("if root.k95-page == 1 : VerticalBox {")
+            .nth(1)
+            .expect("the LIGHTING page body");
+        assert!(
+            lighting_page.contains("interactive: false;"),
+            "the LIGHTING keyboard must be a static preview"
+        );
+        assert!(
+            lighting_page.contains("text: \"Choose a colour for the keyboard, then apply it.\";"),
+            "the LIGHTING instruction line is missing"
+        );
+        assert!(
+            lighting_page.contains("KeyboardFocusCard {"),
+            "the LIGHTING page must use the shared settings card"
+        );
+
+        // The 1180 and 980 arithmetic: the page content width is the frame
+        // width, the card caps at 860 and the board at 740, so neither clips.
+        let sidebar = 300;
+        let page_left = 16;
+        let page_right = 32;
+        let at_default = 1180 - sidebar - page_left - page_right;
+        let at_minimum = 980 - sidebar - page_left - page_right;
+        assert_eq!(at_default, 832, "1180 leaves 832px of page content");
+        assert_eq!(at_minimum, 632, "980 leaves 632px of page content");
+        assert!(
+            at_default <= 860 && at_minimum <= 860,
+            "the card cap is safe"
+        );
+        assert!(at_default >= 740, "the board is full size at 1180");
+        assert!(at_minimum < 740, "the board must scale at the 980 floor");
+        assert!(at_minimum > 0, "the board never clips at the 980 floor");
     }
 
     /// Presentation contract for the design pass. `Theme` must stay the

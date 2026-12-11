@@ -1,9 +1,12 @@
-//! Offscreen render smoke for the layout-5 Sensei focus shell.
+//! Offscreen render smoke for the layout-5 page shells.
 //!
 //! This module is deliberately ignored: it never opens a window, a HID device
 //! or an `AppState`. It installs a `MinimalSoftwareWindow` as the Slint
-//! platform, builds the real `AppWindow`, fills it with representative Sensei
-//! state and paints pages 0, 1 and 2 at 1180x912 into `target/ui-render/`.
+//! platform, builds the real `AppWindow`, fills it with representative state
+//! and paints the three Sensei pages and both K95 tabs at 1180x912 into
+//! `target/ui-render/`. The K95 captures prove the keyboard sits outside the
+//! settings card on both tabs, that LIGHTING draws the same keyboard, and that
+//! only KEY BINDINGS opens a card (with a selected key).
 //!
 //! Run it explicitly (the `set_platform` call is process-global, so the test
 //! binary must not run it beside another Slint test):
@@ -12,13 +15,15 @@
 //! cargo test -p configurator --locked render_sensei_pages -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! The PPMs are build artifacts and are not committed.
+//! The PPMs/PNGs are build artifacts and are not committed; each PNG is
+//! converted from its PPM with `sips` and its dimensions are printed.
 
 use crate::{AppWindow, DeviceEntry};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 
 const W: usize = 1180;
@@ -113,6 +118,107 @@ fn fill_sensei_state(ui: &AppWindow) {
     ui.set_selected_index(0);
 }
 
+/// Representative keyboard state for the K95 layout-5 shell: the keyboard is
+/// the selected device, the second rail row is active, G1 is selected with the
+/// binding card open (the state a click leaves behind), and the lighting tab
+/// has a staged colour with software lighting active.
+fn fill_k95_state(ui: &AppWindow) {
+    ui.set_is_sensei(false);
+    ui.set_is_k95(true);
+    ui.set_has_selection(true);
+    ui.set_device_title("Corsair K95 RGB Platinum".into());
+    ui.set_status("Keyboard ready.".into());
+
+    // KEY BINDINGS: G1 from the G-key column is the representative selection,
+    // so the screenshot exercises the highlighted hit box and the inspector.
+    ui.set_selected_key_label("G1".into());
+    ui.set_selected_key_usage(0);
+    ui.set_selected_key_g(1);
+    ui.set_binding_current("Numpad *".into());
+    ui.set_bind_result("Bound G1 to Numpad *.".into());
+    ui.set_inspector_open(true);
+    ui.set_capture_active(false);
+    ui.set_g_remap_state(1);
+
+    // LIGHTING: a staged colour, software lighting active, keyboard target.
+    ui.set_kb_red(64);
+    ui.set_kb_green(196);
+    ui.set_kb_blue(255);
+    ui.set_k95_lighting_active(true);
+    ui.set_palette_target(3);
+
+    ui.set_profile_name("K95 Shell".into());
+    ui.set_last_applied("Staged keyboard colour applied.".into());
+    ui.set_colour_claim(3);
+
+    // Two devices so the rail shows a real selection; the second row is the
+    // keyboard being rendered.
+    let devices = vec![
+        DeviceEntry {
+            name: "Sensei 310".into(),
+            detail: "USB 0x04 · connected".into(),
+            ready: true,
+            mouse: true,
+        },
+        DeviceEntry {
+            name: "Corsair K95 RGB Platinum".into(),
+            detail: "USB 0x03 · connected".into(),
+            ready: true,
+            mouse: false,
+        },
+    ];
+    ui.set_devices(ModelRc::from(Rc::new(VecModel::from(devices))));
+    ui.set_selected_index(1);
+}
+
+/// Ask `sips` for the converted PNG's pixel dimensions.
+fn png_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let output = Command::new("sips")
+        .args(["-g", "pixelWidth", "-g", "pixelHeight"])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut width = None;
+    let mut height = None;
+    for line in text.lines() {
+        if let Some(value) = line.trim().strip_prefix("pixelWidth:") {
+            width = value.trim().parse().ok();
+        }
+        if let Some(value) = line.trim().strip_prefix("pixelHeight:") {
+            height = value.trim().parse().ok();
+        }
+    }
+    Some((width?, height?))
+}
+
+/// Convert one PPM to PNG with the macOS `sips` tool and report the result.
+fn convert_with_sips(ppm: &Path, png: &Path) {
+    let output = Command::new("sips")
+        .args(["-s", "format", "png"])
+        .arg(ppm)
+        .arg("--out")
+        .arg(png)
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let dimensions = png_dimensions(png)
+                .map(|(w, h)| format!("{w}x{h}"))
+                .unwrap_or_else(|| format!("{W}x{H}"));
+            println!("rendered {} ({dimensions})", png.display());
+        }
+        Ok(output) => eprintln!(
+            "sips could not convert {}: {}",
+            ppm.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => eprintln!("sips unavailable for {}: {error}", ppm.display()),
+    }
+}
+
 /// Write one binary P6 PPM, the same capture format the layout lab uses.
 fn write_ppm(path: &PathBuf, buffer: &[Rgb8Pixel]) {
     let mut ppm = format!("P6\n{W} {H}\n255\n").into_bytes();
@@ -166,5 +272,33 @@ fn render_sensei_pages() {
         let path = dir.join(format!("sensei-page-{page}.ppm"));
         write_ppm(&path, &buffer);
         println!("rendered {} ({W}x{H})", path.display());
+    }
+
+    // ── K95 layout-5 pages: keyboard on the page, one settings card ──────
+    fill_k95_state(&ui);
+    for page in 0..2 {
+        ui.set_k95_page(page);
+        window.set_size(PhysicalSize::new(W as u32, H as u32));
+        window.request_redraw();
+
+        let mut buffer = vec![Rgb8Pixel::default(); W * H];
+        let painted = window.draw_if_needed(|renderer| {
+            renderer.render(buffer.as_mut_slice(), W);
+        });
+        assert!(painted, "K95 page {page} did not paint");
+
+        // A painted page must contain more than the flat window background.
+        let first = buffer[0];
+        assert!(
+            buffer
+                .iter()
+                .any(|pixel| pixel.r != first.r || pixel.g != first.g || pixel.b != first.b),
+            "K95 page {page} painted only one colour"
+        );
+
+        let path = dir.join(format!("kbd-page-{page}.ppm"));
+        write_ppm(&path, &buffer);
+        println!("rendered {} ({W}x{H})", path.display());
+        convert_with_sips(&path, &dir.join(format!("kbd-page-{page}.png")));
     }
 }

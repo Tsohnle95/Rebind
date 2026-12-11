@@ -154,6 +154,28 @@ export global SenseiLayout {
     out property <length> split-width: 1168px;
 }
 
+// One geometry contract for the two K95 pages (layout 5). The keyboard is the
+// page's opening act on the page background; the settings card follows it.
+// The artwork keeps its authored 740x300 coordinate space and only ever scales
+// down, so no key is clipped at the 980px window floor. All values are lengths
+// and no page re-types one.
+export global KeyboardLayout {
+    // The settings card is the same one centered surface language as the mouse
+    // focus card, capped at the same 860px so the working area stays readable.
+    out property <length> card-max-width: 860px;
+    out property <length> card-padding: 20px;
+    // The vertical rhythm between the card's blocks (and between the page's
+    // top-level pieces).
+    out property <length> card-gap: 16px;
+    // The authored keyboard art and its hit-box coordinate space. The rendered
+    // board width is min(page content width, board-max-width).
+    out property <length> board-max-width: 740px;
+    out property <length> board-height: 300px;
+    // The keyboard -> instruction gap is tighter than the card rhythm: the
+    // instruction belongs to the keyboard, not to the card.
+    out property <length> instruction-gap: 12px;
+}
+
 // Every card in the app is a Panel: a neutral card surface, one 1px hairline,
 // and a single 1px top glint inset by the corner radius (C01's surface
 // language). No accent border, no tick, no rail: the content defines the card.
@@ -183,6 +205,16 @@ component Hairline inherits Rectangle {
 // `sensei-card-width` and its height from the content that goes inside it, so
 // the card is never a fixed rectangle and never grows past the focus width.
 component SenseiFocusCard inherits Panel {
+    clip: true;
+}
+
+// The layout-5 keyboard settings card: the one centered Panel surface below
+// the keyboard. It deliberately shares Panel's surface/hairline language but is
+// a separate component from SenseiFocusCard, so the two page agents can rewrite
+// the keyboard card's insides without touching the mouse focus shell. The page
+// sets its width from AppWindow's `keyboard-card-width`; its height is derived
+// from the content, so it is never a fixed rectangle.
+component KeyboardFocusCard inherits Panel {
     clip: true;
 }
 
@@ -1935,6 +1967,62 @@ struct KeyHit {
     h: length,
 }
 
+// The K95 top plate: one shared artwork component for both keyboard tabs. It is
+// authored in a fixed 740x300 coordinate space, renders at the width its page
+// gives it and multiplies every key hit box by the same ratio, so the artwork
+// and the hit targets can never disagree.
+//
+// `interactive` is true only on KEY BINDINGS. LIGHTING draws the exact same
+// picture as a static preview: no hit targets are created and no key is
+// highlighted. The component owns no selection state; a click reports the
+// authored usage/g/label and the page feeds the resulting selection back in, so
+// there is still exactly one writer for `selected-key-*`.
+component K95Keyboard inherits Rectangle {
+    in property <bool> interactive: false;
+    in property <int> selected-usage: -1;
+    in property <int> selected-g: -1;
+    in property <[KeyHit]> keys;
+    callback key-pressed(int, int, string);
+
+    min-width: 0px;
+    height: self.width * (KeyboardLayout.board-height / KeyboardLayout.board-max-width);
+    property <float> key-scale: self.width / KeyboardLayout.board-max-width;
+
+    Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("keyboard/corsair-k95-top.png");
+        image-fit: fill;
+        image-rendering: smooth;
+    }
+    // Only the key-bindings tab gets hit targets. The wrapper keeps the
+    // repeated key boxes out of the static preview entirely.
+    if root.interactive : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+
+        for key in root.keys : Rectangle {
+            x: key.x * root.key-scale;
+            y: key.y * root.key-scale;
+            width: key.w * root.key-scale;
+            height: key.h * root.key-scale;
+            border-radius: 4px * root.key-scale;
+            background: (root.selected-usage == key.usage && root.selected-g == key.g) ? Theme.violet-soft : (key-hit.has-hover ? #ffffff10 : transparent);
+            border-width: (root.selected-usage == key.usage && root.selected-g == key.g) ? 1px : 0px;
+            border-color: Theme.violet;
+            key-hit := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.key-pressed(key.usage, key.g, key.label); }
+            }
+        }
+    }
+}
+
 struct MousePart {
     id: int,
     label: string,
@@ -2888,6 +2976,32 @@ export component AppWindow inherits Window {
     out property <length> sensei-card-inner-width: max(
         root.sensei-card-width - SenseiLayout.card-padding * 2,
         0px
+    );
+    // The K95 pages' usable width: the same one page frame the mouse pages use
+    // (the ScrollView viewport minus the left inset and the doubled right
+    // inset), so the keyboard and its card land inside the same margins.
+    out property <length> keyboard-content-width: max(
+        page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,
+        0px
+    );
+    // The keyboard settings card: never wider than the keyboard focus max,
+    // centered in the page content rect by the page layout.
+    out property <length> keyboard-card-width: min(
+        root.keyboard-content-width,
+        KeyboardLayout.card-max-width
+    );
+    // What the page content actually fits inside the card: the card minus its
+    // two paddings, derived here so no page re-types the inset.
+    out property <length> keyboard-card-inner-width: max(
+        root.keyboard-card-width - KeyboardLayout.card-padding * 2,
+        0px
+    );
+    // The keyboard artwork's rendered width. The 740x300 art is authored once;
+    // this is the only width a page gives it, and the component derives its
+    // height and hit-box scale from it.
+    out property <length> keyboard-board-width: min(
+        root.keyboard-content-width,
+        KeyboardLayout.board-max-width
     );
     in-out property <string> selected-key-label: "A";
     in-out property <int> selected-key-usage: 4;
@@ -4313,85 +4427,65 @@ export component AppWindow inherits Window {
                         }
                         if root.k95-page == 0 : VerticalBox {
                             padding: 0px;
-                            spacing: 16px;
+                            spacing: KeyboardLayout.card-gap;
                             alignment: start;
-                            // Page purpose first: the header names the page and
-                            // carries the guidance, so the kicker/title/
-                            // description rhythm is PageHeader's, not a local
-                            // one-off stack. The page's 16px block spacing then
-                            // separates the description from the section label.
-                            PageHeader {
-                                kicker: "K95 RGB PLATINUM";
-                                title: "Key bindings";
-                                description: "Click a key on the keyboard, then press SET NEW KEYBIND and press the key it should send.";
-                                state-label: root.busy ? "WORKING" : "CONNECTED";
-                                state-ok: !root.busy;
-                            }
-                            SectionLabel { label: "KEYBOARD"; }
-                            Rectangle {
-                                background: transparent;
-                                vertical-stretch: 0;
-                                VerticalBox {
-                                    padding: 0px;
-                                    spacing: 6px;
-                                    // The diagram is authored in a fixed
-                                    // 740x300 coordinate space but scales down
-                                    // to the page width, so no right-hand key is
-                                    // clipped and the page never scrolls
-                                    // sideways. Key hit boxes multiply by the
-                                    // same scale as the artwork.
-                                    keyboard-board := Rectangle {
-                                        min-width: 0px;
-                                        max-width: 740px;
-                                        height: self.width * (300.0 / 740.0);
-                                        property <float> key-scale: self.width / 740px;
-                                        Image {
-                                            x: 0;
-                                            y: 0;
-                                            width: parent.width;
-                                            height: parent.height;
-                                            source: @image-url("keyboard/corsair-k95-top.png");
-                                            image-fit: fill;
-                                            image-rendering: smooth;
-                                        }
-                                        for key in root.key-hits : Rectangle {
-                                            x: key.x * keyboard-board.key-scale;
-                                            y: key.y * keyboard-board.key-scale;
-                                            width: key.w * keyboard-board.key-scale;
-                                            height: key.h * keyboard-board.key-scale;
-                                            border-radius: 4px * keyboard-board.key-scale;
-                                            background: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? Theme.violet-soft : (key-hit.has-hover ? #ffffff10 : transparent);
-                                            border-width: (root.selected-key-usage == key.usage && root.selected-key-g == key.g) ? 1px : 0px;
-                                            border-color: Theme.violet;
-                                            key-hit := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => {
-                                                    if root.capture-active {
-                                                        root.bind-target(key.usage, key.g);
-                                                    } else {
-                                                        root.bind-result = "";
-                                                        root.selected-key-label = key.label;
-                                                        root.selected-key-usage = key.usage;
-                                                        root.selected-key-g = key.g;
-                                                        root.remap-source = key.usage;
-                                                        root.remap-source-label = key.label;
-                                                        root.refresh-binding(key.usage, key.g);
-                                                        root.inspector-open = true;
-                                                    }
-                                                }
-                                            }
+                            // Centering is the layout's job: the keyboard and
+                            // the one settings card share the page's center
+                            // line without a second, manually-sized rail.
+                            cross-axis-alignment: center;
+                            // Keyboard first: the artwork sits on the page
+                            // background, outside any card, at its normal size
+                            // and centered. It is the same shared K95Keyboard
+                            // the LIGHTING tab draws.
+                            VerticalBox {
+                                padding: 0px;
+                                spacing: KeyboardLayout.instruction-gap;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                K95Keyboard {
+                                    width: root.keyboard-board-width;
+                                    interactive: true;
+                                    selected-usage: root.selected-key-usage;
+                                    selected-g: root.selected-key-g;
+                                    keys: root.key-hits;
+                                    key-pressed(usage, g, label) => {
+                                        if root.capture-active {
+                                            root.bind-target(usage, g);
+                                        } else {
+                                            root.bind-result = "";
+                                            root.selected-key-label = label;
+                                            root.selected-key-usage = usage;
+                                            root.selected-key-g = g;
+                                            root.remap-source = usage;
+                                            root.remap-source-label = label;
+                                            root.refresh-binding(usage, g);
+                                            root.inspector-open = true;
                                         }
                                     }
-                                    Text { text: "Click a key on the board to inspect or rebind it."; color: Theme.muted; font-size: 10px; }
+                                }
+                                Text {
+                                    text: "Select a key to modify.";
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
                             }
-                            // Selected key, then its current binding, then the
-                            // primary action: the card reads in the order the
-                            // user works.
-                            if root.inspector-open : Panel {
-                                VerticalBox {
-                                    padding: 14px;
-                                    spacing: 10px;
+                            // One settings card under the instruction. It is
+                            // shown only while a key is selected; opening or
+                            // closing it never moves the keyboard above, and
+                            // the bind result keeps its own fixed-height row
+                            // inside the card. The card is a plain layout
+                            // child, so its height is always the content's.
+                            if root.inspector-open : KeyboardFocusCard {
+                                width: root.keyboard-card-width;
+                                binding-card := VerticalBox {
+                                    padding: KeyboardLayout.card-padding;
+                                    spacing: KeyboardLayout.card-gap;
+                                    alignment: start;
+                                    // Selected key, then its current binding,
+                                    // then the primary action: the card reads
+                                    // in the order the user works.
                                     HorizontalBox {
                                         spacing: 8px;
                                         SectionLabel { label: "KEY BINDING"; }
@@ -4469,127 +4563,160 @@ export component AppWindow inherits Window {
                                             wrap: word-wrap;
                                         }
                                     }
-                                }
-                            }
-                            // The bind result lives in a reserved, fixed-height
-                            // region so the keyboard diagram above never moves.
-                            // A02: a lime dot and the message between hairlines;
-                            // no box, no fill, no pill.
-                            if root.inspector-open : Rectangle {
-                                height: 42px;
-                                clip: true;
-                                Rectangle {
-                                    visible: root.bind-result != "";
-                                    y: 6px;
-                                    height: 1px;
-                                    background: Theme.border-soft;
-                                }
-                                Rectangle {
-                                    visible: root.bind-result != "";
-                                    y: parent.height - 7px;
-                                    height: 1px;
-                                    background: Theme.border-soft;
-                                }
-                                Rectangle {
-                                    visible: root.bind-result != "";
-                                    x: 14px;
-                                    y: 18px;
-                                    width: 6px;
-                                    height: 6px;
-                                    border-radius: 3px;
-                                    background: Theme.lime;
-                                }
-                                Text {
-                                    visible: root.bind-result != "";
-                                    x: 28px;
-                                    width: max(parent.width - 42px, 0px);
-                                    height: parent.height;
-                                    text: root.bind-result;
-                                    color: Theme.lime;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: left;
-                                    overflow: elide;
+                                    // The bind result is part of the card, not a
+                                    // separate band: it keeps a reserved fixed
+                                    // height so the keyboard above never moves
+                                    // when it appears. A02: a lime dot and the
+                                    // message between hairlines; no box, no
+                                    // fill, no pill.
+                                    Rectangle {
+                                        height: 42px;
+                                        clip: true;
+                                        Rectangle {
+                                            visible: root.bind-result != "";
+                                            y: 6px;
+                                            height: 1px;
+                                            background: Theme.border-soft;
+                                        }
+                                        Rectangle {
+                                            visible: root.bind-result != "";
+                                            y: parent.height - 7px;
+                                            height: 1px;
+                                            background: Theme.border-soft;
+                                        }
+                                        Rectangle {
+                                            visible: root.bind-result != "";
+                                            x: 14px;
+                                            y: 18px;
+                                            width: 6px;
+                                            height: 6px;
+                                            border-radius: 3px;
+                                            background: Theme.lime;
+                                        }
+                                        Text {
+                                            visible: root.bind-result != "";
+                                            x: 28px;
+                                            width: max(parent.width - 42px, 0px);
+                                            height: parent.height;
+                                            text: root.bind-result;
+                                            color: Theme.lime;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            horizontal-alignment: left;
+                                            overflow: elide;
+                                        }
+                                    }
                                 }
                             }
                         }
                         if root.k95-page == 1 : VerticalBox {
                             padding: 0px;
-                            spacing: 16px;
+                            spacing: KeyboardLayout.card-gap;
                             alignment: start;
-                            PageHeader {
-                                kicker: "K95 RGB PLATINUM";
-                                title: "Lighting";
-                                state-label: root.busy ? "WORKING" : "CONNECTED";
-                                state-ok: !root.busy;
-                            }
-                            HorizontalBox {
+                            cross-axis-alignment: center;
+                            // The same keyboard as KEY BINDINGS: artwork first,
+                            // on the page background. LIGHTING is a static
+                            // preview, so the shared component creates no key
+                            // hit targets and no selection.
+                            VerticalBox {
                                 padding: 0px;
-                                spacing: 16px;
-                                ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } open-picker => { root.open-picker(3); } }
-                                Panel {
-                                    width: 240px;
-                                    VerticalBox {
-                                        padding: 16px;
-                                        spacing: 10px;
-                                        SectionLabel { label: "QUICK PALETTE"; }
-                                        HorizontalBox {
-                                            spacing: 8px;
-                                            Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
-                                            Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; root.edit-changed(); } }
-                                            Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; root.edit-changed(); } }
-                                            Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; root.edit-changed(); } }
-                                            Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
-                                        }
-                                        Rectangle { height: 1px; background: Theme.border-soft; }
-                                        SavedPalette {
-                                            saved-colors: root.saved-colors;
-                                            pick(c) => { root.pick-saved-color(c, 3); }
-                                            save => { root.save-saved-color(3); }
-                                            forget(c) => { root.forget-saved-color(c); }
-                                        }
-                                        HorizontalBox {
-                                            height: 14px;
-                                            spacing: 6px;
-                                            alignment: start;
-                                            if root.k95-lighting-active : Rectangle {
-                                                width: 6px;
-                                                height: 6px;
-                                                border-radius: 3px;
-                                                background: Theme.lime;
-                                            }
-                                            Text {
-                                                text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
-                                                color: root.k95-lighting-active ? Theme.lime : Theme.dim;
-                                                font-size: 10px;
-                                                min-width: 150px;
-                                                min-height: 12px;
-                                                overflow: elide;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        GameButton {
-                                            label: "EXIT SOFTWARE LIGHTING";
-                                            ghost: true;
-                                            btn-width: 200px;
-                                            enabled: !root.busy;
-                                            clicked => { root.stop-k95-lighting(); }
-                                        }
-                                    }
+                                spacing: KeyboardLayout.instruction-gap;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                K95Keyboard {
+                                    width: root.keyboard-board-width;
+                                    interactive: false;
+                                    selected-usage: -1;
+                                    selected-g: -1;
+                                    keys: root.key-hits;
+                                }
+                                Text {
+                                    text: "Choose a colour for the keyboard, then apply it.";
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
                             }
-                            Text {
-                                text: "Software lighting disappears when the app quits normally: quit sends the exit sequence. Onboard save is not offered on this model. If the app is killed or the exit write fails, the keyboard can stay in software lighting - replug it or run `periferal k95-leave --yes`.";
-                                color: Theme.dim;
-                                font-size: 10px;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: "Diagnostic: set PERIFERAL_K95_DEBUG=1 before launching to log every key identity.";
-                                color: Theme.dim;
-                                font-size: 10px;
-                                wrap: word-wrap;
+                            // The lighting controls are always shown, inside the
+                            // one centered settings card under the instruction.
+                            KeyboardFocusCard {
+                                width: root.keyboard-card-width;
+                                k95-lighting-card := VerticalBox {
+                                    padding: KeyboardLayout.card-padding;
+                                    spacing: KeyboardLayout.card-gap;
+                                    alignment: start;
+                                    HorizontalBox {
+                                        padding: 0px;
+                                        spacing: 16px;
+                                        ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } open-picker => { root.open-picker(3); } }
+                                        Panel {
+                                            width: 240px;
+                                            VerticalBox {
+                                                padding: 16px;
+                                                spacing: 10px;
+                                                SectionLabel { label: "QUICK PALETTE"; }
+                                                HorizontalBox {
+                                                    spacing: 8px;
+                                                    Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
+                                                    Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; root.edit-changed(); } }
+                                                    Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; root.edit-changed(); } }
+                                                    Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; root.edit-changed(); } }
+                                                    Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
+                                                }
+                                                Rectangle { height: 1px; background: Theme.border-soft; }
+                                                SavedPalette {
+                                                    saved-colors: root.saved-colors;
+                                                    pick(c) => { root.pick-saved-color(c, 3); }
+                                                    save => { root.save-saved-color(3); }
+                                                    forget(c) => { root.forget-saved-color(c); }
+                                                }
+                                                HorizontalBox {
+                                                    height: 14px;
+                                                    spacing: 6px;
+                                                    alignment: start;
+                                                    if root.k95-lighting-active : Rectangle {
+                                                        width: 6px;
+                                                        height: 6px;
+                                                        border-radius: 3px;
+                                                        background: Theme.lime;
+                                                    }
+                                                    Text {
+                                                        text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
+                                                        color: root.k95-lighting-active ? Theme.lime : Theme.dim;
+                                                        font-size: 10px;
+                                                        min-width: 150px;
+                                                        min-height: 12px;
+                                                        overflow: elide;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                GameButton {
+                                                    label: "EXIT SOFTWARE LIGHTING";
+                                                    ghost: true;
+                                                    btn-width: 200px;
+                                                    enabled: !root.busy;
+                                                    clicked => { root.stop-k95-lighting(); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        width: root.keyboard-card-inner-width;
+                                        text: "Software lighting disappears when the app quits normally: quit sends the exit sequence. Onboard save is not offered on this model. If the app is killed or the exit write fails, the keyboard can stay in software lighting - replug it or run `periferal k95-leave --yes`.";
+                                        color: Theme.dim;
+                                        font-size: 10px;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        width: root.keyboard-card-inner-width;
+                                        text: "Diagnostic: set PERIFERAL_K95_DEBUG=1 before launching to log every key identity.";
+                                        color: Theme.dim;
+                                        font-size: 10px;
+                                        wrap: word-wrap;
+                                    }
+                                }
                             }
                         }
                     }
