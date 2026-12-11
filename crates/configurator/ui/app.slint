@@ -3458,6 +3458,9 @@ export component AppWindow inherits Window {
     // enabled only while that name has a stored profile.
     callback delete-loaded-profile();
     callback stop-k95-lighting();
+    // Leaving the LIGHTING tab is itself the exit action; this does not count
+    // as a deliberate user stop of G-key output.
+    callback leave-k95-lighting();
     callback bind-key();
     callback reset-host-mappings();
     callback begin-capture();
@@ -4619,7 +4622,16 @@ export component AppWindow inherits Window {
                             spacing: 6px;
                             alignment: start;
                             TabWell {
-                                TabButton { label: "KEY BINDINGS"; active: root.k95-page == 0; clicked => { root.k95-page = 0; } }
+                                TabButton {
+                                    label: "KEY BINDINGS";
+                                    active: root.k95-page == 0;
+                                    clicked => {
+                                        if root.k95-page == 1 && root.k95-lighting-active {
+                                            root.leave-k95-lighting();
+                                        }
+                                        root.k95-page = 0;
+                                    }
+                                }
                                 TabButton { label: "LIGHTING"; active: root.k95-page == 1; clicked => { root.cancel-capture(); root.k95-page = 1; } }
                             }
                         }
@@ -4887,21 +4899,6 @@ export component AppWindow inherits Window {
                                         spacing: 12px;
                                         alignment: start;
                                         cross-axis-alignment: center;
-                                        if root.k95-lighting-active : GameButton {
-                                            label: "EXIT SOFTWARE LIGHTING";
-                                            ghost: true;
-                                            btn-width: 200px;
-                                            enabled: !root.busy;
-                                            clicked => { root.stop-k95-lighting(); }
-                                        }
-                                        Text {
-                                            text: "Quitting sends the exit sequence; a killed app can need `periferal k95-leave --yes`.";
-                                            color: Theme.dim;
-                                            font-size: 10px;
-                                            horizontal-stretch: 1;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
                                     }
                                 }
                             }

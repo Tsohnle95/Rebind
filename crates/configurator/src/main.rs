@@ -4296,7 +4296,18 @@ fn install_callbacks(
         // The acknowledgement belongs to one device and one deliberate save.
         ui.set_save_ack(false);
         let mut state = select_state.lock().unwrap();
+        let old_model = state.selected_model();
+        let old_lighting = state.k95_active;
         let kept_edits = state.select_device_index(usize::try_from(index).ok());
+        let left_k95_lighting = old_model == Some(Model::K95Platinum)
+            && state.selected_model() != Some(Model::K95Platinum)
+            && old_lighting;
+        drop(state);
+        if left_k95_lighting {
+            let _ = select_tx.try_send(Command::K95Stop);
+            select_counter.fetch_add(1, Ordering::Relaxed);
+        }
+        let state = select_state.lock().unwrap();
         let status = if kept_edits {
             format!(
                 "{} is already selected; your unsaved colour changes were kept. Press APPLY to \
@@ -5789,6 +5800,28 @@ fn install_callbacks(
         ui.set_status(format!("G{g} macro saved; activating...").into());
         flash_saved_toast(&ui, &save_macro_toast);
         ui.invoke_restart_remap();
+    });
+
+    // Leaving the LIGHTING tab ends the host-owned lighting session. Unlike
+    // the explicit Stop control, this does not set `remap_stopped_by_user`, so
+    // a bound G-key remap may return on its own once the exit is done.
+    let leave_ui = ui.as_weak();
+    let leave_state = Arc::clone(state);
+    let leave_tx = commands.clone();
+    let leave_counter = Arc::clone(worker_commands);
+    ui.on_leave_k95_lighting(move || match leave_tx.try_send(Command::K95Stop) {
+        Ok(()) => {
+            leave_counter.fetch_add(1, Ordering::Relaxed);
+            leave_state.lock().unwrap().busy = true;
+            if let Some(ui) = leave_ui.upgrade() {
+                ui.set_status("Leaving lighting; restoring onboard lighting.".into());
+            }
+        }
+        Err(error) => {
+            if let Some(ui) = leave_ui.upgrade() {
+                ui.set_status(format!("Could not queue the lighting exit: {error}").into());
+            }
+        }
     });
 
     let stop_ui = ui.as_weak();
@@ -8999,16 +9032,14 @@ mod tests {
             );
         }
         assert!(
-            lighting_card.contains("if root.k95-lighting-active : GameButton {")
-                && lighting_card.contains("label: \"EXIT SOFTWARE LIGHTING\";")
-                && lighting_card.contains("clicked => { root.stop-k95-lighting(); }"),
-            "EXIT SOFTWARE LIGHTING must be the only action and gated by k95-lighting-active"
+            !lighting_card.contains("EXIT SOFTWARE LIGHTING")
+                && !lighting_card.contains("killed app can need"),
+            "the lighting card must not keep a redundant exit control or recovery paragraph"
         );
         assert!(
-            lighting_card.contains(
-                "text: \"Quitting sends the exit sequence; a killed app can need `periferal k95-leave --yes`.\";"
-            ),
-            "the single short safety line is missing"
+            slint.contains("root.leave-k95-lighting();")
+                && slint.contains("if root.k95-page == 1 && root.k95-lighting-active {"),
+            "leaving the LIGHTING tab must be the exit action"
         );
 
         // The 1180 and 980 arithmetic: the page content width is the frame
