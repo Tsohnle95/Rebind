@@ -27,68 +27,68 @@ export global Theme {
     // Surfaces, dark to light: page < card < raised < hover, with one well
     // below the card for recessed inputs and readouts.
     out property <color> bg: #05070a;
-    out property <color> bg-2: #090c11;
-    out property <color> panel: #0e131a;
-    out property <color> panel-2: #131a22;
-    out property <color> panel-3: #1a222c;
-    out property <color> well: #04060a;
+    out property <color> bg-2: #070b0f;
+    out property <color> panel: #0a1015;
+    out property <color> panel-2: #0e161c;
+    out property <color> panel-3: #142028;
+    out property <color> well: #04080a;
 
     // One border family: soft seams, standard hairlines, hot edges for hover.
-    out property <color> border-soft: #121820;
-    out property <color> border: #1c242e;
-    out property <color> border-hot: #2c3542;
+    out property <color> border-soft: #101a20;
+    out property <color> border: #1b2a33;
+    out property <color> border-hot: #2b3d47;
     out property <color> hairline: #ffffff0d;
 
     // Text tiers, strongest to faintest.
-    out property <color> text: #eff2f6;
-    out property <color> muted: #99a3b0;
+    out property <color> text: #eaf2f3;
+    out property <color> muted: #93a3a9;
     // `dim` keeps the previous palette's contrast for 9-10px hint text; the
     // new `faint` tier is only for disabled and non-essential marks.
-    out property <color> dim: #78808c;
-    out property <color> faint: #4a5460;
+    out property <color> dim: #72858c;
+    out property <color> faint: #46575e;
 
     // ── exactly three accents ─────────────────────────────────────────────
     // ice: the neutral/base accent. Selected surfaces, input focus rings and
     // data readouts. Never a decorative border around a card.
-    out property <color> ice: #4fd8ff;
-    out property <color> ice-soft: #4fd8ff14;
-    out property <color> ice-line: #4fd8ff66;
+    out property <color> ice: #22d3ee;
+    out property <color> ice-soft: #22d3ee14;
+    out property <color> ice-line: #22d3ee66;
     // violet: the interactive accent. Primary fill, hover rims, active cells,
     // selected rows and action text.
-    out property <color> violet: #a78bfa;
-    out property <color> violet-text: #cbc3ff;
-    out property <color> violet-soft: #a78bfa14;
-    out property <color> violet-line: #a78bfa66;
-    out property <color> violet-ink: #0d0a18;
+    out property <color> violet: #b8ff3d;
+    out property <color> violet-text: #d8ff9a;
+    out property <color> violet-soft: #b8ff3d14;
+    out property <color> violet-line: #b8ff3d66;
+    out property <color> violet-ink: #071006;
     // lime: status and confirmation only. Dots, checks, ACTIVE. Never a
     // border and never a control fill.
-    out property <color> lime: #b8f24a;
-    out property <color> lime-soft: #b8f24a14;
+    out property <color> lime: #b8ff3d;
+    out property <color> lime-soft: #b8ff3d14;
 
     // Semantics, mapped onto the accents above. Never decorative.
-    out property <color> success: #b8f24a;
+    out property <color> success: #b8ff3d;
     out property <color> warning: #ffb257;
     out property <color> danger: #ff6b74;
 
     // One radius scale: card / control / well.
-    out property <length> radius: 14px;
-    out property <length> radius-control: 10px;
-    out property <length> radius-well: 8px;
+    out property <length> radius: 10px;
+    out property <length> radius-control: 8px;
+    out property <length> radius-well: 6px;
 
     // Static surfaces. Two-stop gradients keep the software renderer cheap and
     // stop flat fills from reading as dead plastic. No shadows, no glows.
-    out property <brush> surface-card: @linear-gradient(158deg, #0f141b 0%, #0a0e14 58%, #080b10 100%);
-    out property <brush> surface-raised: @linear-gradient(158deg, #151a22 0%, #10141b 55%, #0b0e13 100%);
-    out property <brush> surface-hover: @linear-gradient(158deg, #1b2029 0%, #141922 55%, #0e1218 100%);
-    out property <brush> surface-selected: @linear-gradient(158deg, #1a1730 0%, #15122a 55%, #100e21 100%);
-    out property <brush> surface-well: @linear-gradient(180deg, #05070a 0%, #080b10 55%, #0a0e13 100%);
-    out property <brush> surface-bar: @linear-gradient(180deg, #12171e 0%, #0d1117 62%, #090c10 100%);
-    out property <brush> surface-key: @linear-gradient(180deg, #1a212a 0%, #141a22 46%, #0f141a 100%);
-    out property <brush> surface-primary: @linear-gradient(180deg, #c4b2ff 0%, #a78bfa 48%, #8b6ce8 100%);
-    out property <brush> surface-primary-hover: @linear-gradient(180deg, #d6c8ff 0%, #b9a2ff 48%, #9c7df0 100%);
-    out property <brush> surface-primary-press: @linear-gradient(180deg, #a58cef 0%, #8e6ee8 55%, #7a5bd2 100%);
+    out property <brush> surface-card: @linear-gradient(158deg, #0c1419 0%, #080e12 58%, #060a0d 100%);
+    out property <brush> surface-raised: @linear-gradient(158deg, #101b21 0%, #0b1419 55%, #080f13 100%);
+    out property <brush> surface-hover: @linear-gradient(158deg, #16242b 0%, #101b21 55%, #0b141a 100%);
+    out property <brush> surface-selected: @linear-gradient(158deg, #182312 0%, #121d0e 55%, #0d1709 100%);
+    out property <brush> surface-well: @linear-gradient(180deg, #04080a 0%, #071016 55%, #09141a 100%);
+    out property <brush> surface-bar: @linear-gradient(180deg, #0c151a 0%, #081116 62%, #050b0f 100%);
+    out property <brush> surface-key: @linear-gradient(180deg, #142028 0%, #0e1a20 46%, #0a141a 100%);
+    out property <brush> surface-primary: @linear-gradient(180deg, #d9ff9a 0%, #b8ff3d 48%, #8fd61f 100%);
+    out property <brush> surface-primary-hover: @linear-gradient(180deg, #e4ffb6 0%, #c8ff66 48%, #a4e82f 100%);
+    out property <brush> surface-primary-press: @linear-gradient(180deg, #b8e85f 0%, #98d62e 55%, #7bb51b 100%);
 
-    out property <color> color-well-border: #151b23;
+    out property <color> color-well-border: #12222a;
 }
 
 // One page frame for every screen in the app: both device pages, the keyboard
@@ -3036,7 +3036,7 @@ export component AppWindow inherits Window {
     // still a usable floor. This is not a fixed-size window.
     min-width: 980px;
     min-height: 620px;
-    background: @linear-gradient(180deg, #090c11 0%, #070a0d 42%, #05070a 100%);
+    background: @linear-gradient(180deg, #070b0f 0%, #060a0d 42%, #05070a 100%);
 
     init => {
         Palette.color-scheme = ColorScheme.dark;
@@ -3625,7 +3625,7 @@ export component AppWindow inherits Window {
             // ── sidebar ───────────────────────────────────────────────────
             Rectangle {
                 width: PageLayout.sidebar;
-                background: @linear-gradient(180deg, #0e131a 0%, #0b0f15 58%, #080b10 100%);
+                background: @linear-gradient(180deg, #0a1015 0%, #081015 58%, #060b0f 100%);
                 // Chassis seam between the device rail and the work area.
                 Rectangle {
                     x: parent.width - 1px;
