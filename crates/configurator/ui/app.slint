@@ -3621,6 +3621,7 @@ export component AppWindow inherits Window {
                             ProfileNameField {
                                 text: root.profile-name;
                                 choices: root.saved-profiles;
+                                enabled: root.has-selection && !root.busy;
                                 chosen(name) => {
                                     root.profile-name = name;
                                     root.load-profile-named(name);

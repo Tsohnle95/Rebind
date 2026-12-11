@@ -616,6 +616,10 @@ struct AppState {
     last_refresh: Option<Instant>,
     profiles: ProfileStore,
     profile_path: PathBuf,
+    /// Set when `profiles.json` could not be read at startup. The first write
+    /// moves the unreadable file aside (never overwrites it) and then starts a
+    /// fresh store. `None` means the store was read cleanly or did not exist.
+    profiles_unreadable: Option<String>,
     logo: Rgb,
     wheel: Rgb,
     /// The mouse light the single lighting card edits. The callouts report
@@ -834,15 +838,28 @@ impl AppState {
                 default_gkey_actions()
             }
         };
-        let profiles = match load_json_opt::<ProfileStore>(&profile_path) {
-            Ok(Some(store)) => store,
-            Ok(None) => ProfileStore::new(),
+        let (profiles, profiles_unreadable) = match std::fs::read_to_string(&profile_path) {
+            Ok(text) => match ProfileStore::from_json(&text) {
+                Ok(store) => (store, None),
+                Err(error) => {
+                    warnings.push(format!(
+                        "profiles.json could not be read ({error}); starting with an empty profile \
+                         set. The unreadable file will be preserved as profiles.json.corrupt \
+                         before the first write."
+                    ));
+                    (ProfileStore::new(), Some(error.to_string()))
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (ProfileStore::new(), None)
+            }
             Err(error) => {
                 warnings.push(format!(
-                    "profiles.json could not be read ({error}); starting with an empty profile set \
-                     and leaving the old file untouched"
+                    "profiles.json could not be read ({error}); starting with an empty profile \
+                     set. The unreadable file will be preserved as profiles.json.corrupt before \
+                     the first write."
                 ));
-                ProfileStore::new()
+                (ProfileStore::new(), Some(error.to_string()))
             }
         };
         let issues = profiles.validate();
@@ -863,6 +880,7 @@ impl AppState {
             last_refresh: None,
             profiles,
             profile_path,
+            profiles_unreadable,
             logo: Rgb::BLACK,
             wheel: Rgb::BLACK,
             mouse_light: MouseLight::Logo,
@@ -1475,10 +1493,72 @@ impl AppState {
 
     /// Write the whole store (profiles and per-device palettes) atomically.
     /// Both live in the same `ProfileStore`, so one write keeps them in sync.
-    fn persist_profiles(&self) -> Result<(), String> {
+    ///
+    /// If startup could not read the old file, the first write preserves it as
+    /// `profiles.json.corrupt` instead of overwriting evidence the warning
+    /// promised to leave alone. If that move fails, the write is refused.
+    fn persist_profiles(&mut self) -> Result<(), String> {
+        self.preserve_unreadable_profiles()?;
         let json = self.profiles.to_json().map_err(|error| error.to_string())?;
         write_atomic(&self.profile_path, json.as_bytes())
             .map_err(|error| format!("writing {}: {error}", self.profile_path.display()))
+    }
+
+    /// Move an unreadable `profiles.json` aside exactly once before the first
+    /// write. Never overwrite it: the owner may need the bytes to recover.
+    fn preserve_unreadable_profiles(&mut self) -> Result<(), String> {
+        let Some(error) = self.profiles_unreadable.clone() else {
+            return Ok(());
+        };
+        let metadata = match std::fs::metadata(&self.profile_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.profiles_unreadable = None;
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(format!(
+                    "profiles.json could not be read ({error}) and its metadata could not be \
+                     read; refusing to overwrite it"
+                ));
+            }
+        };
+        if !metadata.is_file() {
+            return Err(format!(
+                "profiles.json is not a regular file; refusing to overwrite it ({error})"
+            ));
+        }
+        let backup = self.corrupt_profile_backup_path();
+        if let Err(move_error) = std::fs::rename(&self.profile_path, &backup) {
+            return Err(format!(
+                "profiles.json could not be read ({error}) and could not be moved aside \
+                 ({move_error}); refusing to overwrite it"
+            ));
+        }
+        self.profiles_unreadable = None;
+        self.profile_warning = format!(
+            "profiles.json could not be read ({error}); moved it to {} and started a fresh store.",
+            backup.display()
+        );
+        eprintln!("profile: {}", self.profile_warning);
+        Ok(())
+    }
+
+    fn corrupt_profile_backup_path(&self) -> PathBuf {
+        let base = self.profile_path.with_file_name("profiles.json.corrupt");
+        if !base.exists() {
+            return base;
+        }
+        for index in 1..10_000 {
+            let candidate = self
+                .profile_path
+                .with_file_name(format!("profiles.json.corrupt.{index}"));
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        self.profile_path
+            .with_file_name("profiles.json.corrupt.overflow")
     }
 
     /// Save `color` to `model`'s quick palette and write it to disk.
@@ -1504,9 +1584,13 @@ impl AppState {
 
     /// Forget `color` in `model`'s quick palette and persist the store.
     fn forget_palette_color(&mut self, model: Model, color: Rgb) -> Result<(), String> {
+        let before = self.profiles.clone();
         self.profiles.remove_palette_color(model, color);
-        self.persist_profiles()
-            .map_err(|error| format!("Colour removed in memory but not on disk: {error}"))
+        if let Err(error) = self.persist_profiles() {
+            self.profiles = before;
+            return Err(format!("Colour not removed: {error}"));
+        }
+        Ok(())
     }
 
     fn save_profile(&mut self) -> Result<String, String> {
@@ -1616,7 +1700,7 @@ impl AppState {
             .map_err(|error| error.to_string())?;
         if let Err(error) = self.persist_profiles() {
             self.profiles = before;
-            return Err(format!("Profile not saved: {error}"));
+            return Err(error);
         }
         self.profile_name = name;
         if had_loaded {
@@ -4801,7 +4885,11 @@ fn install_callbacks(
         let name = name.to_string();
         let result = {
             let mut state = new_profile_state.lock().unwrap();
-            state.create_profile_named(&name)
+            if state.busy {
+                Err("A device operation is in progress; try again in a moment.".to_string())
+            } else {
+                state.create_profile_named(&name)
+            }
         };
         match result {
             Ok(message) => {
@@ -4849,6 +4937,12 @@ fn install_callbacks(
         };
         let name = name.to_string();
         let mut state = named_state.lock().unwrap();
+        // Switching profiles while a device write is in flight would move the
+        // in-flight completion's snapshot onto a different profile.
+        if state.busy {
+            ui.set_status("A device operation is in progress; try again in a moment.".into());
+            return;
+        }
         // `load_profile_named` adopts the profile and sets both `profile_name`
         // and `loaded_profile` itself. Pre-setting the name here used to leave
         // the window naming a profile that a failed load never adopted, which
@@ -4876,6 +4970,10 @@ fn install_callbacks(
         };
         let name = name.to_string();
         let mut state = delete_named_state.lock().unwrap();
+        if state.busy {
+            ui.set_status("A device operation is in progress; try again in a moment.".into());
+            return;
+        }
         let result = state.delete_profile_named(&name);
         drop(state);
         match result {
@@ -4901,6 +4999,10 @@ fn install_callbacks(
             return;
         };
         let mut state = delete_loaded_state.lock().unwrap();
+        if state.busy {
+            ui.set_status("A device operation is in progress; try again in a moment.".into());
+            return;
+        }
         let name = state.profile_name.clone();
         let result = state.delete_profile_named(&name);
         drop(state);
@@ -10697,6 +10799,101 @@ mod tests {
         assert!(app.profiles.profiles.is_empty());
         assert!(app.profile_warning.contains("could not be read"));
         assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_palette_forget_restores_the_colour() {
+        let dir = temp_dir("palette-forget-rollback");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::K95Platinum);
+        let color = Rgb::new(12, 34, 56);
+        app.save_palette_color(Model::K95Platinum, color).unwrap();
+        // Replace the store with a directory so the atomic write cannot land.
+        std::fs::remove_file(&app.profile_path).unwrap();
+        std::fs::create_dir(&app.profile_path).unwrap();
+        let error = app
+            .forget_palette_color(Model::K95Platinum, color)
+            .expect_err("the write must fail");
+        assert!(error.contains("Colour not removed"), "{error}");
+        assert!(
+            app.profiles.palette(Model::K95Platinum).contains(&color),
+            "a failed forget must put the colour back in memory"
+        );
+        std::fs::remove_dir(&app.profile_path).unwrap();
+        app.forget_palette_color(Model::K95Platinum, color).unwrap();
+        assert!(!app.profiles.palette(Model::K95Platinum).contains(&color));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_profiles_json_is_backed_up_before_the_first_write() {
+        let dir = temp_dir("corrupt-backup");
+        let path = dir.join("profiles.json");
+        std::fs::write(&path, b"{ not json").unwrap();
+        let mut app = AppState::new_at(dir.clone());
+        assert!(app.profile_warning.contains("could not be read"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+
+        select_device(&mut app, Model::K95Platinum);
+        app.keyboard = Rgb::new(1, 2, 3);
+        app.autosave_profile()
+            .expect("autosave after a corrupt store");
+
+        let backup = dir.join("profiles.json.corrupt");
+        assert_eq!(
+            std::fs::read(&backup).unwrap(),
+            b"{ not json",
+            "the unreadable bytes must survive as the backup"
+        );
+        let reopened = AppState::new_at(dir.clone());
+        assert!(reopened.profile_warning.is_empty());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["Default".to_string()]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_newer_profile_schema_is_preserved_not_overwritten() {
+        let dir = temp_dir("newer-schema-backup");
+        let path = dir.join("profiles.json");
+        let original = br#"{"schema_version":99,"profiles":[],"palettes":[]}"#;
+        std::fs::write(&path, original).unwrap();
+        let mut app = AppState::new_at(dir.clone());
+        assert!(app.profile_warning.contains("could not be read"));
+
+        select_device(&mut app, Model::K95Platinum);
+        app.keyboard = Rgb::new(9, 8, 7);
+        app.autosave_profile()
+            .expect("autosave after a newer schema");
+
+        assert_eq!(
+            std::fs::read(dir.join("profiles.json.corrupt")).unwrap(),
+            original
+        );
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.profiles.names_for(Model::K95Platinum),
+            vec!["Default".to_string()]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_profile_path_that_is_not_a_file_is_not_overwritten() {
+        let dir = temp_dir("unreadable-dir");
+        std::fs::create_dir_all(dir.join("profiles.json")).unwrap();
+        let mut app = AppState::new_at(dir.clone());
+        assert!(app.profile_warning.contains("could not be read"));
+        select_device(&mut app, Model::K95Platinum);
+        app.keyboard = Rgb::new(4, 5, 6);
+        let error = app
+            .autosave_profile()
+            .expect_err("must refuse to overwrite a directory");
+        assert!(error.contains("refusing to overwrite"), "{error}");
+        assert!(dir.join("profiles.json").is_dir());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
