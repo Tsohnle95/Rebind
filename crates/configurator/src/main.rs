@@ -3681,9 +3681,9 @@ fn remap_status(
 }
 
 const REMAP_PERMISSION_TEXT: &str = "G-key remap is OFF: macOS has not granted Accessibility to this build. \
-     Open Accessibility, then press SET G-KEYS.";
+     Use ALLOW ACCESSIBILITY, then try again.";
 const REMAP_PERMISSION_STATUS: &str = "G-key remap is OFF: macOS has not granted Accessibility to this build. \
-     Use OPEN ACCESSIBILITY, then press SET G-KEYS.";
+     Use ALLOW ACCESSIBILITY, then try again.";
 const REMAP_INPUT_MONITORING_TEXT: &str = "G-key remap is OFF: G-keys will fall through to the keyboard's own keys \
      until macOS grants Input Monitoring to this build. Add this app in Privacy & Security > Input \
      Monitoring, then quit and reopen the app.";
@@ -3927,7 +3927,8 @@ fn apply_remap_actions(
                     }
                 }
                 ui.set_g_remap_text(
-                    "G-key remap is stopped. Press SET G-KEYS to activate it again.".into(),
+                    "G-key output is stopped. Select a G key and choose ENABLE G-KEY OUTPUT."
+                        .into(),
                 );
             }
             RemapAction::MarkStalled { age, restarting } => {
@@ -5125,12 +5126,8 @@ fn install_callbacks(
         if stopped {
             // A bind or clear must not override a deliberate Stop. Only
             // SET G-KEYS may revive the remap in this session.
-            ui.set_g_remap_text(
-                "G-key remap is stopped. Press SET G-KEYS to activate it again.".into(),
-            );
-            ui.set_status(
-                "G-key binding saved; the remap stays stopped until you press SET G-KEYS.".into(),
-            );
+            ui.set_g_remap_text("G-key output is stopped.".into());
+            ui.set_status("G-key binding saved; output stays stopped until you enable it.".into());
             push_remap_state(&ui, &restart_remap_state);
         }
     });
