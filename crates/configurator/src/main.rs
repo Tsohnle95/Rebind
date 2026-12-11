@@ -8054,15 +8054,14 @@ mod tests {
     /// A02 status rows are a fixed-size dot plus a label. A label with no
     /// intrinsic size reservation can be solved to zero or negative width and
     /// height next to a fixed dot, which renders as an orphan dot (seen on the
-    /// DPI ACTIVE badge and the K95 lighting line). Every status label must
-    /// reserve its own size; sliders and cards are not status rows.
+    /// DPI ACTIVE badge). Every status label must reserve its own size;
+    /// sliders and cards are not status rows.
     #[test]
     fn status_labels_reserve_their_own_size() {
         let slint = include_str!("../ui/app.slint");
 
         // The label, and the non-zero minimum it must declare.
         for (marker, minimum) in [
-            ("text: root.k95-lighting-active ?", "min-width: 150px;"),
             ("text: root.state == 1 ? \"ACTIVE\"", "min-width: 170px;"),
             ("text: root.profile-toast-label;", "min-width: 120px;"),
             ("text: root.state-label;", "min-width: 60px;"),
@@ -8412,6 +8411,76 @@ mod tests {
         assert!(
             lighting_page.contains("KeyboardFocusCard {"),
             "the LIGHTING page must use the shared settings card"
+        );
+
+        // The simplified lighting card: one flat colour body, one saved strip
+        // and one compact action/safety row. The old QUICK PALETTE panel, the
+        // ACTIVE/INACTIVE status sentence and the two long disclaimers are
+        // gone for good.
+        let lighting_card = lighting_page
+            .split("k95-lighting-card := VerticalBox {")
+            .nth(1)
+            .expect("the LIGHTING settings card body");
+        for gone in [
+            "QUICK PALETTE",
+            "Software lighting is active",
+            "Onboard lighting is active",
+            "ACTIVE",
+            "INACTIVE",
+            "PERIFERAL_K95_DEBUG",
+            "Diagnostic:",
+            "Onboard save is not offered",
+        ] {
+            assert!(
+                !lighting_card.contains(gone),
+                "the LIGHTING card still contains the removed text {gone:?}"
+            );
+        }
+        assert!(
+            !lighting_page.contains('×'),
+            "the LIGHTING page must not draw a stray trailing ×"
+        );
+        assert!(
+            lighting_card.contains("flat: true;"),
+            "the colour body must sit flat on the settings card"
+        );
+        assert!(
+            lighting_card.contains("title: \"ALL KEYS\";"),
+            "the colour body must keep the ALL KEYS title"
+        );
+        assert!(
+            lighting_card.contains("open-picker => { root.open-picker(3); }"),
+            "the colour lens must still open the keyboard picker"
+        );
+        assert!(
+            lighting_card.contains("changed => { root.dirty = true; root.edit-changed(); }"),
+            "the sliders must keep the dirty/edit-changed staging"
+        );
+        assert!(
+            lighting_card.contains("SavedPalette {") && lighting_card.contains("strip: true;"),
+            "the saved colours must be the one strip under the colour body"
+        );
+        for callback in [
+            "pick(c) => { root.pick-saved-color(c, 3); }",
+            "save => { root.save-saved-color(3); }",
+            "forget(c) => { root.forget-saved-color(c); }",
+        ] {
+            assert!(
+                lighting_card.contains(callback),
+                "the saved-colours strip is missing {callback}"
+            );
+        }
+        assert!(
+            lighting_card.contains("if root.k95-lighting-active : GameButton {")
+                && lighting_card.contains("label: \"EXIT SOFTWARE LIGHTING\";")
+                && lighting_card.contains("clicked => { root.stop-k95-lighting(); }"),
+            "EXIT SOFTWARE LIGHTING must be the only action and gated by k95-lighting-active"
+        );
+        assert!(
+            lighting_card.contains(
+                "text: \"Quitting sends the exit sequence; a killed app can need `periferal k95-leave --yes`.\";"
+            ),
+            "the single short safety line is missing"
         );
 
         // The 1180 and 980 arithmetic: the page content width is the frame

@@ -1043,10 +1043,10 @@ component AddSwatch inherits Rectangle {
     }
 }
 
-// Saved colours for one device, shown both under the keyboard's QUICK PALETTE
+// Saved colours for one device, shown as the keyboard lighting card's strip
 // and inside each mouse colour card. Ten 28px tiles in two rows of five plus
-// four 8px gutters take 172px, so they fit the 208px content width of the
-// 240px quick-palette panel without clipping.
+// four 8px gutters take 172px, so ten fit the 208px inner width the old
+// quick-palette panel used without clipping.
 component SavedPalette inherits VerticalBox {
     in property <[color]> saved-colors;
     // Names what the saved colours paint. The mouse's single colour card
@@ -1245,23 +1245,40 @@ component ColorLens inherits Rectangle {
     }
 }
 
-component ColorCard inherits Panel {
+component ColorCard inherits Rectangle {
     in property <string> title;
     in-out property <int> red;
     in-out property <int> green;
     in-out property <int> blue;
     in property <[color]> saved-colors;
-    // The keyboard's ALL KEYS card uses the shared QUICK PALETTE panel for
-    // saved colours instead, so it turns its own copy off.
+    // The keyboard's ALL KEYS card passes its own saved-colours strip after
+    // the colour body instead, so it turns this copy off.
     in property <bool> has-palette: true;
+    // Flat drops the nested card chrome. The colour body then sits directly on
+    // the page's settings card; every other caller keeps the Panel look.
+    in property <bool> flat: false;
     callback changed;
     callback pick-saved(color);
     callback save-saved;
     callback forget-saved(color);
     callback open-picker;
 
+    // The default form reproduces Panel exactly (surface, hairline, top glint)
+    // so callers that do not pass `flat` see no visual change.
+    background: root.flat ? transparent : Theme.surface-card;
+    border-radius: root.flat ? 0px : Theme.radius;
+    border-width: root.flat ? 0px : 1px;
+    border-color: Theme.border;
+    if !root.flat : Rectangle {
+        x: Theme.radius;
+        y: 1px;
+        width: max(parent.width - Theme.radius * 2, 0px);
+        height: 1px;
+        background: Theme.hairline;
+    }
+
     VerticalBox {
-        padding: 12px;
+        padding: root.flat ? 0px : 12px;
         spacing: 8px;
         alignment: start;
         // One short header row replaces the old 48px readout row: title and
@@ -1599,22 +1616,6 @@ component DpiQuickPreset inherits Rectangle {
         enabled: root.available;
         mouse-cursor: pointer;
         clicked => { root.apply(); }
-    }
-}
-
-component Swatch inherits Rectangle {
-    in property <color> swatch;
-    callback clicked;
-    width: 32px;
-    height: 32px;
-    border-radius: Theme.radius-well;
-    background: root.swatch;
-    border-width: 1px;
-    border-color: hover-ta.has-hover ? Theme.violet : Theme.border;
-    animate border-color { duration: 110ms; }
-    hover-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -4620,81 +4621,52 @@ export component AppWindow inherits Window {
                                 }
                             }
                             // The lighting controls are always shown, inside the
-                            // one centered settings card under the instruction.
+                            // one centered settings card under the instruction:
+                            // one flat colour body, one saved-colours strip and
+                            // one compact action/safety row. No duplicate quick
+                            // swatches, no status sentence, no long disclaimers.
                             KeyboardFocusCard {
                                 width: root.keyboard-card-width;
                                 k95-lighting-card := VerticalBox {
                                     padding: KeyboardLayout.card-padding;
                                     spacing: KeyboardLayout.card-gap;
                                     alignment: start;
+                                    ColorCard {
+                                        flat: true;
+                                        title: "ALL KEYS";
+                                        has-palette: false;
+                                        red <=> root.kb-red;
+                                        green <=> root.kb-green;
+                                        blue <=> root.kb-blue;
+                                        changed => { root.dirty = true; root.edit-changed(); }
+                                        open-picker => { root.open-picker(3); }
+                                    }
+                                    SavedPalette {
+                                        strip: true;
+                                        saved-colors: root.saved-colors;
+                                        pick(c) => { root.pick-saved-color(c, 3); }
+                                        save => { root.save-saved-color(3); }
+                                        forget(c) => { root.forget-saved-color(c); }
+                                    }
                                     HorizontalBox {
-                                        padding: 0px;
-                                        spacing: 16px;
-                                        ColorCard { title: "ALL KEYS"; has-palette: false; red <=> root.kb-red; green <=> root.kb-green; blue <=> root.kb-blue; changed => { root.dirty = true; root.edit-changed(); } open-picker => { root.open-picker(3); } }
-                                        Panel {
-                                            width: 240px;
-                                            VerticalBox {
-                                                padding: 16px;
-                                                spacing: 10px;
-                                                SectionLabel { label: "QUICK PALETTE"; }
-                                                HorizontalBox {
-                                                    spacing: 8px;
-                                                    Swatch { swatch: #22e6ff; clicked => { root.kb-red = 34; root.kb-green = 230; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
-                                                    Swatch { swatch: #ff2d95; clicked => { root.kb-red = 255; root.kb-green = 45; root.kb-blue = 149; root.dirty = true; root.edit-changed(); } }
-                                                    Swatch { swatch: #ffb020; clicked => { root.kb-red = 255; root.kb-green = 176; root.kb-blue = 32; root.dirty = true; root.edit-changed(); } }
-                                                    Swatch { swatch: #38f5a5; clicked => { root.kb-red = 56; root.kb-green = 245; root.kb-blue = 165; root.dirty = true; root.edit-changed(); } }
-                                                    Swatch { swatch: #ffffff; clicked => { root.kb-red = 255; root.kb-green = 255; root.kb-blue = 255; root.dirty = true; root.edit-changed(); } }
-                                                }
-                                                Rectangle { height: 1px; background: Theme.border-soft; }
-                                                SavedPalette {
-                                                    saved-colors: root.saved-colors;
-                                                    pick(c) => { root.pick-saved-color(c, 3); }
-                                                    save => { root.save-saved-color(3); }
-                                                    forget(c) => { root.forget-saved-color(c); }
-                                                }
-                                                HorizontalBox {
-                                                    height: 14px;
-                                                    spacing: 6px;
-                                                    alignment: start;
-                                                    if root.k95-lighting-active : Rectangle {
-                                                        width: 6px;
-                                                        height: 6px;
-                                                        border-radius: 3px;
-                                                        background: Theme.lime;
-                                                    }
-                                                    Text {
-                                                        text: root.k95-lighting-active ? "Software lighting is active." : "Onboard lighting is active.";
-                                                        color: root.k95-lighting-active ? Theme.lime : Theme.dim;
-                                                        font-size: 10px;
-                                                        min-width: 150px;
-                                                        min-height: 12px;
-                                                        overflow: elide;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                                GameButton {
-                                                    label: "EXIT SOFTWARE LIGHTING";
-                                                    ghost: true;
-                                                    btn-width: 200px;
-                                                    enabled: !root.busy;
-                                                    clicked => { root.stop-k95-lighting(); }
-                                                }
-                                            }
+                                        spacing: 12px;
+                                        alignment: start;
+                                        cross-axis-alignment: center;
+                                        if root.k95-lighting-active : GameButton {
+                                            label: "EXIT SOFTWARE LIGHTING";
+                                            ghost: true;
+                                            btn-width: 200px;
+                                            enabled: !root.busy;
+                                            clicked => { root.stop-k95-lighting(); }
                                         }
-                                    }
-                                    Text {
-                                        width: root.keyboard-card-inner-width;
-                                        text: "Software lighting disappears when the app quits normally: quit sends the exit sequence. Onboard save is not offered on this model. If the app is killed or the exit write fails, the keyboard can stay in software lighting - replug it or run `periferal k95-leave --yes`.";
-                                        color: Theme.dim;
-                                        font-size: 10px;
-                                        wrap: word-wrap;
-                                    }
-                                    Text {
-                                        width: root.keyboard-card-inner-width;
-                                        text: "Diagnostic: set PERIFERAL_K95_DEBUG=1 before launching to log every key identity.";
-                                        color: Theme.dim;
-                                        font-size: 10px;
-                                        wrap: word-wrap;
+                                        Text {
+                                            text: "Quitting sends the exit sequence; a killed app can need `periferal k95-leave --yes`.";
+                                            color: Theme.dim;
+                                            font-size: 10px;
+                                            horizontal-stretch: 1;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
                             }
