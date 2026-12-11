@@ -961,20 +961,25 @@ component ProfileMenu inherits Rectangle {
     border-radius: 6px;
     background: dots-ta.has-hover ? Theme.panel-3 : transparent;
 
-    VerticalBox {
-        alignment: center;
-        HorizontalBox {
-            alignment: center;
-            spacing: 3px;
-            for i in 3 : Rectangle {
-                width: 3px;
-                height: 3px;
-                border-radius: 2px;
-                background: dots-ta.has-hover ? Theme.text : Theme.muted;
-            }
-        }
+    // Three dots placed from the component's own centre, not through a nested
+    // layout: the old boxes sized themselves to their content and left the
+    // dots off-centre while the hover surface stayed at 28x22.
+    for i in 3 : Rectangle {
+        x: (parent.width - 15px) / 2 + i * 6px;
+        y: (parent.height - 3px) / 2;
+        width: 3px;
+        height: 3px;
+        border-radius: 2px;
+        background: dots-ta.has-hover ? Theme.text : Theme.muted;
+        animate background { duration: 90ms; }
     }
+    // The hit target is exactly the 28x22 button surface, so the hover rect,
+    // the dots and the click target share one rectangle.
     dots-ta := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         mouse-cursor: pointer;
         accessible-role: button;
         accessible-label: "Profile actions";

@@ -8579,6 +8579,46 @@ mod tests {
         }
     }
 
+    /// The PROFILE ⋯ button used to place its dots with nested layouts whose
+    /// preferred size did not fill the 28x22 surface, so the hover rectangle
+    /// and the visible dots drifted apart. Both must be one shared rectangle.
+    #[test]
+    fn profile_menu_hover_target_matches_the_dots() {
+        let slint = include_str!("../ui/app.slint");
+        let menu = slint
+            .split("component ProfileMenu inherits Rectangle {")
+            .nth(1)
+            .and_then(|rest| rest.split("menu := PopupWindow").next())
+            .expect("ProfileMenu");
+        assert!(
+            menu.contains("x: (parent.width - 15px) / 2 + i * 6px;"),
+            "the three dots must be laid out from the button centre"
+        );
+        assert!(
+            menu.contains("y: (parent.height - 3px) / 2;"),
+            "the dots must be vertically centred in the button"
+        );
+        let hit = menu
+            .split("dots-ta := TouchArea {")
+            .nth(1)
+            .expect("the hit target");
+        for declaration in [
+            "x: 0;",
+            "y: 0;",
+            "width: parent.width;",
+            "height: parent.height;",
+        ] {
+            assert!(
+                hit.contains(declaration),
+                "the hit target must cover the whole button: {declaration}"
+            );
+        }
+        assert!(
+            !menu.contains("HorizontalBox") && !menu.contains("VerticalBox"),
+            "the dots must not be re-centred by content-sized nested layouts"
+        );
+    }
+
     /// The no-device screen is a plain centered empty state: one illustration,
     /// two lines of copy and the scan action. It is deliberately not a card
     /// and carries none of the old "select a device on the left" filler.
