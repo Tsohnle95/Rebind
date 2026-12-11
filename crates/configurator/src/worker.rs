@@ -1991,6 +1991,10 @@ fn run(
     // settle deadline. Serviced by the poll loop, so a rebind does not park the
     // only writer in a sleep or a join.
     let mut pending_scan: Option<PendingScan> = None;
+    // A Stop that has not told the scan to leave yet: a replacement Start
+    // arriving inside the grace window turns it into a handoff instead of an
+    // input-mode exit. See `SCAN_STOP_GRACE`.
+    let mut pending_stop: Option<Instant> = None;
     // Live while the host owns the LEDs: the remembered colour, the owner's
     // brightness step, and (when no scan thread is reading) the listener that
     // observes the brightness key. The signal is per worker: readers count
@@ -2067,13 +2071,20 @@ fn run(
                         // over from the colour-session listener.
                         stop_key_listener(&mut key_listener);
                         listener_paused = false;
+                        // A Start that lands inside the stop grace is the other
+                        // half of a rebind. Treat it as a stop for the rejection
+                        // test, but do not ask the old scan to leave until the
+                        // handoff below is published; otherwise the scan thread can
+                        // see the stop and exit before `superseded` is set.
+                        let stop_grace = pending_stop.take().is_some();
                         // A scan that has already been asked to stop is on its way
                         // out: queue the restart behind it instead of rejecting it
                         // as "already running". Only a scan nobody asked to stop
                         // blocks a new start.
-                        let stopping = scan_stop
-                            .as_ref()
-                            .is_some_and(|stop| stop.load(Ordering::SeqCst));
+                        let stopping = stop_grace
+                            || scan_stop
+                                .as_ref()
+                                .is_some_and(|stop| stop.load(Ordering::SeqCst));
                         if (scan_thread_running(&scan_join) && !stopping) || pending_scan.is_some()
                         {
                             let _ = tx.send(Event {
@@ -2094,7 +2105,7 @@ fn run(
                             return Dispatch::Continue;
                         }
                         let still_running = scan_thread_running(&scan_join);
-                        let had_scan = scan_stop.is_some() || scan_join.is_some();
+                        let had_scan = stop_grace || scan_stop.is_some() || scan_join.is_some();
                         let not_before = if still_running {
                             Instant::now()
                         } else if had_scan {
@@ -2111,6 +2122,11 @@ fn run(
                             && scan_control_path.as_deref() == Some(control_path.as_str());
                         if replacement_keeps_lighting {
                             handoff.superseded.store(true, Ordering::SeqCst);
+                        }
+                        // The handoff is published; now it is safe to ask the old
+                        // scan to leave input mode.
+                        if stop_grace {
+                            request_scan_stop(&mut scan_stop);
                         }
                         let stop = Arc::new(AtomicBool::new(false));
                         pending_scan = Some(PendingScan {
@@ -2132,7 +2148,14 @@ fn run(
                         listener_paused = false;
                         // A newer stop command wins over a queued start.
                         pending_scan = None;
-                        request_scan_stop(&mut scan_stop);
+                        // Do not release input mode yet. A replacement Start is a
+                        // separate message and may already be on its way; this
+                        // grace lets it set the handoff before the scan exits.
+                        pending_stop = if scan_thread_running(&scan_join) || scan_stop.is_some() {
+                            Some(Instant::now() + SCAN_STOP_GRACE)
+                        } else {
+                            None
+                        };
                     }
                     Command::K95RemapStart {
                         control_path,
@@ -2160,6 +2183,7 @@ fn run(
                         if replacement_keeps_lighting {
                             handoff.superseded.store(true, Ordering::SeqCst);
                         }
+                        pending_stop = None;
                         request_scan_stop(&mut scan_stop);
                         // Measure the settle from the join, not from this command.
                         let not_before = Instant::now();
@@ -2229,6 +2253,7 @@ fn run(
                     Command::K95RemapStop => {
                         listener_paused = false;
                         pending_scan = None;
+                        pending_stop = None;
                         request_scan_stop(&mut scan_stop);
                     }
                     Command::K95Color {
@@ -2422,6 +2447,7 @@ fn run(
                         // badge ACTIVE while the lighting exit kills G-key input, and
                         // its own exit sequence must not race the lighting exit.
                         pending_scan = None;
+                        pending_stop = None;
                         if scan_thread_running(&scan_join) || scan_stop.is_some() {
                             let _ = stop_scan(&mut scan_stop, &mut scan_join);
                         }
@@ -2504,6 +2530,7 @@ fn run(
                         // The remap must stop before the lighting exit, not after it.
                         stop_key_listener(&mut key_listener);
                         pending_scan = None;
+                        pending_stop = None;
                         if scan_thread_running(&scan_join) || scan_stop.is_some() {
                             stop_scan(&mut scan_stop, &mut scan_join);
                         }
@@ -2536,6 +2563,13 @@ fn run(
             consume_profile_presses(&profile_signal);
             if brightness.is_none() {
                 stop_key_listener(&mut key_listener);
+            }
+            // A Stop that saw no replacement inside its grace window now asks
+            // the live scan to leave input mode. This runs on command and poll
+            // iterations alike, so a real Stop is only one grace late.
+            if pending_stop.is_some_and(|deadline| Instant::now() >= deadline) {
+                pending_stop = None;
+                request_scan_stop(&mut scan_stop);
             }
             let reaped_exit = service_pending_scan(
                 &mut pending_scan,
@@ -3075,6 +3109,15 @@ const CANDIDATE_OPEN_RETRY_DELAY: Duration = Duration::from_millis(150);
 /// enters software mode. The old scan leaves software mode on its way out;
 /// re-entering too fast is one way the new scan reads nothing.
 const SCAN_SETTLE: Duration = Duration::from_millis(200);
+
+/// A stop waits this long before it tells the live scan to leave input mode,
+/// so an immediately queued replacement can declare the handoff first. The
+/// Stop command and the Start command are separate channel messages; without
+/// this grace the worker can reap the old scan between them, release software
+/// input, and flash the onboard colour before the replacement re-applies it.
+/// The poll interval is 10 ms, so this is at most a couple of polls of extra
+/// latency on a real Stop.
+const SCAN_STOP_GRACE: Duration = Duration::from_millis(50);
 /// How long a committed transport may go without a `0x03` report before the
 /// scan says so. A HID keyboard only sends input reports when its keys change,
 /// so an idle keyboard is legitimately silent; this is a diagnostic, never a
