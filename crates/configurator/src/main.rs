@@ -7996,7 +7996,7 @@ mod tests {
             "LIGHTING, DPI and MOUSE BUTTONS must each use the shared stage"
         );
         for binding in [
-            "x: SenseiLayout.board-x;",
+            "x: SenseiLayout.board-x + root.board-offset-x;",
             "y: SenseiLayout.board-y;",
             "width: SenseiLayout.board-width;",
             "height: SenseiLayout.board-height;",

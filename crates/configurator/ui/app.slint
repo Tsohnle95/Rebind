@@ -2293,6 +2293,9 @@ component SenseiStage inherits Rectangle {
     in property <bool> lighting-enabled: true;
     // DPI only needs the artwork; the stage is inert there.
     in property <bool> interactive: true;
+    // Lighting pulls the mouse into the page's left column without resizing
+    // it. All callouts and button annotations stay in stage coordinates.
+    in property <length> board-offset-x: 0px;
     callback zone(int);
 
     preferred-width: SenseiLayout.stage-width;
@@ -2305,33 +2308,27 @@ component SenseiStage inherits Rectangle {
 
     // Lighting leaders are painted before the board so the opaque artwork
     // hides the run across the silhouette; only the gutter segment is visible.
-    // Ring edge (board-x + 147) -> callout edge (callout-x), at each light's
-    // vertical centre (wheel y=85, logo y=258).
-    if root.show-light-cues : Path {
-        x: 0;
-        y: 0;
-        width: SenseiLayout.stage-width;
-        height: SenseiLayout.stage-height;
-        viewbox-width: 480.0;
-        viewbox-height: 338.0;
-        commands: "M 267 85 L 340 85";
-        stroke: root.selected-zone == 2 ? Theme.violet : Theme.border-hot;
-        stroke-width: 2px;
+    // The start follows the board offset, so moving the mouse left keeps the
+    // leaders attached to its ring edges.
+    property <length> wheel-leader-x: 267px + root.board-offset-x;
+    property <length> logo-leader-x: 275px + root.board-offset-x;
+    if root.show-light-cues : Rectangle {
+        x: root.wheel-leader-x;
+        y: 84px;
+        width: max(340px - root.wheel-leader-x, 0px);
+        height: 2px;
+        background: root.selected-zone == 2 ? Theme.violet : Theme.border-hot;
     }
-    if root.show-light-cues : Path {
-        x: 0;
-        y: 0;
-        width: SenseiLayout.stage-width;
-        height: SenseiLayout.stage-height;
-        viewbox-width: 480.0;
-        viewbox-height: 338.0;
-        commands: "M 275 258 L 340 258";
-        stroke: root.selected-zone == 1 ? Theme.violet : Theme.border-hot;
-        stroke-width: 2px;
+    if root.show-light-cues : Rectangle {
+        x: root.logo-leader-x;
+        y: 257px;
+        width: max(340px - root.logo-leader-x, 0px);
+        height: 2px;
+        background: root.selected-zone == 1 ? Theme.violet : Theme.border-hot;
     }
 
     MouseBoard {
-        x: SenseiLayout.board-x;
+        x: SenseiLayout.board-x + root.board-offset-x;
         y: SenseiLayout.board-y;
         width: SenseiLayout.board-width;
         height: SenseiLayout.board-height;
@@ -3869,6 +3866,7 @@ export component AppWindow inherits Window {
                                                 height: SenseiLayout.stage-height;
                                                 selected-zone <=> root.palette-target;
                                                 show-light-cues: true;
+                                                board-offset-x: -160px;
                                                 lighting-enabled: root.sensei-lighting-enabled;
                                                 logo-color: rgb(root.logo-red, root.logo-green, root.logo-blue);
                                                 wheel-color: rgb(root.wheel-red, root.wheel-green, root.wheel-blue);
