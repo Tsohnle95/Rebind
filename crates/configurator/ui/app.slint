@@ -136,10 +136,10 @@ export global SenseiLayout {
     // Vertical rhythm inside the card: the gap between the stage row, the
     // hairline and the footer strip.
     out property <length> card-gap: 16px;
-    // The one-pixel rule and the footer placeholder. The shell reserves the
-    // footer height but leaves it empty; the page agents fill the strip.
+    // The one-pixel rule and the footer strip. Every page fills the same
+    // 104px strip: the saved colours, the quick presets, or the button map.
     out property <length> card-rule: 1px;
-    out property <length> footer-height: 0px;
+    out property <length> footer-height: 104px;
     // The per-page column's flex basis. The focus card's column is narrower
     // than the old full-width page column: a side-by-side card needs
     // 480 + 20 + 280 = 780px of card inner width.
