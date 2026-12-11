@@ -4873,8 +4873,8 @@ fn install_callbacks(
 
     // NEW PROFILE: the only visible save path. The name comes from the modal,
     // the values are the current staged settings, and the new profile becomes
-    // the target for every later autosave. On failure the modal stays open so
-    // the owner can correct the name; the status line explains why.
+    // the target for every later autosave. On failure the modal stays open with
+    // the reason in its own inline error line (the window has no status line).
     let new_profile_ui = ui.as_weak();
     let new_profile_state = Arc::clone(state);
     let new_profile_toast = Rc::clone(&saved_toast_timer);
@@ -4895,11 +4895,15 @@ fn install_callbacks(
             Ok(message) => {
                 ui.set_new_profile_open(false);
                 ui.set_new_profile_name("".into());
+                ui.set_new_profile_error("".into());
                 ui.set_status(message.into());
                 sync_ui(&ui, &new_profile_state);
                 flash_saved_toast(&ui, &new_profile_toast);
             }
-            Err(error) => ui.set_status(error.into()),
+            Err(error) => {
+                ui.set_new_profile_error(error.clone().into());
+                ui.set_status(error.into());
+            }
         }
     });
 
@@ -10721,10 +10725,23 @@ mod tests {
         assert!(field.contains("visible: root.multiple;"));
         assert!(field.contains("enabled: root.enabled && root.multiple;"));
         assert!(
+            field.contains("choices-popup.close();"),
+            "a row click closes the list in the same handler"
+        );
+        assert!(
             field.contains("root.chosen(name);"),
             "a selected row still adopts the profile"
         );
         assert!(slint.contains("root.load-profile-named(name);"));
+        // The popup's declared geometry: it opens upward, and its height is
+        // exactly the rows plus the 4px padding on both sides, so no row can be
+        // clipped at the top or bottom for any saved-profile count.
+        assert!(field.contains("close-policy: close-on-click-outside;"));
+        assert!(field.contains("y: -(self.height + 6px);"));
+        assert!(field.contains("height: root.choices.length * 28px + 8px;"));
+        assert!(field.contains("height: 28px;"));
+        assert!(field.contains("padding: 4px;"));
+        assert!(field.contains("for name in root.choices : Rectangle {"));
     }
 
     #[test]
@@ -10739,17 +10756,95 @@ mod tests {
             .expect("NewProfileModal is closed");
         assert!(modal.contains("text: \"NEW PROFILE\";"));
         assert!(modal.contains("text: \"Profile name\";"));
-        assert!(modal.contains("text: \"Saves the current settings as a new profile.\";"));
+        assert!(modal.contains(
+            "text: root.error == \"\" ? \"Saves the current settings as a new profile.\" : root.error;"
+        ));
+        assert!(modal.contains("color: root.error == \"\" ? Theme.dim : Theme.danger;"));
+        assert!(modal.contains("in property <string> error: \"\";"));
         assert!(modal.contains("label: \"CANCEL\";"));
         assert!(modal.contains("label: \"SAVE PROFILE\";"));
         assert!(
             modal.contains("enabled: root.can-save;"),
             "SAVE PROFILE must be disabled for an empty/whitespace name"
         );
+        assert!(
+            modal.contains("!root.name.replace-all(\" \", \"\").is-empty"),
+            "the save gate ignores space-only names"
+        );
         assert!(modal.contains("Key.Escape"));
+        assert!(
+            modal.contains("init => { self.focus(); }"),
+            "the name field must take focus when the modal opens"
+        );
+        // The modal's only rejection surface is its inline error line: the
+        // window status property is no longer rendered anywhere.
+        assert!(slint.contains("in-out property <string> new-profile-error: \"\";"));
+        assert!(slint.contains("changed new-profile-name => { root.new-profile-error = \"\"; }"));
+        assert!(slint.contains("error: root.new-profile-error;"));
         assert!(slint.contains("if root.new-profile-open : Rectangle {"));
         assert!(slint.contains("callback save-new-profile(string);"));
         assert!(slint.contains("root.save-new-profile(root.new-profile-name);"));
+        let main = include_str!("main.rs");
+        assert!(main.contains("ui.set_new_profile_error(error.clone().into());"));
+        assert!(main.contains("ui.set_new_profile_error(\"\".into());"));
+        // Only the success arm closes the modal; the error arm keeps it open
+        // and writes the reason into the inline line.
+        let handler = main
+            .split("ui.on_save_new_profile")
+            .nth(1)
+            .expect("the NEW PROFILE handler exists");
+        let error_arm = handler
+            .split("Err(error) => {")
+            .nth(1)
+            .expect("the handler has an error arm")
+            .split('}')
+            .next()
+            .expect("the error arm is closed");
+        assert!(error_arm.contains("set_new_profile_error"));
+        assert!(
+            !error_arm.contains("set_new_profile_open(false)"),
+            "a rejected name must leave the modal open"
+        );
+    }
+
+    #[test]
+    fn profile_controls_expose_accessible_labels() {
+        let slint = include_str!("../ui/app.slint");
+        // Every GameButton (NEW PROFILE, SAVE PROFILE, CANCEL, the modal close)
+        // is a button with the visible label as its spoken name. Glyph-only
+        // buttons override it with accessible-text.
+        let button = slint
+            .split("component GameButton inherits Rectangle {")
+            .nth(1)
+            .expect("GameButton exists")
+            .split("\n}\n")
+            .next()
+            .expect("GameButton is closed");
+        assert!(button.contains("in property <string> accessible-text: root.label;"));
+        assert!(button.contains("accessible-role: button;"));
+        assert!(button.contains("accessible-label: root.accessible-text;"));
+        assert!(button.contains("accessible-enabled: root.enabled;"));
+        let field = slint
+            .split("component ProfileNameField inherits Rectangle {")
+            .nth(1)
+            .expect("ProfileNameField exists")
+            .split("\n}\n")
+            .next()
+            .expect("ProfileNameField is closed");
+        assert!(field.contains("accessible-role: AccessibleRole.text;"));
+        assert!(field.contains("accessible-label: \"Profile name\";"));
+        assert!(field.contains("accessible-label: \"Saved profiles\";"));
+        assert!(field.contains("accessible-label: \"Load profile \" + name;"));
+        let modal = slint
+            .split("component NewProfileModal inherits Rectangle {")
+            .nth(1)
+            .expect("NewProfileModal exists")
+            .split("\n}\n")
+            .next()
+            .expect("NewProfileModal is closed");
+        assert!(modal.contains("accessible-role: text-input;"));
+        assert!(modal.contains("accessible-label: \"New profile name\";"));
+        assert!(modal.contains("accessible-text: \"Close\";"));
     }
 
     #[test]
@@ -10777,6 +10872,42 @@ mod tests {
             main.contains("const SAVED_TOAST_DURATION: Duration = Duration::from_millis(1200);")
         );
         assert!(main.contains("Settings changed but not saved: {error}"));
+        // The auto-save wrapper flashes only after `autosave_profile` returned
+        // a real write (`Ok(Some(_))`). A clean no-op and a failed atomic write
+        // take the other two arms and must not toast.
+        let autosave = main
+            .split("fn autosave_now")
+            .nth(1)
+            .expect("autosave_now exists")
+            .split("struct AppState")
+            .next()
+            .expect("autosave_now is closed");
+        assert_eq!(
+            autosave.matches("flash_saved_toast").count(),
+            1,
+            "only one autosave arm flashes the toast"
+        );
+        let wrote = autosave
+            .split("Ok(Some(_)) => {")
+            .nth(1)
+            .expect("the wrote arm exists")
+            .split("Ok(None)")
+            .next()
+            .expect("the wrote arm is closed");
+        assert!(wrote.contains("flash_saved_toast"));
+        let no_op = autosave
+            .split("Ok(None)")
+            .nth(1)
+            .expect("the no-op arm exists")
+            .split("Err(error)")
+            .next()
+            .expect("the no-op arm is closed");
+        assert!(!no_op.contains("flash_saved_toast"));
+        let failed = autosave
+            .split("Err(error)")
+            .nth(1)
+            .expect("the error arm exists");
+        assert!(!failed.contains("flash_saved_toast"));
     }
 
     #[test]

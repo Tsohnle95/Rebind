@@ -399,6 +399,9 @@ component PageHeader inherits Rectangle {
 // loses the pointer, so it is visibly and honestly inert.
 component GameButton inherits Rectangle {
     in property <string> label;
+    // Spoken name for assistive technology; the visible label is right for
+    // every text button, and glyph-only buttons override it.
+    in property <string> accessible-text: root.label;
     in property <bool> primary: false;
     in property <bool> danger: false;
     in property <bool> ghost: false;
@@ -450,6 +453,9 @@ component GameButton inherits Rectangle {
     ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.accessible-text;
+        accessible-enabled: root.enabled;
         clicked => { root.clicked(); }
     }
 }
@@ -2507,6 +2513,7 @@ component ColorPickerModal inherits Rectangle {
             }
             GameButton {
                 label: "×";
+                accessible-text: "Close";
                 ghost: true;
                 btn-width: 26px;
                 btn-height: 26px;
@@ -2784,6 +2791,7 @@ component MacroEditorModal inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             GameButton {
                 label: "×";
+                accessible-text: "Close";
                 ghost: true;
                 btn-width: 26px;
                 btn-height: 26px;
@@ -2859,6 +2867,10 @@ component MacroEditorModal inherits Rectangle {
 // non-empty, and Rust keeps the modal open when the name is a duplicate.
 component NewProfileModal inherits Rectangle {
     in-out property <string> name;
+    // A rejected save (duplicate, or a name that trims to nothing) keeps the
+    // modal open and shows Rust's reason here. The window has no status line
+    // any more, so this inline line is the only visible explanation.
+    in property <string> error: "";
     callback cancel;
     callback save;
 
@@ -2893,6 +2905,7 @@ component NewProfileModal inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             GameButton {
                 label: "×";
+                accessible-text: "Close";
                 ghost: true;
                 btn-width: 26px;
                 btn-height: 26px;
@@ -2942,10 +2955,16 @@ component NewProfileModal inherits Rectangle {
             }
         }
 
+        // One hint line: the standing explanation, or the rejection reason
+        // from Rust. A fixed height keeps the card's geometry while the two
+        // sentences swap; long reasons elide here but keep their opening,
+        // which names the profile.
         Text {
-            text: "Saves the current settings as a new profile.";
-            color: Theme.dim;
+            text: root.error == "" ? "Saves the current settings as a new profile." : root.error;
+            color: root.error == "" ? Theme.dim : Theme.danger;
             font-size: 10px;
+            height: 14px;
+            overflow: elide;
         }
 
         Rectangle { height: 1px; background: Theme.border-soft; }
@@ -3118,6 +3137,10 @@ export component AppWindow inherits Window {
     // duplicate and leaves the modal open.
     in-out property <bool> new-profile-open: false;
     in-out property <string> new-profile-name: "";
+    // The modal's inline rejection reason; cleared when the name changes or a
+    // new attempt opens the modal, set by Rust when the store refuses a save.
+    in-out property <string> new-profile-error: "";
+    changed new-profile-name => { root.new-profile-error = ""; }
     // The tiny top-right confirmation. Rust latches it after a JSON-store
     // write and clears it ~1.2 s later; the card's own 180 ms opacity
     // animation is the fade.
@@ -3638,6 +3661,7 @@ export component AppWindow inherits Window {
                                 enabled: root.has-selection && !root.busy;
                                 clicked => {
                                     root.new-profile-name = "";
+                                    root.new-profile-error = "";
                                     root.new-profile-open = true;
                                 }
                             }
@@ -4733,7 +4757,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         Rectangle { horizontal-stretch: 1; }
-                                        GameButton { label: "×"; ghost: true; btn-width: 30px; btn-height: 30px; clicked => { root.inspector-open = false; } }
+                                        GameButton { label: "×"; accessible-text: "Close"; ghost: true; btn-width: 30px; btn-height: 30px; clicked => { root.inspector-open = false; } }
                                     }
                                     VerticalBox {
                                         spacing: 3px;
@@ -5258,6 +5282,7 @@ export component AppWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: max((parent.height - self.height) / 2, 24px);
             name <=> root.new-profile-name;
+            error: root.new-profile-error;
             cancel => { root.new-profile-open = false; }
             save => { root.save-new-profile(root.new-profile-name); }
         }
