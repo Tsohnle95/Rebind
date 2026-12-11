@@ -4733,39 +4733,39 @@ export component AppWindow inherits Window {
                                     // key, then what it does, then the actions.
                                     // G keys and ordinary caps use the same
                                     // layout; only ADD MACRO is G-key-only.
+                                    // Remix 20: one signature line, one action row.
+                                    // The selected key, then the two words that
+                                    // describe its state, then the bound value.
                                     HorizontalBox {
                                         spacing: 10px;
-                                        VerticalBox {
-                                            spacing: 2px;
-                                            alignment: center;
-                                            Text {
-                                                text: root.selected-key-label;
-                                                color: Theme.violet;
-                                                font-size: 22px;
-                                                font-weight: 800;
-                                                vertical-alignment: center;
-                                            }
-                                            Text {
-                                                text: root.key-kind(root.selected-key-g);
-                                                color: Theme.dim;
-                                                font-size: 9px;
-                                                font-weight: 800;
-                                                letter-spacing: 1.2px;
-                                                vertical-alignment: center;
-                                            }
+                                        alignment: start;
+                                        cross-axis-alignment: center;
+                                        Text {
+                                            text: root.selected-key-label;
+                                            color: Theme.violet;
+                                            font-size: 30px;
+                                            font-weight: 800;
+                                            vertical-alignment: center;
                                         }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        GameButton { label: "×"; accessible-text: "Close"; ghost: true; btn-width: 30px; btn-height: 30px; clicked => { root.inspector-open = false; } }
-                                    }
-                                    VerticalBox {
-                                        spacing: 3px;
-                                        Text { text: "CURRENT BINDING"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                        Text { text: root.binding-current; color: Theme.text; font-size: 15px; font-weight: 700; }
-                                    }
-                                    VerticalBox {
-                                        spacing: 3px;
-                                        Text { text: "FUNCTION"; color: Theme.dim; font-size: 9px; font-weight: 800; }
-                                        Text { text: root.binding-function; color: Theme.text; font-size: 13px; font-weight: 600; }
+                                        Text {
+                                            text: root.binding-current == "Not bound"
+                                                ? "is not bound"
+                                                : "currently bound to";
+                                            color: Theme.muted;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            visible: root.binding-current != "Not bound";
+                                            text: root.binding-current;
+                                            color: Theme.text;
+                                            font-size: 16px;
+                                            font-weight: 700;
+                                            font-family: "Menlo";
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
                                     }
                                     // Capture replaces the action row in place.
                                     if root.capture-active : VerticalBox {

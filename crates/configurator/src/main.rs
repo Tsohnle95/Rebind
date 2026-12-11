@@ -9540,9 +9540,9 @@ mod tests {
         &tail[..end]
     }
 
-    /// One inspector for every key. The dedicated G-key section, its badge and
-    /// its status words are gone; the card is the selected key's binding, its
-    /// function, and the actions that apply to that key.
+    /// One inspector for every key. The card is the selected key, the phrase
+    /// "currently bound to", the bound value and the actions. There is no
+    /// separate FUNCTION row: the binding is the whole story.
     #[test]
     fn the_key_bindings_page_is_one_shared_inspector() {
         let slint = include_str!("../ui/app.slint");
@@ -9569,11 +9569,9 @@ mod tests {
             "if root.inspector-open : KeyboardFocusCard {",
             "text: \"Select a key to modify.\";",
             "root.selected-key-label",
-            "root.key-kind(root.selected-key-g)",
-            "text: \"CURRENT BINDING\";",
-            "text: root.binding-current;",
-            "text: \"FUNCTION\";",
-            "text: root.binding-function;",
+            "currently bound to",
+            "is not bound",
+            "root.binding-current",
             "label: \"SET NEW KEYBIND\"",
             "label: \"CLEAR KEYBIND\"",
             "root.selected-key-g > 0 : GameButton { label: \"ADD MACRO\"",
