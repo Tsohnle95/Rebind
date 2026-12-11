@@ -2434,41 +2434,6 @@ component ButtonListRow inherits Rectangle {
     }
 }
 
-// One footer chip in the BUTTON MAP strip. Seven of these replace the old
-// side-button chips and mirror the seven numbered markers on the stage.
-component ButtonMapChip inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected;
-    callback clicked;
-
-    height: 34px;
-    min-width: 0px;
-    horizontal-stretch: 1;
-    border-radius: 9px;
-    background: root.selected ? Theme.surface-selected
-        : chip-ta.has-hover ? Theme.surface-hover
-        : Theme.surface-raised;
-    border-width: 1px;
-    border-color: root.selected ? Theme.violet
-        : chip-ta.has-hover ? Theme.border-hot
-        : Theme.border;
-
-    Text {
-        text: root.label;
-        color: root.selected ? Theme.violet-text : Theme.muted;
-        font-size: 9px;
-        font-weight: 800;
-        letter-spacing: 0.6px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    chip-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 // Brightness rail: a full black-to-hue gradient with the same knob language as
 // GameSlider. The gradient is a static brush; only the knob moves.
 component PickerBrightness inherits Rectangle {
@@ -4633,80 +4598,6 @@ export component AppWindow inherits Window {
                                                             font-size: 10px;
                                                             wrap: word-wrap;
                                                         }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Hairline { vertical-stretch: 0; }
-                                        // The footer strip: a BUTTON MAP with the same
-                                        // seven numbers the stage and list use. The
-                                        // active chip follows `button-index`; clicking a
-                                        // chip takes the one `select-button` path.
-                                        Rectangle {
-                                            height: SenseiLayout.footer-height;
-                                            vertical-stretch: 0;
-                                            VerticalBox {
-                                                padding: 0px;
-                                                spacing: 8px;
-                                                alignment: start;
-                                                HorizontalBox {
-                                                    height: 14px;
-                                                    padding: 0px;
-                                                    spacing: 8px;
-                                                    SectionLabel {
-                                                        label: "BUTTON MAP";
-                                                    }
-                                                    Rectangle { horizontal-stretch: 1; }
-                                                    Text {
-                                                        text: "7 BINDABLE";
-                                                        width: 64px;
-                                                        min-height: 10px;
-                                                        color: Theme.muted;
-                                                        font-size: 9px;
-                                                        font-weight: 800;
-                                                        letter-spacing: 1px;
-                                                        horizontal-alignment: right;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                                HorizontalBox {
-                                                    height: 34px;
-                                                    padding: 0px;
-                                                    spacing: 6px;
-                                                    ButtonMapChip {
-                                                        label: "1 LEFT";
-                                                        selected: root.button-index == 1;
-                                                        clicked => { root.select-button(1); }
-                                                    }
-                                                    ButtonMapChip {
-                                                        label: "2 RIGHT";
-                                                        selected: root.button-index == 2;
-                                                        clicked => { root.select-button(2); }
-                                                    }
-                                                    ButtonMapChip {
-                                                        label: "3 MIDDLE";
-                                                        selected: root.button-index == 3;
-                                                        clicked => { root.select-button(3); }
-                                                    }
-                                                    ButtonMapChip {
-                                                        label: "4 L1";
-                                                        selected: root.button-index == 4;
-                                                        clicked => { root.select-button(4); }
-                                                    }
-                                                    ButtonMapChip {
-                                                        label: "5 L2";
-                                                        selected: root.button-index == 5;
-                                                        clicked => { root.select-button(5); }
-                                                    }
-                                                    ButtonMapChip {
-                                                        label: "6 R1";
-                                                        selected: root.button-index == 6;
-                                                        clicked => { root.select-button(6); }
-                                                    }
-                                                    ButtonMapChip {
-                                                        label: "7 R2";
-                                                        selected: root.button-index == 7;
-                                                        clicked => { root.select-button(7); }
                                                     }
                                                 }
                                             }

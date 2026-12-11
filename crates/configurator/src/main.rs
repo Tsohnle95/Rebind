@@ -8059,19 +8059,10 @@ mod tests {
             7,
             "the inspector must list exactly seven bindable rows"
         );
-        assert_eq!(
-            page.matches("ButtonMapChip {").count(),
-            7,
-            "the footer must carry exactly seven BUTTON MAP chips"
+        assert!(
+            !page.contains("ButtonMapChip") && !page.contains("BUTTON MAP"),
+            "the duplicate button-map footer must not return"
         );
-        for label in [
-            "1 LEFT", "2 RIGHT", "3 MIDDLE", "4 L1", "5 L2", "6 R1", "7 R2",
-        ] {
-            assert!(
-                page.contains(&format!("label: \"{label}\";")),
-                "the footer is missing the {label} chip"
-            );
-        }
 
         // The Rust model that feeds the list is the first seven map slots, so
         // the CPI/DPI action (slot 8) can never be published as a row.
@@ -8371,8 +8362,8 @@ mod tests {
             );
         }
         for (marker, expected) in [
-            ("Hairline { vertical-stretch: 0; }", 3),
-            ("height: SenseiLayout.footer-height;", 3),
+            ("Hairline { vertical-stretch: 0; }", 2),
+            ("height: SenseiLayout.footer-height;", 2),
         ] {
             assert_eq!(
                 slint.matches(marker).count(),
