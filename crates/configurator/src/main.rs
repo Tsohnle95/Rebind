@@ -2603,6 +2603,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .unwrap()
             .buttons
             .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
+        publish_button_bindings(&ui, map);
         ui.set_button_binding(button_action_text(map.buttons[0]).into());
     }
 
@@ -2973,6 +2974,31 @@ fn binding_label(
     }
 }
 
+/// The MOUSE BUTTONS page exposes the first seven slots of the device map.
+/// Slot 8 is the CPI/DPI key: it is not user-bindable, so it must never reach
+/// the list, the numbered stage callouts or the footer chips.
+const BINDABLE_SENSEI_BUTTONS: usize = 7;
+
+/// The seven display strings published to the page's list, in button-number
+/// order. The format is the same `button_action_text` the selected binding
+/// well uses, so a row and the well can never disagree.
+fn button_binding_strings(map: peripheral_core::sensei::ButtonMap) -> Vec<String> {
+    map.buttons[..BINDABLE_SENSEI_BUTTONS]
+        .iter()
+        .map(|action| button_action_text(*action))
+        .collect()
+}
+
+/// Publish the list model. Slint's `[string]` property takes a model, the same
+/// shape `saved-colors` uses; Rust rebuilds it whenever the map is re-read.
+fn publish_button_bindings(ui: &AppWindow, map: peripheral_core::sensei::ButtonMap) {
+    let rows: Vec<slint::SharedString> = button_binding_strings(map)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    ui.set_button_bindings(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+}
+
 fn button_action_text(action: peripheral_core::sensei::ButtonAction) -> String {
     use peripheral_core::sensei::ButtonAction;
     match action {
@@ -3017,6 +3043,7 @@ fn apply_button_action(
         }
     };
     ui.set_button_binding(button_action_text(action).into());
+    publish_button_bindings(ui, map);
     match commands.try_send(Command::SenseiButton { path, map }) {
         Ok(()) => {
             counter.fetch_add(1, Ordering::Relaxed);
@@ -4239,6 +4266,10 @@ fn install_callbacks(
         };
         state.buttons = Some(peripheral_core::sensei::ButtonMap::default_map());
         state.buttons_dirty = true;
+        let map = peripheral_core::sensei::ButtonMap::default_map();
+        publish_button_bindings(&ui, map);
+        let index = usize::try_from(ui.get_button_index().clamp(1, 7) - 1).unwrap_or(0);
+        ui.set_button_binding(button_action_text(map.buttons[index]).into());
         match reset_button_tx.try_send(Command::SenseiButtonReset { path }) {
             Ok(()) => {
                 reset_button_counter.fetch_add(1, Ordering::Relaxed);
@@ -4266,6 +4297,7 @@ fn install_callbacks(
                 .buttons
                 .unwrap_or_else(peripheral_core::sensei::ButtonMap::default_map);
             ui.set_button_binding(button_action_text(map.buttons[index]).into());
+            publish_button_bindings(&ui, map);
         }
     });
 
@@ -7437,6 +7469,180 @@ mod tests {
             assert!(
                 slint.contains(constant),
                 "SenseiLayout is missing {constant}"
+            );
+        }
+    }
+
+    /// The MOUSE BUTTONS page's body is the part after the Sensei page tabs and
+    /// before the K95 pages. The button-map tests below deliberately inspect
+    /// only this slice: a label or zone id elsewhere in the window (the K95
+    /// keyboard, for example) is not part of the mouse-button contract.
+    fn sensei_button_page(slint: &str) -> &str {
+        let start = slint
+            .find("if root.sensei-page == 2 : VerticalBox {")
+            .expect("the MOUSE BUTTONS page block");
+        let tail = &slint[start..];
+        let end = tail
+            .find("if root.is-k95 : VerticalBox {")
+            .expect("the K95 pages after the Sensei pages");
+        &tail[..end]
+    }
+
+    /// Every exposed button number 1..7 has exactly one label, and number 3 is
+    /// the middle click. This is the bug the old fall-through had: index 3 fell
+    /// through to "CPI BUTTON", so the scroll wheel was impossible to name.
+    #[test]
+    fn the_button_page_exposes_seven_unique_labels() {
+        let slint = include_str!("../ui/app.slint");
+        let start = slint
+            .find("function button-label(index: int) -> string {")
+            .expect("app.slint declares button-label");
+        let function = slint[start..]
+            .split("\n    }\n")
+            .next()
+            .expect("button-label has a body");
+        let expected = [
+            (1, "LEFT CLICK"),
+            (2, "RIGHT CLICK"),
+            (3, "MIDDLE CLICK"),
+            (4, "LEFT BUTTON 1"),
+            (5, "LEFT BUTTON 2"),
+            (6, "RIGHT BUTTON 1"),
+            (7, "RIGHT BUTTON 2"),
+        ];
+        let mut labels = BTreeSet::new();
+        for (index, label) in expected {
+            assert!(
+                function.contains(&format!("if index == {index} {{ return \"{label}\"; }}")),
+                "button-label({index}) must return {label}"
+            );
+            assert!(labels.insert(label), "duplicate button label {label}");
+        }
+        assert_eq!(labels.len(), 7, "the seven exposed labels must be unique");
+        assert!(
+            function.contains("if index == 3 { return \"MIDDLE CLICK\"; }"),
+            "the middle click must not fall through to the CPI label"
+        );
+    }
+
+    /// Slot 8 is the CPI/DPI key, not a bindable button. It must be absent from
+    /// the published list, the stage callout table and the footer chips, and
+    /// the board's zone 7 must be ignored rather than selecting button 8.
+    #[test]
+    fn the_cpi_key_is_excluded_from_the_button_page() {
+        let slint = include_str!("../ui/app.slint");
+        let page = sensei_button_page(slint);
+        for forbidden in [
+            "button-index = 8",
+            "button-index: 8",
+            "button-label(8)",
+            "if z == 7",
+            "mouse-zone = 7",
+            "CPI BUTTON",
+        ] {
+            assert!(
+                !page.contains(forbidden),
+                "the MOUSE BUTTONS page must not contain {forbidden}"
+            );
+        }
+        assert_eq!(
+            page.matches("ButtonNumberBadge {").count(),
+            7,
+            "the stage must carry exactly seven numbered callouts"
+        );
+        assert_eq!(
+            page.matches("ButtonListRow {").count(),
+            7,
+            "the inspector must list exactly seven bindable rows"
+        );
+        assert_eq!(
+            page.matches("ButtonMapChip {").count(),
+            7,
+            "the footer must carry exactly seven BUTTON MAP chips"
+        );
+        for label in [
+            "1 LEFT", "2 RIGHT", "3 MIDDLE", "4 L1", "5 L2", "6 R1", "7 R2",
+        ] {
+            assert!(
+                page.contains(&format!("label: \"{label}\";")),
+                "the footer is missing the {label} chip"
+            );
+        }
+
+        // The Rust model that feeds the list is the first seven map slots, so
+        // the CPI/DPI action (slot 8) can never be published as a row.
+        let bindings = button_binding_strings(peripheral_core::sensei::ButtonMap::default_map());
+        assert_eq!(
+            bindings,
+            vec![
+                "Mouse Button 1",
+                "Mouse Button 2",
+                "Mouse Button 3",
+                "Mouse Button 4",
+                "Mouse Button 5",
+                "PageDown",
+                "PageUp",
+            ]
+        );
+        assert!(
+            !bindings.iter().any(|binding| binding == "DPI Switch"),
+            "the CPI/DPI action must not reach the seven-row list"
+        );
+    }
+
+    /// The vertical list's order is the button-number order (1..7), and each
+    /// number selects the MouseBoard zone the board actually draws. The stage
+    /// leaders still point at the same physical buttons as the old side-button
+    /// callouts did.
+    #[test]
+    fn the_button_list_order_matches_the_zone_mapping() {
+        let slint = include_str!("../ui/app.slint");
+        let page = sensei_button_page(slint);
+
+        let mut listed = Vec::new();
+        for block in page.split("ButtonListRow {").skip(1) {
+            let line = block
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with("number: "))
+                .expect("every list row declares its number");
+            let number: usize = line["number: ".len()..]
+                .trim_end_matches(';')
+                .parse()
+                .expect("the row number is an integer");
+            listed.push(number);
+        }
+        assert_eq!(
+            listed,
+            vec![1, 2, 3, 4, 5, 6, 7],
+            "the list must be in button-number order"
+        );
+
+        for (zone, number) in [(8, 1), (9, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)] {
+            assert!(
+                page.contains(&format!(
+                    "if z == {zone} {{ root.select-button({number}); }}"
+                )),
+                "zone {zone} must select button {number}"
+            );
+        }
+
+        for (number, command) in [
+            (1, "M 86 56 L 175 78"),
+            (2, "M 374 56 L 305 78"),
+            (3, "M 234 8 L 245 52"),
+            (4, "M 82 142 L 168 148"),
+            (5, "M 78 182 L 164 183"),
+            (6, "M 378 142 L 292 148"),
+            (7, "M 382 182 L 296 183"),
+        ] {
+            assert!(
+                page.contains(&format!("commands: \"{command}\"")),
+                "button {number} must keep its 1px leader to the physical button"
+            );
+            assert!(
+                page.contains(&format!("selected: root.button-index == {number};")),
+                "button {number} must follow the active selection"
             );
         }
     }
