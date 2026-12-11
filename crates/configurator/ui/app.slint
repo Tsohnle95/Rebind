@@ -4989,7 +4989,21 @@ export component AppWindow inherits Window {
                     padding-bottom: 11px;
                     HorizontalBox {
                         spacing: 10px;
-                        Rectangle { horizontal-stretch: 1; }
+                        // The status line lives here because the page body is
+                        // all cards: failures (including "Settings changed but
+                        // not saved") must stay visible without adding a
+                        // second panel to every page.
+                        Text {
+                            text: root.status;
+                            color: Theme.muted;
+                            font-size: 10px;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: text;
+                            accessible-label: "Status";
+                        }
                         // One save control, not a checkbox plus a button: it is
                         // enabled only after a Sensei apply completed this
                         // session, and it opens the confirmation below.
