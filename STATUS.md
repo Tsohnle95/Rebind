@@ -1,6 +1,6 @@
 Active card / last completed card: 10 (release usable; cards 01, 03-requires, 06, 07-persist, 08-termination, 09-requires have their earned boxes ticked; hardware-dependent pass/measure rows remain explicitly awaiting hardware)
 Project paths and exact build/test commands:
-  Repo: /Users/tdawg/code-repositories/periferal-ui (github.com/Tsohnle95/periferal-ui)
+  Repo: /Users/tdawg/code-repositories/Rebind (github.com/Tsohnle95/Rebind)
   Build/test (sandbox): `source scripts/env.sh && cargo test --workspace --locked` and `cargo build --workspace --release --locked`
   Lint: `cargo clippy --workspace --all-targets -- -D warnings` (clean). Package: `./scripts/package-macos.sh`.
   Window: `cargo run -p configurator`; headless checks: `./target/release/periferal-ui --self-check`, `--bench-json <file> --bench-idle-seconds <s>`.
