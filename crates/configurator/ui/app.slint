@@ -180,11 +180,15 @@ export global KeyboardLayout {
 // and a single 1px top glint inset by the corner radius (C01's surface
 // language). No accent border, no tick, no rail: the content defines the card.
 component Panel inherits Rectangle {
-    background: Theme.surface-card;
+    // The layout-5 focus shell is already a page surface; `flat` lets a page
+    // use the shared component without painting a second card around it.
+    in property <bool> flat: false;
+    background: root.flat ? transparent : Theme.surface-card;
     border-radius: Theme.radius;
-    border-width: 1px;
+    border-width: root.flat ? 0px : 1px;
     border-color: Theme.border;
     Rectangle {
+        visible: !root.flat;
         x: Theme.radius;
         y: 1px;
         width: max(parent.width - Theme.radius * 2, 0px);
@@ -1871,7 +1875,7 @@ component MouseLightingCard inherits Rectangle {
         // selects that light, so the selector and the mouse diagram can never
         // disagree with `palette-target`.
         TabWell {
-            width: parent.width;
+            width: 222px;
             TabButton {
                 label: "LOGO";
                 active: root.part == 1;
@@ -1888,7 +1892,7 @@ component MouseLightingCard inherits Rectangle {
 
         // The mono readout under the well: the numbers the sliders stage.
         Well {
-            width: parent.width;
+            width: 190px;
             height: 34px;
             Text {
                 x: 12px;
@@ -2515,14 +2519,22 @@ component ColorPickerModal inherits Rectangle {
     in property <float> brightness: 1.0;
     in property <float> cursor-x: 0.5;
     in property <float> cursor-y: 0.5;
+    // Saved swatches are part of the picker now: the page no longer carries a
+    // separate bottom palette strip.
+    in property <[color]> saved-colors;
+    in property <bool> saved-enabled: true;
+    callback pick-saved(color);
+    callback save-saved;
+    callback forget-saved(color);
     callback wheel(float, float);
     callback brightness-changed(float);
     callback cancel;
     callback apply;
     property <bool> wheel-dragging: false;
+    property <int> picker-tab: 0;
 
     width: 376px;
-    height: 500px;
+    height: 540px;
     background: Theme.surface-card;
     border-radius: Theme.radius;
     border-width: 1px;
@@ -2557,7 +2569,37 @@ component ColorPickerModal inherits Rectangle {
             }
         }
 
+        // Photoshop-style split: the wheel/brightness live under COLOUR, the
+        // saved swatches under SWATCHES. Content-sized, like the page tabs.
+        TabWell {
+            width: 222px;
+            TabButton {
+                label: "COLOUR";
+                active: root.picker-tab == 0;
+                clicked => { root.picker-tab = 0; }
+            }
+            TabButton {
+                label: "SWATCHES";
+                active: root.picker-tab == 1;
+                clicked => { root.picker-tab = 1; }
+            }
+        }
+
+        if root.picker-tab == 1 : VerticalBox {
+            spacing: 8px;
+            alignment: start;
+            SavedPalette {
+                saved-colors: root.saved-colors;
+                label: "SWATCHES";
+                enabled: root.saved-enabled;
+                pick(c) => { root.pick-saved(c); }
+                save => { root.save-saved(); }
+                forget(c) => { root.forget-saved(c); }
+            }
+        }
+
         HorizontalBox {
+            visible: root.picker-tab == 0;
             alignment: center;
             Rectangle {
                 width: 224px;
@@ -2616,6 +2658,7 @@ component ColorPickerModal inherits Rectangle {
         // A plain rectangle rather than a layout: the two labels are pinned to
         // the edges and cannot be squeezed out by the wheel row above.
         Rectangle {
+            visible: root.picker-tab == 0;
             height: 14px;
             Text {
                 x: 0;
@@ -2644,6 +2687,7 @@ component ColorPickerModal inherits Rectangle {
             }
         }
         PickerBrightness {
+            visible: root.picker-tab == 0;
             tint: root.tint;
             value: root.brightness;
             changed(v) => { root.brightness-changed(v); }
@@ -3129,6 +3173,8 @@ export component AppWindow inherits Window {
     // values it pushes back. Additive only: the existing callbacks above are
     // untouched.
     in-out property <bool> picker-open: false;
+    // 1 = logo, 2 = wheel, 3 = keyboard; the picker's swatch callbacks use it.
+    in-out property <int> picker-target: 1;
     in-out property <string> picker-target-label: "";
     in-out property <color> picker-color: #00ff00;
     // Full-brightness version of the current hue/saturation: the brightness
@@ -3793,6 +3839,7 @@ export component AppWindow inherits Window {
                                 width: root.sensei-content-width;
                                 height: lighting-card.preferred-height;
                                 SenseiFocusCard {
+                                    flat: true;
                                     x: (parent.width - self.width) / 2;
                                     y: 0;
                                     width: root.sensei-card-width;
@@ -3930,34 +3977,6 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        Hairline { vertical-stretch: 0; }
-                                        Rectangle {
-                                            height: SenseiLayout.footer-height;
-                                            vertical-stretch: 0;
-                                            // The saved colours for the selected
-                                            // light, one 28px strip plus its hint:
-                                            // it stays inside the 104px footer at
-                                            // every card width, ten swatches included.
-                                            VerticalBox {
-                                                x: 0;
-                                                y: 0;
-                                                width: parent.width;
-                                                height: parent.height;
-                                                padding: 0px;
-                                                spacing: 6px;
-                                                alignment: center;
-                                                SavedPalette {
-                                                    strip: true;
-                                                    padding: 0px;
-                                                    label: "SAVED · " + (root.palette-target == 2 ? "WHEEL" : "LOGO");
-                                                    saved-colors: root.saved-colors;
-                                                    enabled: root.sensei-lighting-enabled;
-                                                    pick(c) => { root.pick-saved-color(c, root.palette-target); }
-                                                    save => { root.save-saved-color(root.palette-target); }
-                                                    forget(c) => { root.forget-saved-color(c); }
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -3983,6 +4002,7 @@ export component AppWindow inherits Window {
                                 width: root.sensei-content-width;
                                 height: dpi-card.preferred-height;
                                 SenseiFocusCard {
+                                    flat: true;
                                     x: (parent.width - self.width) / 2;
                                     y: 0;
                                     width: root.sensei-card-width;
@@ -4345,6 +4365,7 @@ export component AppWindow inherits Window {
                                 width: root.sensei-content-width;
                                 height: buttons-card.preferred-height;
                                 SenseiFocusCard {
+                                    flat: true;
                                     x: (parent.width - self.width) / 2;
                                     y: 0;
                                     width: root.sensei-card-width;
@@ -5230,6 +5251,14 @@ export component AppWindow inherits Window {
             brightness: root.picker-value;
             cursor-x: root.picker-cursor-x;
             cursor-y: root.picker-cursor-y;
+            saved-colors: root.saved-colors;
+            saved-enabled: !root.busy;
+            pick-saved(c) => {
+                root.picker-open = false;
+                root.pick-saved-color(c, root.picker-target);
+            }
+            save-saved => { root.save-saved-color(root.picker-target); }
+            forget-saved(c) => { root.forget-saved-color(c); }
             wheel(x, y) => { root.picker-wheel(x, y); }
             brightness-changed(v) => { root.picker-brightness(v); }
             cancel => { root.picker-cancel(); }

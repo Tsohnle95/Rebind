@@ -345,6 +345,14 @@ impl ColorTarget {
             Self::Keyboard => "Keyboard",
         }
     }
+
+    fn index(self) -> i32 {
+        match self {
+            Self::Logo => 1,
+            Self::Wheel => 2,
+            Self::Keyboard => 3,
+        }
+    }
 }
 
 /// Which of the mouse's two lights the single lighting card edits.
@@ -5217,6 +5225,7 @@ fn install_callbacks(
             hsv,
             was_dirty,
         });
+        ui.set_picker_target(target.index());
         ui.set_picker_target_label(target.label().to_uppercase().into());
         ui.set_picker_open(true);
         sync_picker(&ui, hsv);
@@ -8432,13 +8441,13 @@ mod tests {
             );
         }
         for (marker, expected) in [
-            ("Hairline { vertical-stretch: 0; }", 2),
-            ("height: SenseiLayout.footer-height;", 2),
+            ("Hairline { vertical-stretch: 0; }", 1),
+            ("height: SenseiLayout.footer-height;", 1),
         ] {
             assert_eq!(
                 slint.matches(marker).count(),
                 expected,
-                "all three cards must reserve the rule and footer strip"
+                "only the DPI quick-preset strip keeps a card footer"
             );
         }
         assert_eq!(
