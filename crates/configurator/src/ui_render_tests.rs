@@ -6,7 +6,8 @@
 //! and paints the three Sensei pages and both K95 tabs at 1180x912 into
 //! `target/ui-render/`. The K95 captures prove the keyboard sits outside the
 //! settings card on both tabs, that LIGHTING draws the same keyboard, and that
-//! only KEY BINDINGS opens a card (with a selected key).
+//! only KEY BINDINGS opens a card (with a selected key). Two extra KEY BINDINGS
+//! captures show the ADD MACRO modal and the in-card WAITING FOR KEY row.
 //!
 //! Run it explicitly (the `set_platform` call is process-global, so the test
 //! binary must not run it beside another Slint test):
@@ -135,9 +136,13 @@ fn fill_k95_state(ui: &AppWindow) {
     ui.set_selected_key_usage(0);
     ui.set_selected_key_g(1);
     ui.set_binding_current("Numpad *".into());
+    ui.set_binding_function("Key press".into());
     ui.set_bind_result("Bound G1 to Numpad *.".into());
     ui.set_inspector_open(true);
     ui.set_capture_active(false);
+    // The live remap is running, so the inspector's G-key slot is not the
+    // ENABLE G-KEY OUTPUT button in this capture.
+    ui.set_g_remap_active(true);
     ui.set_g_remap_state(1);
 
     // LIGHTING: a staged colour, software lighting active, keyboard target.
@@ -301,4 +306,41 @@ fn render_sensei_pages() {
         println!("rendered {} ({W}x{H})", path.display());
         convert_with_sips(&path, &dir.join(format!("kbd-page-{page}.png")));
     }
+
+    // The two inspector states the page-0 capture cannot show at once: the
+    // ADD MACRO modal and the in-card WAITING FOR KEY replacement row.
+    ui.set_k95_page(0);
+    ui.set_macro_target_label("G1".into());
+    ui.set_macro_text("Ship it".into());
+    ui.set_macro_open(true);
+    render_k95_frame(&window, &dir, "kbd-page-0-macro");
+    ui.set_macro_open(false);
+    ui.set_capture_active(true);
+    render_k95_frame(&window, &dir, "kbd-page-0-capture");
+}
+
+/// Paint the current K95 state into `target/ui-render/{stem}.ppm` and, on
+/// macOS, convert it to PNG. The page is already on `k95-page == 0`.
+fn render_k95_frame(window: &MinimalSoftwareWindow, dir: &Path, stem: &str) {
+    window.set_size(PhysicalSize::new(W as u32, H as u32));
+    window.request_redraw();
+
+    let mut buffer = vec![Rgb8Pixel::default(); W * H];
+    let painted = window.draw_if_needed(|renderer| {
+        renderer.render(buffer.as_mut_slice(), W);
+    });
+    assert!(painted, "{stem} did not paint");
+
+    let first = buffer[0];
+    assert!(
+        buffer
+            .iter()
+            .any(|pixel| pixel.r != first.r || pixel.g != first.g || pixel.b != first.b),
+        "{stem} painted only one colour"
+    );
+
+    let path = dir.join(format!("{stem}.ppm"));
+    write_ppm(&path, &buffer);
+    println!("rendered {} ({W}x{H})", path.display());
+    convert_with_sips(&path, &dir.join(format!("{stem}.png")));
 }
