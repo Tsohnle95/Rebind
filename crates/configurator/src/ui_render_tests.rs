@@ -354,8 +354,22 @@ fn render_sensei_pages() {
     // capture is the fully visible pill, not its first animation frame.
     std::thread::sleep(Duration::from_millis(220));
     slint::platform::update_timers_and_animations();
-    render_k95_frame(&window, &dir, "profile-panel-saved-toast");
+    let toast_shown = render_frame_at(&window, &dir, "profile-panel-saved-toast", W, H);
+    // Clearing the property runs the 180 ms opacity animation down to zero and
+    // then the `visible` fallback retires the card. The whole toast region must
+    // change once the fade completes, i.e. the card really goes away.
     ui.set_saved_toast_visible(false);
+    std::thread::sleep(Duration::from_millis(250));
+    slint::platform::update_timers_and_animations();
+    let toast_faded = render_frame_at(&window, &dir, "profile-panel-saved-toast-faded", W, H);
+    let faded_pixels = (18..48)
+        .flat_map(|y| (1014..1162).map(move |x| (x, y)))
+        .filter(|&(x, y)| toast_shown[y * W + x] != toast_faded[y * W + x])
+        .count();
+    assert!(
+        faded_pixels > 100,
+        "the saved toast must fade out and leave the page visible again"
+    );
 
     // ── NEW PROFILE modal interaction ────────────────────────────────────
     // The offscreen platform dispatches real window events, so this proves the
