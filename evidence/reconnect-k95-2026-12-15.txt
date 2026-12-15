@@ -32,3 +32,11 @@ brightness/G input. HIDAPI callback reader restored. Current installed worker
 applies saved colour #40f429, opens the brightness reader and starts the remap
 on the current path. Memory is 16.2-16.7 MB with that HID element graph; 15 MB
 with the proven callback reader remains unresolved.
+
+After reconnect fix:
+- raw IOHIDDeviceGetReport readers re-enabled with the path-change tests
+- installed startup applies #40f429, opens K95 reader and remap on current path
+- HID elements: 7 (was 4,343)
+- installed memory: 14.4-14.7 MB steady, 14.9 MB peak over five-minute gate
+- zero stale-path/retry errors in the log
+- 107 configurator tests pass; full verify.sh passes

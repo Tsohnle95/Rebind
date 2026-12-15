@@ -1143,6 +1143,9 @@ fn spawn_key_listener(
     signal: Arc<BrightnessSignal>,
     profile_signal: Arc<ProfileSignal>,
 ) -> KeyListener {
+    let _ = &factory;
+    #[cfg(all(target_os = "macos", not(test)))]
+    let factory: TransportFactory = raw_gkey_factory();
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let (ready_tx, ready_rx) = sync_channel(1);
@@ -1880,6 +1883,16 @@ pub struct DpiCycleSnapshot {
 pub type TransportFactory =
     Arc<dyn Fn(&str) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
 
+/// G-key readers only need raw reports; bypass HIDAPI so opening the K95 does
+/// not allocate its full IOHID element graph.
+#[cfg(all(target_os = "macos", not(test)))]
+fn raw_gkey_factory() -> TransportFactory {
+    Arc::new(|path| {
+        peripheral_host::rawhid::RawTransport::open(path)
+            .map(|transport| Box::new(transport) as Box<dyn Transport>)
+    })
+}
+
 fn default_factory() -> TransportFactory {
     Arc::new(|path| {
         HidapiTransport::open(path).map(|transport| Box::new(transport) as Box<dyn Transport>)
@@ -2003,6 +2016,9 @@ fn run(
     signal: Arc<BrightnessSignal>,
     profile_signal: Arc<ProfileSignal>,
 ) {
+    #[cfg(all(target_os = "macos", not(test)))]
+    let k95_factory = raw_gkey_factory();
+    #[cfg(not(all(target_os = "macos", not(test))))]
     let k95_factory = factory.clone();
     let mut k95_transport: Option<Box<dyn Transport>> = None;
     // The control path the open handle belongs to. A different path means a
@@ -3918,6 +3934,11 @@ fn scan_gkeys(session: ScanSession<'_>) {
     } = session;
     use peripheral_core::transport::ReportKind;
 
+    let _ = factory;
+    #[cfg(all(target_os = "macos", not(test)))]
+    let raw_factory = raw_gkey_factory();
+    #[cfg(all(target_os = "macos", not(test)))]
+    let factory = &raw_factory;
     heartbeat.begin();
     let remap = actions.is_some();
     // Every line and event says "scan" or "remap" so the owner can tell which
