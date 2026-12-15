@@ -1,3 +1,88 @@
+# Status
+
+## Native UI shipping checkpoint (2026-12-13)
+
+The macOS GUI now defaults to the native Core Animation layer UI in
+`crates/configurator/src/native_ui.rs`; `--slint-ui` retains the F01 Slint
+window and Windows/Linux continue to use Slint. The stale `src/layer.rs` copy
+was removed. The native UI shares `AppState`, profiles, palettes, the single
+device worker, hotplug refresh, launch/selection auto-apply, the G-key remap
+supervisor, host DPI cycling, K95 lighting/remap/mappings, permission shortcuts
+and save-to-flash gating.
+
+Packaging/install: the standard `Rebind.app` bundles
+`Contents/Resources/native`, is signed with the existing **SnapNote Local
+Signing** identity (`dev.periferal.configurator`) and is installed at
+`~/Applications/Rebind.app`; the previous Slint app was backed up as
+`Rebind-Slint-backup.zip`. Distribution is local/ad-hoc, not Developer
+ID/notarized.
+
+Verification: full workspace tests and all-target clippy pass. The installed
+six-page cycle with an isolated config measured **16.1-17.8 MB** with no upward
+trend. `--native-render` offscreen-paints all six pages, profile/device menus,
+dialogs, capture banner and status toast to PNG; it also supports a read-only
+real-device inventory (`REBIND_RENDER_HID=1`) and reported the production
+policy would apply SenseiApply/K95Color, with remap auto-start eligible and
+three logical DPI presets, without sending a command or injecting input.
+
+Open: live owner-observed hardware writes/G-key capture, richer K95/other-device
+inspector parity, and Developer ID/notarized distribution. The historical
+checkpoints below describe the prior Slint window and remain for the hardware
+record.
+
+---
+
+Latest discovery checkpoint (2026-12-12): discovery no longer assumes two
+models. `collect` drops hidapi's empty-string serial (the Sensei 310 has no USB
+serial at all, so every serial-less unit used to share one identity token) and
+enriches each collection with IORegistry `Transport` / `Built-In` /
+`LocationID` through the `DevSrvsID:` path hidapi already exposes — read-only,
+no second HID context, no open. `Inventory.others` now carries one row per other
+attached pointer/keyboard (the Mac's internal keyboard/trackpad is one row with
+11 collections, marked built-in) instead of a `0000:0000  als collections=17`
+bucket, and housekeeping services on vendor pages are excluded. Hotplug matches
+`IOHIDDevice` rather than `IOUSBHostDevice`, so Bluetooth arrival wakes the app
+instead of waiting for the 5 s poll. Host key remapping is per device:
+`HostTarget` (VID/PID + optional serial), `apply_for` / `read_for` /
+`remove_source_for`, and `host-keymap.json` schema 2 with a schema-1 migration
+that attributes old entries to the K95. The CLI exposes it as
+`periferal keymap [--device <vid:pid>] [--serial <s>]`. The window still binds
+only the K95; the generic dialog is the next card. `cargo test --workspace
+--locked` 283 configurator / 76 core / 38 host / 3 CLI, clippy and fmt green.
+
+Window checkpoint (2026-12-12, same session): the generic path now has a UI.
+The header's Devices dialog gained an "Other input devices (n)…" footer row and
+the no-device page points at attached hardware instead of dead-ending on the
+two supported models. The new dialog lists every other pointer/keyboard with
+transport and a "keys rebindable / read only" reason, and a bindable row opens
+the two-step capture (press the key to remap, press its replacement) with
+Restore and Back. Both requests go through the worker as `Command::HostMap` /
+`HostClear` and answer on a `HostReply` channel, so no device `Event` is
+invented and the one-writer rule holds. `still-modal-other-devices` and
+`still-modal-other-keys` are captured offscreen; the Devices panel's footer row
+moved its × down 28 px and the render harness's hard-coded close hit was
+updated to match (the toast assertion had been failing on that stale hit, not
+on the toast). A live run of the generic engine on the K95 (F13→F14, temporary
+config dir) applied, listed, restored and left an empty schema-2 ownership
+record; the K95 window path is the same `apply_for(K95_TARGET, …)` code.
+`cargo test --workspace --locked` now 286 configurator / 76 core / 38 host /
+3 CLI, both render-evidence tests, clippy and fmt green. No second keyboard has
+been rebound end to end; that remains an owner-observed row in GAPS.md.
+
+Latest window checkpoint (2026-12-11): the shipping window in
+`crates/configurator/ui/app.slint` was replaced with the measured F01 "Still"
+design from `Aperture-Focus.html#11-0`. It is a fixed 1200 × 760 instrument with
+the six reference screens, the profile/device pickers, the inline hue field and
+editable hex, saved-colour swatches, the G-key inspector, and the
+permission/macro/flash/capture dialogs. The six reference pages and the dialog
+states are captured offscreen at 1:1 and compared with Chrome in
+`evidence/ui-f01-still.md`; the residual delta is the SF Pro vs Helvetica Neue
+glyph raster (geometry is measured and tested). The pre-F01 window is frozen in
+`ui/legacy.slint` solely for `--layout-lab`. `cargo test --workspace --locked`
+(287 configurator tests, 3 ignored render evidence tests), clippy and fmt are
+green; `--self-check` opened a real window at 1200 × 760 content. Hardware rows
+below are unchanged by the presentation port.
+
 Active card / last completed card: 10 (release usable; cards 01, 03-requires, 06, 07-persist, 08-termination, 09-requires have their earned boxes ticked; hardware-dependent pass/measure rows remain explicitly awaiting hardware)
 Project paths and exact build/test commands:
   Repo: /Users/tdawg/code-repositories/Rebind (github.com/Tsohnle95/Rebind)

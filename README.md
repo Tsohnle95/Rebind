@@ -3,8 +3,10 @@
 **Rebind** is the new name for the app previously released as Peripheral Configurator. The Cargo crates, the `periferal-ui` build target, the `periferal` CLI and the bundle identifier are unchanged.
 
 A small compiled desktop app for configuring wired Corsair and SteelSeries
-peripherals without iCUE or SteelSeries Engine/GG. One Slint window; stable
-Rust core; device protocols implemented from published protocol references and
+peripherals without iCUE or SteelSeries Engine/GG. One native Core Animation
+window on macOS (the F01 Slint window remains available with `--slint-ui`;
+Windows/Linux use Slint); stable Rust
+core; device protocols implemented from published protocol references and
 verified against the attached hardware.
 
 Initial release target: **macOS on Apple Silicon**. The same workspace builds
@@ -21,18 +23,28 @@ the concise release gap list is [GAPS.md](GAPS.md). Evidence lives in
 [evidence/capability-transport-table.md](evidence/capability-transport-table.md)
 and the release matrix in [evidence/acceptance-matrix.md](evidence/acceptance-matrix.md).
 
-What the window offers today:
+The window today is the **F01 "Still"** instrument: one fixed 1200 × 760
+surface with a hardware stage on the left and one editing column on the right,
+plus a six-screen rail (mouse lighting, sensitivity, mouse buttons, key
+bindings, keyboard lighting, disconnected). Device/profile pickers, the inline
+colour field and editable hex, saved-colour swatches, the action bar and the
+permission/macro/flash dialogs all read and write the same real `AppState` and
+single device worker described below. The layout constants and measured
+reference/port captures are in
+[evidence/ui-f01-still.md](evidence/ui-f01-still.md).
 
 | Device | Controls | Physical status |
 |---|---|---|
-| SteelSeries Sensei 310 (`1038:1722`) | logo + wheel colour, DPI presets 1/2, preview, apply, undo, explicit Save to device, profile save/load | released; owner-observed colour/DPI toggle |
-| Corsair K95 RGB Platinum (`1b1c:1b2d`) | static whole-keyboard colour, stop lighting, profile save/load | codec and identity query tested; owner-observed lighting check pending |
+| SteelSeries Sensei 310 (`1038:1722`) | logo + wheel colour, lighting on/off, up to four DPI presets (3–4 are loaded by Rebind’s host cycle on the CPI button), seven-button map, preview, apply, undo, explicit Save to mouse flash, profiles, saved colours | colour/DPI/button rows are owner-observed; the matrix remains the release record |
+| Corsair K95 RGB Platinum (`1b1c:1b2d`) | static whole-keyboard colour, stop/exit software lighting, key-binding inspector, G-key actions (key or modifier chord) and text macros, host remap, profiles, saved colours | codec and USB paths are tested; LED/permission rows are owner-observed in the matrix |
+
+G-key output and host remapping are macOS-only and need separate Input
+Monitoring and Accessibility grants. The window explains both and links to the
+two System Settings panes.
 
 Deliberately **not** offered: K95 onboard save (no documented, restorable
-format), K95 hardware key remapping (the firmware has no key→key field), G-key
-bindings, per-key lighting/LightEdge zones, and Sensei button remapping in the
-window (the full eight-button codec exists and is fixture-tested but its physical
-check is pending). The CLI can apply a button map for that check.
+format), K95 hardware key remapping (the firmware has no key→key field), and
+per-key lighting/LightEdge zones.
 
 K95 software lighting is host-owned RAM state: it is shown only while the app
 runs, and the app sends the three-packet documented exit sequence when it quits
@@ -53,7 +65,9 @@ always logged.
 ```sh
 cargo test --workspace --locked          # hardware-free fixtures, all OSes
 cargo build --workspace --release --locked
-cargo run -p configurator                # the window
+cargo run -p configurator                # native Core Animation window
+cargo run -p configurator -- --slint-ui   # F01 Slint fallback
+cargo run -p configurator -- --native-render  # offscreen native page/dialog PNGs
 ./target/release/periferal inventory --probe   # read-only diagnostics
 ./scripts/package-macos.sh               # dist/Rebind.app
 HARDENED=1 ZIP=1 ./scripts/package-macos.sh   # hardened-runtime flag + zip
@@ -73,7 +87,7 @@ caches crates inside `.cargo-home/`. CI and normal machines do not need it.
 
 | Command | What it does |
 |---|---|
-| `periferal inventory [--probe] [--evidence dir]` | read-only HID inventory; `--probe` opens each collection in shared mode and reads its report descriptor |
+| `periferal inventory [--probe] [--evidence dir]` | read-only HID inventory: supported devices, plus every other attached pointer/keyboard with its transport and whether it is built in; `--probe` opens each collection in shared mode and reads its report descriptor |
 | `periferal fw` | read-only firmware/identity queries for both devices |
 | `periferal sensei-apply --logo '#00ff00' --wheel '#0000ff' --dpi1 800 --dpi2 1600 [--save] [--yes]` | ordered DPI + lighting transaction; Save is separate and writes flash |
 | `periferal sensei-logo --color '#00ff00' --hold 20 [--then '#ff0000'] [--yes]` | temporary logo colour with replug/`--then` restore |
@@ -82,7 +96,7 @@ caches crates inside `.cargo-home/`. CI and normal machines do not need it.
 | `periferal sensei-dpi-set --dpi-value <n> [--save] [--yes]` | write the active preset and verify the exact value by readback |
 | `periferal k95-color --color '#0000ff' --hold 20 [--yes]` | enter software lighting mode, show a colour, then always send the exit sequence |
 | `periferal k95-leave [--yes]` | send the exit sequence after an interrupted test |
-| `periferal k95-keymap --list \| --set <src> <dst> \| --restore [--yes]` | macOS host-only key remap via the documented `UserKeyMapping` service property; only this app's entries are removed |
+| `periferal keymap [--device <vid:pid>] [--serial <s>] --list \| --set <src> <dst> \| --restore [--yes]` | macOS host-only key remap via the documented `UserKeyMapping` service property, for the K95 or any attached keyboard that publishes vendor/product ids; only this app's entries for that device are removed. `k95-keymap` remains an alias |
 | `periferal k95-debug` | transport experiment for the vendor collection (read-only identity query) |
 
 Every write requires `--yes`; `--dry-run` prints the exact bytes and sends

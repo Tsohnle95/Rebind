@@ -191,7 +191,7 @@ fn measure_reconnect_cycles(count: usize) -> usize {
     use peripheral_core::ids::CollectionRole;
     use peripheral_core::sensei::{self, DpiPreset};
     use peripheral_core::session::{Purpose, Session};
-    use peripheral_host::discover::{RawCollection, classify};
+    use peripheral_host::discover::{RawCollection, Transport, classify};
 
     fn collection(usage_page: u16, usage: u16, iface: i32) -> RawCollection {
         RawCollection {
@@ -204,6 +204,9 @@ fn measure_reconnect_cycles(count: usize) -> usize {
             usage,
             interface_number: iface,
             bus: "Usb".into(),
+            transport: Transport::Usb,
+            built_in: false,
+            location: None,
             serial_present: true,
             serial_token: Some("fixture".into()),
             path: "fixture".into(),

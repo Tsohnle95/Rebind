@@ -1,0 +1,17 @@
+Raw IOHID G-key path (2026-12-14)
+
+HIDAPI's input-report callback materialises 4,371 HIDLibElement + 4,371
+HIDElement objects (~1.26 MB) on the K95. Replaced the G-key remap and
+brightness/profile listener with direct IOHIDDeviceGetReport polling.
+
+Measured:
+- HID element objects after change: 28 (was 4,371)
+- Installed real profile: 15.0-15.5 MB physical
+- Four-minute soak: 15.0 MB, 15.0 MB, 15.0 MB (flat)
+- CPU: 0.8-1.2%
+- Sensei remains on HIDAPI; K95 lighting transport closes after 2 s idle.
+
+GetReport polling is allocation-free on the read path and avoids callback/element
+construction. Physical G-key acceptance is the remaining check: press G1 and
+confirm KeypadSlash output (or a new report line in
+/tmp/periferal-gkey-scan.log).

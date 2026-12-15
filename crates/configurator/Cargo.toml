@@ -18,12 +18,33 @@ slint = { workspace = true }
 libc = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+winit = "0.30.13"
+softbuffer = "0.4.8"
 
 [build-dependencies]
 slint-build = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString"] }
-objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSEvent", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSTimer"] }
+objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSEvent", "block2", "NSApplication", "NSWindow", "NSPanel", "NSView", "NSImage", "NSImageView", "NSColor", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSResponder", "NSBezierPath", "NSTextField", "NSFont"] }
+objc2-core-graphics = { version = "0.3", features = ["CGColor", "CGContext", "CGPath", "CGBitmapContext", "CGColorSpace", "CGImage", "CGDataProvider"] }
+objc2-core-foundation = "0.3"
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
 block2 = "0.6"
+
+
+[[bin]]
+name = "rebind-native"
+path = "src/native.rs"
+
+
+[[bin]]
+name = "rebind-display"
+path = "src/display.rs"
+
+
+[[bin]]
+name = "rebind-soft"
+path = "src/soft.rs"

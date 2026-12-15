@@ -1,0 +1,9 @@
+Native shell, installed binary, isolated config, REBIND_CYCLE=1, repeated run:
+
+20.7 MB
+21.9 MB
+21.4 MB
+21.0 MB
+
+Flat, no upward trend. This run is above the 20 MB target; the earlier
+18.9-19.6 MB run did not reproduce. No input or hardware writes.

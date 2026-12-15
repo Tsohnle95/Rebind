@@ -38,16 +38,15 @@ queries, or the Sensei lighting/DPI transfers. The optional macOS host-only key
 remap uses `hidutil` on the exact keyboard service and would be the only feature
 that might interact with TCC; it is not offered in the UI yet.
 
-## External distribution (pending)
+## External distribution (pending credentials)
 
 A Developer ID Application identity is not available in this environment, so
-the external-distribution path is not exercised. Before distributing outside
-this Mac:
-
-1. `codesign --force --options runtime --sign "Developer ID Application: ..." "dist/Rebind.app"`
-2. `xcrun notarytool submit ... --wait` with an app-specific password/profile.
-3. `xcrun stapler staple "dist/Rebind.app"` and verify with
-   `spctl --assess --type execute --verbose`.
-4. Re-run the acceptance matrix from a fresh user profile on a clean Mac.
+the external-distribution path is prepared but not exercised. `scripts/notarize-macos.sh`
+refuses to run without a real `Developer ID Application` identity and notary
+credentials, then builds a hardened bundle, submits the zip with `notarytool`,
+staples it, validates the staple/code signature and runs `spctl`. Use either
+`NOTARY_PROFILE=<keychain-profile>` or
+`APPLE_ID` + `APPLE_TEAM_ID` + `APPLE_APP_PASSWORD`. Re-run the acceptance matrix
+from a fresh user profile on a clean Mac after notarization.
 
 These are recorded as pending, not passed.

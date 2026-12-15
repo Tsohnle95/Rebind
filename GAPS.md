@@ -47,6 +47,22 @@ removed.
   has no verified hardware assignment, so G-key bindings are exposed as
   unavailable. The host remap itself stays CLI-only/experimental. See
   evidence/k95-host-remap.md.
+* **Host key remap for keyboards other than the K95**: the mechanism is shared,
+  the CLI accepts `--device <vid:pid>`, and the window's "Other input devices"
+  dialog can remap a key on any attached keyboard that publishes vendor/product
+  ids. Only the K95 path has been physically observed (the `aaaa` → `bbbb`
+  check above); a second keyboard has not been rebound end to end in the
+  window. The dialog itself is offscreen-rendered and unit-tested, not
+  hand-driven with live hardware.
+* **Generic mice cannot be rebound on macOS**: `UserKeyMapping` is a keyboard
+  usage map. A mouse this build has no codec for is listed read-only; there is
+  no host-side button remap. Do not claim one.
+* **The Mac's internal keyboard is not a target**: it publishes no
+  vendor/product id, so hidutil could only match it by product string. It is
+  listed as built-in and read-only.
+* **Windows/Linux host remap**: `hostkeymap.rs` compiles to `unsupported` there.
+  Generic discovery works (HIDAPI bus type still reports USB/Bluetooth) but
+  rows over-split because there is no `LocationID` equivalent wired yet.
 * **K95 hardware key remap**: this PID has no key→key firmware field.
 
 ## Distribution and measurement

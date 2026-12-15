@@ -157,6 +157,16 @@ pub enum Command {
     SenseiQuery {
         path: String,
     },
+    /// Read the two hardware slots and, while a 3+-preset host cycle is
+    /// active, load the next logical preset into the inactive slot. The
+    /// physical button still toggles the two slots; rewriting the inactive
+    /// one makes the next press land on the next host preset.
+    SenseiDpiCycle {
+        path: String,
+        presets: Vec<u16>,
+        snapshot: Arc<Mutex<Option<DpiCycleSnapshot>>>,
+        pending: Arc<AtomicBool>,
+    },
     SenseiButton {
         path: String,
         map: ButtonMap,
@@ -171,6 +181,21 @@ pub enum Command {
     K95MapReset,
     K95Unmap {
         src: u32,
+    },
+    /// Host key remap for any keyboard, not just the K95. The reply carries the
+    /// outcome back to the window without inventing a device `Event`.
+    HostMap {
+        target: peripheral_host::HostTarget,
+        src: u32,
+        dst: u32,
+        reply: std::sync::mpsc::Sender<HostReply>,
+    },
+    /// Remove this app's mappings for one target: one source usage, or every
+    /// entry it owns on that keyboard.
+    HostClear {
+        target: peripheral_host::HostTarget,
+        src: Option<u32>,
+        reply: std::sync::mpsc::Sender<HostReply>,
     },
     K95ScanStart {
         control_path: String,
@@ -1176,6 +1201,7 @@ fn spawn_key_listener(
             let mut harness = KeyHarness::default();
             let mut buffer = [0u8; k95::MESSAGE_SIZE];
             while !thread_stop.load(Ordering::SeqCst) {
+                let _pool = peripheral_host::AutoreleasePool::new();
                 // While the worker is writing an LED burst, do not start
                 // another read: on macOS the in-flight read serialises with the
                 // writes. Yield here instead of parking on the device.
@@ -1477,7 +1503,7 @@ const BRIGHTNESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// makes every LED report written meanwhile wait for that read to drain. Both
 /// readers (the colour-session listener and the scan/remap thread) use this
 /// short bound, then yield.
-const READER_READ_TIMEOUT: Duration = Duration::from_millis(5);
+const READER_READ_TIMEOUT: Duration = Duration::from_millis(20);
 /// Yield between reader polls, both after an empty/expired read and while the
 /// writer owns the device. One millisecond is enough to stop the reader from
 /// immediately re-parking on the device without adding human-scale latency.
@@ -1835,6 +1861,15 @@ pub struct Readback {
     pub dpi: [u16; 2],
 }
 
+/// The device's two DPI slots after one host-cycle poll. `loaded` is the
+/// value just written into the inactive slot, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpiCycleSnapshot {
+    pub active_preset: u8,
+    pub values: [u16; 2],
+    pub loaded: Option<u16>,
+}
+
 /// Opens a transport for a host-local device path. Production uses HIDAPI;
 /// tests inject a recorder so the exact packet sequence can be asserted
 /// without hardware. The scan clones the `Arc` so its thread can open
@@ -1968,11 +2003,13 @@ fn run(
     signal: Arc<BrightnessSignal>,
     profile_signal: Arc<ProfileSignal>,
 ) {
+    let k95_factory = factory.clone();
     let mut k95_transport: Option<Box<dyn Transport>> = None;
     // The control path the open handle belongs to. A different path means a
     // replug or a different collection: the old handle must not receive the
     // next burst.
     let mut k95_control_path: Option<String> = None;
+    let mut k95_idle_since: Option<Instant> = None;
     // Set once the `07 05 02` commit of a successful apply has been written.
     // This is the lighting *claim*, not handle liveness: it survives a lost
     // transport so Stop/Shutdown can reopen the path and still send the exit.
@@ -2007,10 +2044,16 @@ fn run(
     // Input Monitoring can be fixed and retried.
     let mut listener_budget = ListenerBudget::default();
     let mut brightness_log = BrightnessPressLog::default();
+    // The host DPI cycle polls every 120 ms. Opening a HIDAPI transport for
+    // each poll leaked a HID element graph per open (~4 KB) and grew the app by
+    // gigabytes per day, so keep one control transport for the whole cycle and
+    // close it whenever a normal Sensei command needs the device.
+    let mut sensei_cycle: Option<(String, Box<dyn Transport>)> = None;
     #[cfg(test)]
     let mut panic_after_command = false;
 
     loop {
+        let _pool = peripheral_host::AutoreleasePool::new();
         // Always poll, with or without a lighting session: a press observed by
         // a reader must be consumed promptly, and the no-session case must be
         // reported instead of leaving the press stranded in the signal.
@@ -2019,6 +2062,28 @@ fn run(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if matches!(
+            command,
+            Some(Command::K95Color { .. })
+                | Some(Command::K95Stop)
+                | Some(Command::K95LightingSettle)
+        ) {
+            k95_idle_since = Some(Instant::now());
+        } else if k95_idle_since.is_some_and(|since| {
+            k95_transport.is_some() && since.elapsed() >= std::time::Duration::from_secs(2)
+        }) {
+            k95_transport = None;
+            k95_control_path = None;
+            k95_idle_since = None;
+            log_scan("K95 worker: control transport closed after 2 s idle");
+            #[cfg(target_os = "macos")]
+            relieve_scan_memory();
+        }
+        if let Some(command) = &command
+            && closes_sensei_cycle(command)
+        {
+            sensei_cycle = None;
+        }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if let Some(command) = command {
                 match command {
@@ -2042,6 +2107,35 @@ fn run(
                         let event = sensei_query(&path, &factory);
                         let _ = tx.send(event);
                     }
+                    Command::SenseiDpiCycle {
+                        path,
+                        presets,
+                        snapshot,
+                        pending,
+                    } => {
+                        let reuse = sensei_cycle
+                            .as_ref()
+                            .is_some_and(|(open_path, _)| open_path == &path);
+                        if !reuse {
+                            sensei_cycle = None;
+                            if let Ok(transport) = factory(&path) {
+                                sensei_cycle = Some((path.clone(), transport));
+                            }
+                        }
+                        if let Some((_, transport)) = sensei_cycle.as_mut() {
+                            match sensei_dpi_cycle_on(transport, &presets) {
+                                Ok(next) => {
+                                    *snapshot.lock().unwrap() = Some(next);
+                                }
+                                Err(_) => {
+                                    // A stale handle (unplug/replug) must not keep
+                                    // returning errors; the next poll reopens.
+                                    sensei_cycle = None;
+                                }
+                            }
+                        }
+                        pending.store(false, Ordering::SeqCst);
+                    }
                     Command::SenseiButton { path, map } => {
                         let event = sensei_button(&path, map, &factory);
                         let _ = tx.send(event);
@@ -2053,6 +2147,19 @@ fn run(
                     Command::K95Map { src, dst } => {
                         let event = k95_map(src, dst);
                         let _ = tx.send(event);
+                    }
+                    Command::HostMap {
+                        target,
+                        src,
+                        dst,
+                        reply,
+                    } => {
+                        let _ = reply.send(host_map(&target, src, dst));
+                        return Dispatch::Continue;
+                    }
+                    Command::HostClear { target, src, reply } => {
+                        let _ = reply.send(host_clear(&target, src));
+                        return Dispatch::Continue;
                     }
                     Command::K95MapReset => {
                         let event = k95_map_reset();
@@ -2274,7 +2381,7 @@ fn run(
                         if k95_transport.is_none()
                             || k95_control_path.as_deref() != Some(path.as_str())
                         {
-                            match factory(&path) {
+                            match k95_factory(&path) {
                                 Ok(transport) => {
                                     k95_transport = Some(transport);
                                     k95_control_path = Some(path.clone());
@@ -2457,7 +2564,7 @@ fn run(
                         let exit = exit_owned_lighting(
                             &mut k95_transport,
                             &mut lighting_owned,
-                            &factory,
+                            &k95_factory,
                             &signal,
                         );
                         k95_control_path = None;
@@ -2537,7 +2644,7 @@ fn run(
                         let _ = exit_owned_lighting(
                             &mut k95_transport,
                             &mut lighting_owned,
-                            &factory,
+                            &k95_factory,
                             &signal,
                         );
                         return Dispatch::Break;
@@ -2555,7 +2662,7 @@ fn run(
             consume_brightness_presses(
                 &mut brightness,
                 &mut k95_transport,
-                &factory,
+                &k95_factory,
                 &tx,
                 &signal,
                 &mut brightness_log,
@@ -2671,7 +2778,12 @@ fn run(
         log_scan("device worker: stopping the scan panicked during cleanup");
     }
     let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        exit_owned_lighting(&mut k95_transport, &mut lighting_owned, &factory, &signal)
+        exit_owned_lighting(
+            &mut k95_transport,
+            &mut lighting_owned,
+            &k95_factory,
+            &signal,
+        )
     }));
     if let Err(payload) = cleanup {
         log_scan(&format!(
@@ -2980,11 +3092,78 @@ fn sensei_button_reset(path: &str, factory: &TransportFactory) -> Event {
     )
 }
 
+/// Outcome of one host-key request, sent on the command's own reply channel so
+/// the window can report it without a model-shaped [`Event`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostReply {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[cfg(target_os = "macos")]
+fn host_map(target: &peripheral_host::HostTarget, src: u32, dst: u32) -> HostReply {
+    use peripheral_host::hostkeymap::{self, KeyMapping};
+    match hostkeymap::apply_for(target, &[KeyMapping::new(src, dst)]) {
+        Ok(active) => HostReply {
+            ok: true,
+            message: format!(
+                "Mapped usage {src:#04x} to {dst:#04x}; {} mapping(s) active on this keyboard.",
+                active.len()
+            ),
+        },
+        Err(error) => HostReply {
+            ok: false,
+            message: format!("host mapping failed: {error}"),
+        },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn host_map(_target: &peripheral_host::HostTarget, _src: u32, _dst: u32) -> HostReply {
+    HostReply {
+        ok: false,
+        message: "host key remapping is implemented for macOS only".into(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn host_clear(target: &peripheral_host::HostTarget, src: Option<u32>) -> HostReply {
+    use peripheral_host::hostkeymap;
+    let result = match src {
+        Some(src) => {
+            hostkeymap::remove_source_for(target, src).map(|removed| if removed { 1 } else { 0 })
+        }
+        None => hostkeymap::restore_for(target),
+    };
+    match result {
+        Ok(0) => HostReply {
+            ok: true,
+            message: "No mappings on this keyboard belong to Rebind.".into(),
+        },
+        Ok(removed) => HostReply {
+            ok: true,
+            message: format!("Removed {removed} host mapping(s) from this keyboard."),
+        },
+        Err(error) => HostReply {
+            ok: false,
+            message: format!("removing host mappings failed: {error}"),
+        },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn host_clear(_target: &peripheral_host::HostTarget, _src: Option<u32>) -> HostReply {
+    HostReply {
+        ok: false,
+        message: "host key remapping is implemented for macOS only".into(),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn k95_map(src: u32, dst: u32) -> Event {
-    use peripheral_host::hostkeymap::{self, KeyMapping};
+    use peripheral_host::hostkeymap::{self, K95_TARGET, KeyMapping};
     let mapping = KeyMapping::new(src, dst);
-    match hostkeymap::apply(&[mapping]) {
+    match hostkeymap::apply_for(&K95_TARGET, &[mapping]) {
         Ok(active) => Event {
             model: Model::K95Platinum,
             ok: true,
@@ -3079,6 +3258,16 @@ fn k95_map_reset() -> Event {
 /// project must not touch, so the whole session lifecycle is written here:
 /// control writes, keyboard open attempts, the first reports, read errors and
 /// the reason the loop exited. Never write serial numbers to it.
+#[cfg(target_os = "macos")]
+fn relieve_scan_memory() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
 pub(crate) fn log_scan(message: &str) {
     // Unit tests must not append to the owner's diagnostic log; probe tests
     // capture their lines through an injected sink instead.
@@ -3906,6 +4095,12 @@ fn scan_gkeys(session: ScanSession<'_>) {
         let _ = tx.send(session(started, true, message));
     }
 
+    // The control collection is only needed for mode entry/exit. Holding it
+    // during the active session keeps HIDAPI's full element graph resident,
+    // so release it and reopen only for the exit sequence.
+    drop(control);
+    #[cfg(target_os = "macos")]
+    relieve_scan_memory();
     let mut state = ScanState::new();
     let mut key_harness = KeyHarness::default();
     let mut handle_log = |line: &str| log_scan(line);
@@ -3917,6 +4112,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
     let mut failure: Option<String> = None;
 
     while !stop.load(Ordering::SeqCst) {
+        let _pool = peripheral_host::AutoreleasePool::new();
         // Every iteration, including one where `read` only timed out, proves
         // the thread is alive. The window's ACTIVE badge is derived from this.
         heartbeat.beat();
@@ -4020,7 +4216,12 @@ fn scan_gkeys(session: ScanSession<'_>) {
         }
     }
 
-    leave_scan_mode(control.as_mut(), label, signal, handoff);
+    match factory(control_path) {
+        Ok(mut reopened) => leave_scan_mode(reopened.as_mut(), label, signal, handoff),
+        Err(error) => log_scan(&format!(
+            "G-key {label}: could not reopen the control collection to leave input mode: {error}"
+        )),
+    }
     if remap {
         release_held(&mut state, actions.as_ref(), sink);
     }
@@ -4040,7 +4241,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
 #[cfg(target_os = "macos")]
 fn k95_unmap(src: u32) -> Event {
     use peripheral_host::hostkeymap;
-    match hostkeymap::remove_source(src) {
+    match hostkeymap::remove_source_for(&hostkeymap::K95_TARGET, src) {
         Ok(true) => Event {
             model: Model::K95Platinum,
             ok: true,
@@ -4090,6 +4291,86 @@ fn k95_unmap(_src: u32) -> Event {
         gkey: None,
         readback: None,
     }
+}
+
+/// Normal Sensei commands need their own transport; close the long-lived
+/// cycle handle first so the control collection is never held twice.
+fn closes_sensei_cycle(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SenseiApply { .. }
+            | Command::SenseiPreview { .. }
+            | Command::SenseiSave { .. }
+            | Command::SenseiSetActiveDpi { .. }
+            | Command::SenseiQuery { .. }
+            | Command::SenseiButton { .. }
+            | Command::SenseiButtonReset { .. }
+    )
+}
+
+/// The next logical preset after `active` in a host cycle. If the device's
+/// active value is not in the list (for example a factory value), start at the
+/// first list entry. A two-item list is the firmware's own cycle and never
+/// needs a write.
+fn dpi_cycle_next(presets: &[u16], active: u16) -> u16 {
+    if presets.is_empty() {
+        return active;
+    }
+    match presets.iter().position(|value| *value == active) {
+        Some(index) => presets[(index + 1) % presets.len()],
+        None => presets[0],
+    }
+}
+
+/// One host-cycle poll: read the active hardware slot, then load the next
+/// logical preset into the inactive slot. The active DPI is never changed, so
+/// the pointer does not move until the owner presses the CPI button again.
+#[cfg(test)]
+fn sensei_dpi_cycle(
+    path: &str,
+    presets: &[u16],
+    factory: &TransportFactory,
+) -> Result<DpiCycleSnapshot, String> {
+    let mut transport =
+        factory(path).map_err(|error| format!("could not open the mouse: {error}"))?;
+    sensei_dpi_cycle_on(&mut transport, presets)
+}
+
+/// The per-poll body on an already-open control transport.
+fn sensei_dpi_cycle_on(
+    transport: &mut Box<dyn Transport>,
+    presets: &[u16],
+) -> Result<DpiCycleSnapshot, String> {
+    let before = read_settings_with(transport)?;
+    if before.active_preset > 1 {
+        return Err(format!("unknown active preset {}", before.active_preset));
+    }
+    let active = before.active_preset;
+    let active_value = before.dpi_presets[usize::from(active)];
+    let next = dpi_cycle_next(presets, active_value);
+    let inactive = 1 - active;
+    let mut values = before.dpi_presets;
+    let mut loaded = None;
+    // With only the two firmware presets there is no host cycle: leave both
+    // slots exactly as Apply wrote them.
+    if presets.len() > 2 && values[usize::from(inactive)] != next {
+        let preset = if inactive == 0 {
+            sensei::DpiPreset::One
+        } else {
+            sensei::DpiPreset::Two
+        };
+        let report = sensei::encode_dpi_preset(preset, next).map_err(|error| error.to_string())?;
+        transport
+            .write(&report)
+            .map_err(|error| format!("writing the next DPI preset: {error}"))?;
+        values[usize::from(inactive)] = next;
+        loaded = Some(next);
+    }
+    Ok(DpiCycleSnapshot {
+        active_preset: active,
+        values,
+        loaded,
+    })
 }
 
 fn sensei_query(path: &str, factory: &TransportFactory) -> Event {
@@ -4975,6 +5256,46 @@ mod tests {
 
     fn factory(recorder: Recorder) -> TransportFactory {
         Arc::new(move |_path| Ok(Box::new(recorder.clone())))
+    }
+
+    /// A control transport that records writes across clones and answers the
+    /// one 0x92 read with a fixed settings reply.
+    #[derive(Clone)]
+    struct CycleTransport {
+        writes: Arc<Mutex<Vec<Report>>>,
+        reply: Vec<u8>,
+    }
+
+    impl Transport for CycleTransport {
+        fn write(&mut self, report: &Report) -> Result<(), TransportError> {
+            self.writes.lock().unwrap().push(report.clone());
+            Ok(())
+        }
+
+        fn read(
+            &mut self,
+            _kind: ReportKind,
+            buf: &mut [u8],
+            _timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            let count = self.reply.len().min(buf.len());
+            buf[..count].copy_from_slice(&self.reply[..count]);
+            Ok(count)
+        }
+    }
+
+    fn cycle_factory(reply: Vec<u8>) -> (TransportFactory, Arc<Mutex<Vec<Report>>>) {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let w = Arc::clone(&writes);
+        (
+            Arc::new(move |_path| {
+                Ok(Box::new(CycleTransport {
+                    writes: Arc::clone(&w),
+                    reply: reply.clone(),
+                }) as Box<dyn Transport>)
+            }),
+            writes,
+        )
     }
 
     /// A reader-facing transport: every read times out immediately and records
@@ -6019,6 +6340,142 @@ mod tests {
             );
         }
         assert!(plan.iter().all(|report| report.payload.len() == 64));
+    }
+
+    /// The 120 ms poll must reuse the open control transport. Opening a fresh
+    /// HIDAPI handle per poll leaked a HID element graph per open and grew the
+    /// process to gigabytes; this test counts opens across two polls.
+    #[test]
+    fn cycle_polls_reuse_one_open_transport() {
+        use std::sync::atomic::AtomicUsize;
+
+        let opens = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let o = Arc::clone(&opens);
+        let w = Arc::clone(&writes);
+        let factory: TransportFactory = Arc::new(move |_| {
+            o.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(CycleTransport {
+                writes: Arc::clone(&w),
+                reply: vec![0x01, 0x02, 0x08, 0x00, 0x10, 0x00],
+            }) as Box<dyn Transport>)
+        });
+        let (mut worker, _events) = spawn_worker_with(factory).unwrap();
+        let snapshot = Arc::new(Mutex::new(None));
+        let pending = Arc::new(AtomicBool::new(false));
+
+        for poll in 0..2 {
+            *snapshot.lock().unwrap() = None;
+            pending.store(true, Ordering::SeqCst);
+            worker
+                .sender()
+                .send(Command::SenseiDpiCycle {
+                    path: "test".into(),
+                    presets: vec![900, 1700, 2500],
+                    snapshot: Arc::clone(&snapshot),
+                    pending: Arc::clone(&pending),
+                })
+                .unwrap();
+            for _ in 0..40 {
+                if snapshot.lock().unwrap().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(
+                snapshot.lock().unwrap().is_some(),
+                "poll {poll} produced no snapshot"
+            );
+            assert!(!pending.load(Ordering::SeqCst));
+        }
+        assert_eq!(opens.load(Ordering::SeqCst), 1, "one open for both polls");
+        worker.shutdown();
+    }
+
+    /// The command path used by the 120 ms window timer: no Event is emitted
+    /// (a poll must not clear another command's busy flag), the snapshot is
+    /// published, and `pending` is released.
+    #[test]
+    fn the_cycle_command_publishes_a_snapshot_and_releases_pending() {
+        let (factory, _writes) = cycle_factory(vec![0x01, 0x02, 0x08, 0x00, 0x10, 0x00]);
+        let (mut worker, _events) = spawn_worker_with(factory).unwrap();
+        let snapshot = Arc::new(Mutex::new(None));
+        let pending = Arc::new(AtomicBool::new(true));
+        worker
+            .sender()
+            .send(Command::SenseiDpiCycle {
+                path: "test".into(),
+                presets: vec![900, 1700, 2500],
+                snapshot: Arc::clone(&snapshot),
+                pending: Arc::clone(&pending),
+            })
+            .unwrap();
+        for _ in 0..40 {
+            if snapshot.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let published = snapshot.lock().unwrap().expect("cycle snapshot");
+        assert_eq!(published.active_preset, 1);
+        assert_eq!(published.values, [2500, 1700]);
+        assert_eq!(published.loaded, Some(2500));
+        assert!(!pending.load(Ordering::SeqCst), "the timer may poll again");
+        worker.shutdown();
+    }
+
+    /// The host cycle must load 2500 into the inactive slot when the firmware
+    /// has just selected 1700, so the next physical CPI press lands on 2500.
+    #[test]
+    fn host_cycle_loads_the_next_preset_into_the_inactive_slot() {
+        // 0x92 reply: active slot 2 (1700), preset 1 900, preset 2 1700.
+        let (factory, writes) = cycle_factory(vec![0x01, 0x02, 0x08, 0x00, 0x10, 0x00]);
+        let snapshot = sensei_dpi_cycle("test", &[900, 1700, 2500], &factory).unwrap();
+        assert_eq!(snapshot.active_preset, 1);
+        assert_eq!(snapshot.values, [2500, 1700]);
+        assert_eq!(snapshot.loaded, Some(2500));
+
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes[0].payload[0], 0x92);
+        assert_eq!(writes[1].payload, [0x53, 0x00, 0x01, 24, 0x00, 0x42]);
+    }
+
+    /// A two-value list is the mouse's own firmware cycle; the host must not
+    /// write it back and forth every poll.
+    #[test]
+    fn host_cycle_does_not_write_when_only_two_presets_exist() {
+        let (factory, writes) = cycle_factory(vec![0x01, 0x01, 0x08, 0x00, 0x10, 0x00]);
+        let snapshot = sensei_dpi_cycle("test", &[900, 1700], &factory).unwrap();
+        assert_eq!(snapshot.loaded, None);
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1, "only the 0x92 query may be written");
+        assert_eq!(writes[0].payload[0], 0x92);
+    }
+
+    /// Simulate the firmware toggle and the host's inactive-slot rewrite: the
+    /// physical button sees 900, 1700, 2500, 900, 1700, 2500, 900.
+    #[test]
+    fn host_cycle_sequence_is_900_1700_2500() {
+        let presets = [900, 1700, 2500];
+        let mut slots = [900, 1700];
+        let mut active = 0usize;
+        let mut seen = vec![slots[active]];
+        for _ in 0..6 {
+            active = 1 - active;
+            seen.push(slots[active]);
+            let next = dpi_cycle_next(&presets, slots[active]);
+            slots[1 - active] = next;
+        }
+        assert_eq!(seen, [900, 1700, 2500, 900, 1700, 2500, 900]);
+    }
+
+    #[test]
+    fn host_cycle_walks_900_1700_2500_and_wraps() {
+        let presets = [900, 1700, 2500];
+        assert_eq!(dpi_cycle_next(&presets, 900), 1700);
+        assert_eq!(dpi_cycle_next(&presets, 1700), 2500);
+        assert_eq!(dpi_cycle_next(&presets, 2500), 900);
+        assert_eq!(dpi_cycle_next(&presets, 800), 900);
     }
 
     #[test]
@@ -8036,6 +8493,83 @@ mod tests {
             20,
             "the new path gets a fresh, complete apply plan"
         );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_replug_path_change_never_reasserts_lighting_on_the_old_path() {
+        let old = SharedDevice::default();
+        let new = SharedDevice::default();
+        let old_shared = old.clone();
+        let new_shared = new.clone();
+        let factory: TransportFactory = Arc::new(move |path: &str| match path {
+            "old" => Ok(Box::new(old_shared.clone()) as Box<dyn Transport>),
+            "new" => Ok(Box::new(new_shared.clone()) as Box<dyn Transport>),
+            _ => Err(TransportError::Disconnected),
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        let candidate = |path: &str| -> ScanCandidates {
+            vec![ScanCandidate {
+                path: path.into(),
+                label: format!("{path} keyboard"),
+                declares_report: true,
+            }]
+        };
+        let next_gkey = |events: &Receiver<Event>| loop {
+            let event = next_event(events);
+            if event.gkey.is_some() {
+                return event;
+            }
+        };
+
+        k95_colour(&worker, "old", Rgb::RED, Vec::new());
+        assert!(next_event(&events).ok);
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "old".into(),
+                candidates: candidate("old"),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+
+        // Replug: the worker applies the saved colour on the new enumeration
+        // while the old scan is still unwinding.
+        k95_colour(&worker, "new", Rgb::BLUE, Vec::new());
+        assert!(next_event(&events).ok);
+        commands.send(Command::K95ScanStop).unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStopped));
+        commands
+            .send(Command::K95ScanStart {
+                control_path: "new".into(),
+                candidates: candidate("new"),
+                heartbeat: Arc::new(RemapHeartbeat::new()),
+            })
+            .unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStarted));
+        commands.send(Command::K95ScanStop).unwrap();
+        assert_eq!(next_gkey(&events).gkey, Some(GkeyState::ScanStopped));
+
+        // Old path: complete apply (20), one scan entry (7), one exit (2).
+        // It must never get a lighting re-assert after the new path took over.
+        wait_for_writes(&old.writes, 29);
+        assert_eq!(
+            old.writes.lock().unwrap().len(),
+            29,
+            "the old control path must not receive a re-assert after replug"
+        );
+        let new_writes = new.writes.lock().unwrap().clone();
+        assert!(new_writes.len() >= 20 + 7 + 2);
+        assert!(
+            new_writes
+                .iter()
+                .filter(|r| r.payload.starts_with(&[0x07, 0x05, 0x02]))
+                .count()
+                >= 2,
+            "the new path owns lighting and must be re-asserted"
+        );
+        drop(new_writes);
         worker.shutdown();
     }
 

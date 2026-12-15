@@ -161,6 +161,191 @@ impl HidapiTransport {
     }
 }
 
+/// Read-only per-service metadata from the IORegistry.
+///
+/// HIDAPI already exposes the service path as `DevSrvsID:<registry entry id>`,
+/// so the id can be resolved back to one `IOHIDDevice` service and its
+/// properties read without a second HID context, without opening the device and
+/// without any TCC grant. Nothing here writes or seizes anything.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceMeta {
+    /// Raw IOKit transport string: `USB`, `Bluetooth`, `FIFO`, `SPI`, …
+    pub transport: Option<String>,
+    /// The OS says this is part of the machine (Apple internal keyboard etc.).
+    pub built_in: bool,
+    /// Physical port/path id. Collections of one device share it, which is what
+    /// makes "one physical device, one row" possible for unknown hardware.
+    pub location: Option<u32>,
+}
+
+/// Metadata for one HIDAPI path. Never fails: an unknown or unparsable path, or
+/// a non-macOS host, yields the empty metadata.
+pub fn device_meta(path: &str) -> DeviceMeta {
+    #[cfg(target_os = "macos")]
+    {
+        macos::device_meta(path).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        DeviceMeta::default()
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ffi::{CStr, c_void};
+
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    use core_foundation_sys::base::{CFGetTypeID, CFRelease, CFTypeRef};
+    use core_foundation_sys::number::{
+        CFBooleanGetTypeID, CFBooleanGetValue, CFBooleanRef, CFNumberGetTypeID, CFNumberGetValue,
+        CFNumberRef, kCFNumberSInt64Type,
+    };
+    use core_foundation_sys::string::{
+        CFStringGetCString, CFStringGetTypeID, CFStringRef, kCFStringEncodingUTF8,
+    };
+
+    use super::DeviceMeta;
+
+    type IoService = u32;
+    type MachPort = u32;
+    const K_IO_MAIN_PORT_DEFAULT: MachPort = 0;
+    const MAX_STRING: usize = 256;
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IORegistryEntryIDMatching(
+            entry_id: u64,
+        ) -> core_foundation_sys::dictionary::CFMutableDictionaryRef;
+        /// Consumes `matching` in both the success and failure cases.
+        fn IOServiceGetMatchingService(
+            main_port: MachPort,
+            matching: core_foundation_sys::dictionary::CFDictionaryRef,
+        ) -> IoService;
+        fn IORegistryEntryCreateCFProperty(
+            entry: IoService,
+            key: CFTypeRef,
+            allocator: *const c_void,
+            options: u32,
+        ) -> CFTypeRef;
+        fn IOObjectRelease(object: IoService) -> i32;
+    }
+
+    pub fn device_meta(path: &str) -> Option<DeviceMeta> {
+        let entry_id: u64 = path.strip_prefix("DevSrvsID:")?.parse().ok()?;
+        unsafe {
+            let matching = IORegistryEntryIDMatching(entry_id);
+            if matching.is_null() {
+                return None;
+            }
+            let service = IOServiceGetMatchingService(K_IO_MAIN_PORT_DEFAULT, matching);
+            if service == 0 {
+                return None;
+            }
+            let meta = DeviceMeta {
+                transport: string_property(service, "Transport"),
+                built_in: bool_property(service, "Built-In"),
+                location: number_property(service, "LocationID").map(|value| value as u32),
+            };
+            IOObjectRelease(service);
+            Some(meta)
+        }
+    }
+
+    /// Returns an owned reference that the caller must release.
+    unsafe fn property(service: IoService, key: &str) -> CFTypeRef {
+        let key_string = CFString::new(key);
+        unsafe {
+            IORegistryEntryCreateCFProperty(
+                service,
+                key_string.as_concrete_TypeRef() as CFTypeRef,
+                std::ptr::null(),
+                0,
+            )
+        }
+    }
+
+    unsafe fn string_property(service: IoService, key: &str) -> Option<String> {
+        let value = unsafe { property(service, key) };
+        if value.is_null() {
+            return None;
+        }
+        let parsed = unsafe {
+            if CFGetTypeID(value) == CFStringGetTypeID() {
+                let mut buffer = [0i8; MAX_STRING];
+                let ok = CFStringGetCString(
+                    value as CFStringRef,
+                    buffer.as_mut_ptr(),
+                    MAX_STRING as isize,
+                    kCFStringEncodingUTF8,
+                );
+                if ok != 0 {
+                    Some(
+                        CStr::from_ptr(buffer.as_ptr())
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        unsafe { CFRelease(value) };
+        parsed.filter(|text| !text.is_empty())
+    }
+
+    /// `Built-In` is documented as a number but ships as either a boolean or 1/0.
+    unsafe fn bool_property(service: IoService, key: &str) -> bool {
+        let value = unsafe { property(service, key) };
+        if value.is_null() {
+            return false;
+        }
+        let parsed = unsafe {
+            match CFGetTypeID(value) {
+                id if id == CFBooleanGetTypeID() => CFBooleanGetValue(value as CFBooleanRef),
+                id if id == CFNumberGetTypeID() => {
+                    let mut number: i64 = 0;
+                    let ok = CFNumberGetValue(
+                        value as CFNumberRef,
+                        kCFNumberSInt64Type,
+                        std::ptr::addr_of_mut!(number).cast(),
+                    );
+                    ok && number != 0
+                }
+                _ => false,
+            }
+        };
+        unsafe { CFRelease(value) };
+        parsed
+    }
+
+    unsafe fn number_property(service: IoService, key: &str) -> Option<i64> {
+        let value = unsafe { property(service, key) };
+        if value.is_null() {
+            return None;
+        }
+        let parsed = unsafe {
+            if CFGetTypeID(value) == CFNumberGetTypeID() {
+                let mut number: i64 = 0;
+                let ok = CFNumberGetValue(
+                    value as CFNumberRef,
+                    kCFNumberSInt64Type,
+                    std::ptr::addr_of_mut!(number).cast(),
+                );
+                ok.then_some(number)
+            } else {
+                None
+            }
+        };
+        unsafe { CFRelease(value) };
+        parsed
+    }
+}
+
 impl Transport for HidapiTransport {
     fn write(&mut self, report: &Report) -> Result<(), TransportError> {
         let bytes = report.framed();

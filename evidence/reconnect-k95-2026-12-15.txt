@@ -1,0 +1,34 @@
+K95 reconnect regression (2026-12-15)
+
+Observed live log after replug:
+- K95 enumerated with a new DevSrvsID
+- saved colour applied once on the new path
+- G-key remap and brightness reader kept retrying the old path
+- "K95 lighting re-assert FAILED ... device disconnected"
+- "K95 keys: no readable collection; the brightness and profile keys cannot be seen"
+
+Root causes:
+1. Native refresh hard-coded k95_reconnect=false and did not compare the
+   K95 enumerated control path.
+2. Slint compared identity; K95 has no serial, so identity survives a replug.
+3. Worker path-change ownership had no regression test.
+
+Fixes:
+- native and Slint now compare control_collection().raw.path
+- native AppState::apply_inventory_refresh sets remap_reconnect and clears the
+  returning device's launch/applied claims so its saved profile is re-applied
+- native remap tick consumes remap_reconnect
+- worker path-change regression test
+
+Tests passing:
+- a_replugged_k95_with_the_same_identity_still_sets_reconnect_by_path
+- a_replug_path_change_never_reasserts_lighting_on_the_old_path
+- existing a_k95_reconnect_restarts_the_remap, a_reconnect_reapplies_the_saved_profile,
+  a_new_control_path_reopens_the_transport
+- workspace 107 configurator tests + full verify.sh
+
+Production raw polling was reverted because it was not physically validated for
+brightness/G input. HIDAPI callback reader restored. Current installed worker
+applies saved colour #40f429, opens the brightness reader and starts the remap
+on the current path. Memory is 16.2-16.7 MB with that HID element graph; 15 MB
+with the proven callback reader remains unresolved.

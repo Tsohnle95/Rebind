@@ -39,7 +39,9 @@ USAGE:
     periferal profile-save [--logo <#rrggbb>] [--wheel <#rrggbb>] [--dpi1 <n>] [--dpi2 <n>]
                            [--keyboard-color <#rrggbb>] [--name <name>] [--lighting on|off]
     periferal profile-list
-    periferal k95-keymap --list | --set <src-usage> <dst-usage> | --restore [--yes]
+    periferal keymap [--device <vid:pid>] [--serial <s>] --list
+                     | --set <src-usage> <dst-usage> [--dry-run] [--yes]
+                     | --restore [--dry-run] [--yes]
     periferal sensei-button --index <1-8> (--keyboard <usage> | --mouse <1-8> | --dpi | --disabled)
                             [--save] [--dry-run] [--yes]
     periferal version
@@ -58,6 +60,11 @@ OPTIONS:
     --feature-read      After writing, try a FEATURE report read.
     --repeat <n>        Repeat the k95-debug exchange n times (default 1).
     --list              List the current macOS user key mappings.
+    --device <vid:pid>  Keyboard a host mapping applies to (default the K95).
+                        Use `inventory` to see attached devices; only devices
+                        that publish vendor/product ids can be targeted.
+    --serial <serial>   Target one unit of a keyboard model instead of every
+                        unit with the same vendor/product id.
     --restore           Remove only the mappings this app created.
     --src <usage>       Source usage for --set (hex or decimal).
     --dst <usage>       Destination usage for --set (hex or decimal).
@@ -98,6 +105,10 @@ struct Options {
     restore: bool,
     src: Option<u64>,
     dst: Option<u64>,
+    /// `keymap --device VID:PID`: which keyboard a host mapping applies to.
+    device: Option<String>,
+    /// `keymap --serial <serial>`: target one unit of a keyboard model.
+    serial: Option<String>,
     index: Option<usize>,
     keyboard: Option<u8>,
     keyboard_color: Option<Rgb>,
@@ -170,6 +181,20 @@ impl Options {
                     );
                 }
                 "--list" => options.list = true,
+                "--device" => {
+                    options.device = Some(
+                        iter.next()
+                            .ok_or_else(|| "--device requires a VID:PID".to_string())?
+                            .clone(),
+                    );
+                }
+                "--serial" => {
+                    options.serial = Some(
+                        iter.next()
+                            .ok_or_else(|| "--serial requires a value".to_string())?
+                            .clone(),
+                    );
+                }
                 "--restore" => options.restore = true,
                 "--set" => {
                     let src = iter.next().ok_or_else(|| {
@@ -369,7 +394,7 @@ fn main() -> ExitCode {
             None => Err("k95-color requires --color <#rrggbb>".into()),
         },
         "k95-leave" => hw::k95_leave(options.dry_run, options.yes),
-        "k95-keymap" => hw::k95_keymap(&options),
+        "k95-keymap" | "keymap" => hw::k95_keymap(&options),
         "sensei-button" => hw::sensei_button(&options),
         "enumerate-stress" => hw::enumerate_stress(options.repeat.unwrap_or(20)),
         "profile-save" => hw::profile_save(&options),
@@ -524,6 +549,7 @@ fn print_inventory(inventory: &Inventory, probed: bool) {
                 "  serial=absent"
             }
         );
+        println!("  transport={}", device.transport.label());
         for (index, collection) in device.collections.iter().enumerate() {
             let marker = if device.control == Some(index) {
                 "*"
@@ -542,14 +568,24 @@ fn print_inventory(inventory: &Inventory, probed: bool) {
         }
     }
 
-    if !inventory.unknown.is_empty() {
-        println!("\nUnknown HID devices (discovery only, never written):");
-        for unknown in &inventory.unknown {
+    if !inventory.others.is_empty() {
+        println!("\nOther input devices (read-only; no writer accepts them):");
+        for device in &inventory.others {
             println!(
-                "  {} {}  collections={}",
-                unknown.usb_id,
-                unknown.product.as_deref().unwrap_or("(no product string)"),
-                unknown.collections
+                "  {:<46} {:<10} {}  collections={}{}",
+                device.label(),
+                device.transport.label(),
+                if device.built_in {
+                    "built-in"
+                } else {
+                    "external "
+                },
+                device.collections.len(),
+                if device.can_bind_keys {
+                    "  host-key-rebind=available"
+                } else {
+                    ""
+                }
             );
         }
     }

@@ -1,0 +1,36 @@
+--- sample 1 21:38:18 ---
+ 79472   1.2 01:44
+Physical footprint:         43.9M
+Physical footprint (peak):  45.6M
+    4364     698240     160.0   HIDLibElement                                     ObjC    HID
+    4364     558592     128.0   HIDElement                                        ObjC    IOKit
+--- sample 2 21:39:24 ---
+ 79424   1.2 02:50
+Physical footprint:         43.9M
+Physical footprint (peak):  45.6M
+    4364     698240     160.0   HIDLibElement                                     ObjC    HID
+    4364     558592     128.0   HIDElement                                        ObjC    IOKit
+--- sample 3 21:40:28 ---
+ 78704   1.2 03:54
+Physical footprint:         43.9M
+Physical footprint (peak):  45.6M
+    4364     698240     160.0   HIDLibElement                                     ObjC    HID
+    4364     558592     128.0   HIDElement                                        ObjC    IOKit
+--- sample 4 21:41:33 ---
+ 43952   1.3 04:59
+Physical footprint:         43.9M
+Physical footprint (peak):  45.6M
+    4364     698240     160.0   HIDLibElement                                     ObjC    HID
+    4364     558592     128.0   HIDElement                                        ObjC    IOKit
+--- sample 5 21:42:42 ---
+ 44112   1.4 06:08
+Physical footprint:         43.9M
+Physical footprint (peak):  45.6M
+    4364     698240     160.0   HIDLibElement                                     ObjC    HID
+    4364     558592     128.0   HIDElement                                        ObjC    IOKit
+--- sample 6 21:43:53 ---
+ 45840   1.1 07:19
+Physical footprint:         43.9M
+Physical footprint (peak):  45.6M
+    4364     698240     160.0   HIDLibElement                                     ObjC    HID
+    4364     558592     128.0   HIDElement                                        ObjC    IOKit

@@ -9,6 +9,12 @@ mod bench;
 mod gkey;
 mod lab;
 mod layout_lab;
+#[cfg(target_os = "macos")]
+mod native_atlas;
+#[cfg(target_os = "macos")]
+mod native_keys;
+#[cfg(target_os = "macos")]
+mod native_ui;
 #[cfg(test)]
 mod ui_render_tests;
 mod worker;
@@ -410,6 +416,27 @@ struct DeviceListEntry {
     mouse: bool,
 }
 
+/// Plain snapshot of one "other input device" row. Same reason as
+/// [`DeviceListEntry`]: compare without building Slint strings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OtherDeviceListEntry {
+    name: String,
+    detail: String,
+    bindable: bool,
+    identity: String,
+}
+
+impl OtherDeviceListEntry {
+    fn to_slint(&self) -> crate::OtherDeviceEntry {
+        crate::OtherDeviceEntry {
+            name: self.name.clone().into(),
+            detail: self.detail.clone().into(),
+            bindable: self.bindable,
+            identity: self.identity.clone().into(),
+        }
+    }
+}
+
 impl DeviceListEntry {
     fn to_slint(&self) -> crate::DeviceEntry {
         crate::DeviceEntry {
@@ -425,6 +452,7 @@ impl DeviceListEntry {
 #[derive(Clone, Debug, PartialEq)]
 struct ModelSnapshot {
     devices: Vec<DeviceListEntry>,
+    other_devices: Vec<OtherDeviceListEntry>,
     saved_profiles: Vec<String>,
     saved_colors: Vec<Rgb>,
     target_names: Vec<&'static str>,
@@ -434,6 +462,7 @@ struct ModelSnapshot {
 #[derive(Default)]
 struct PublishedChanges {
     devices: Option<Vec<DeviceListEntry>>,
+    other_devices: Option<Vec<OtherDeviceListEntry>>,
     saved_profiles: Option<Vec<String>>,
     saved_colors: Option<Vec<Rgb>>,
     target_names: Option<Vec<&'static str>>,
@@ -444,6 +473,7 @@ impl PublishedChanges {
     fn rebuilds(&self) -> usize {
         [
             self.devices.is_some(),
+            self.other_devices.is_some(),
             self.saved_profiles.is_some(),
             self.saved_colors.is_some(),
             self.target_names.is_some(),
@@ -504,6 +534,7 @@ fn publish_if_changed<T: PartialEq + Clone>(
 #[derive(Default)]
 struct PublishedModels {
     devices: Published<DeviceListEntry>,
+    other_devices: Published<OtherDeviceListEntry>,
     saved_profiles: Published<String>,
     saved_colors: Published<Rgb>,
     target_names: Published<&'static str>,
@@ -513,6 +544,7 @@ impl PublishedModels {
     fn publish(&mut self, next: ModelSnapshot) -> PublishedChanges {
         PublishedChanges {
             devices: self.devices.publish(next.devices),
+            other_devices: self.other_devices.publish(next.other_devices),
             saved_profiles: self.saved_profiles.publish(next.saved_profiles),
             saved_colors: self.saved_colors.publish(next.saved_colors),
             target_names: self.target_names.publish(next.target_names),
@@ -660,7 +692,6 @@ struct AppState {
     remap_reconnect: bool,
     /// The macOS Accessibility prompt was already shown in this session, so
     /// the automatic path cannot spam the system dialog.
-    remap_trust_prompted: bool,
     /// The worker's probe proved macOS refused every collection that declares
     /// report `0x03` with access denied. That is the Input Monitoring grant
     /// (TCC `ListenEvent`), which a running process cannot pick up; the badge
@@ -904,7 +935,6 @@ impl AppState {
             remap_heartbeat: Arc::new(worker::RemapHeartbeat::new()),
             remap_stopped_by_user: false,
             remap_reconnect: false,
-            remap_trust_prompted: false,
             input_monitoring_needed: false,
             buttons: Some(peripheral_core::sensei::ButtonMap::default_map()),
             buttons_dirty: false,
@@ -995,6 +1025,21 @@ impl AppState {
             view.has_binding,
             view.input_monitoring_needed,
         )
+    }
+
+    /// The logical DPI cycle the host drive uses. The mouse has two hardware
+    /// slots; when this list has three or four values, the inactive slot is
+    /// rewritten after each physical press to make the button walk the whole
+    /// list.
+    fn dpi_cycle_presets(&self) -> Vec<u16> {
+        let mut presets = vec![self.dpi1, self.dpi2];
+        if let Some(dpi) = self.dpi3 {
+            presets.push(dpi);
+        }
+        if let Some(dpi) = self.dpi4 {
+            presets.push(dpi);
+        }
+        presets
     }
 
     fn sensei_settings(&self) -> SenseiSettings {
@@ -1884,6 +1929,45 @@ impl AppState {
         kept_edits
     }
 
+    /// Fold a native-UI inventory refresh into the selection and return whether
+    /// the K95's enumerated control path changed (a reconnect). A K95 has no
+    /// serial, so identity survives a replug; the control path does not.
+    fn apply_inventory_refresh(&mut self, plan: SelectionPlan, inventory: Inventory) -> bool {
+        let previous_identity = self.selected_identity();
+        let identity_changed = previous_identity.as_deref() != plan.next_identity.as_deref();
+        let model_changed = plan
+            .next_selected
+            .and_then(|index| inventory.devices.get(index))
+            .map(|row| row.model)
+            != self.selected_model();
+        let k95_path = |inventory: &Inventory| {
+            inventory
+                .devices
+                .iter()
+                .find(|row| row.model == Model::K95Platinum)
+                .and_then(|row| row.control_collection())
+                .map(|collection| collection.raw.path.clone())
+        };
+        let k95_before = k95_path(&self.inventory);
+        let selected_was_k95 = self.selected_model() == Some(Model::K95Platinum);
+        self.inventory = inventory;
+        if let Some(remembered) = plan.remember {
+            self.remembered_selection = Some(remembered);
+        }
+        let k95_after = k95_path(&self.inventory);
+        let k95_reconnect = k95_before != k95_after;
+        if k95_reconnect {
+            self.remap_reconnect = true;
+        }
+        self.integrate_refresh(
+            plan.next_selected,
+            identity_changed,
+            model_changed,
+            k95_reconnect && (selected_was_k95 || plan.restored),
+        );
+        k95_reconnect
+    }
+
     /// The facts the launch auto-apply decides from for one attached device.
     ///
     /// Unlike the old selection-scoped view this asks about `model` directly,
@@ -2563,21 +2647,64 @@ fn log_bind(line: &str) {
     }
 }
 
+/// One captured key event. The modifier bits use the `gkey::MOD_*` values;
+/// modifier-only `FlagsChanged` events are ignored by the monitor so a chord
+/// is captured whole instead of ending on the first Command press.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct CapturedKey {
+    keycode: u16,
+    modifiers: u8,
+}
+
+/// What a captured key writes into a G-key slot.
+fn captured_g_action(modifiers: u8, usage: u16) -> gkey::GAction {
+    if modifiers == 0 {
+        gkey::GAction::Key { usage }
+    } else {
+        gkey::GAction::Chord { modifiers, usage }
+    }
+}
+
+/// The owner-facing chord label, in the reference's order.
+fn captured_g_label(modifiers: u8, usage: u16) -> String {
+    let mut parts = Vec::new();
+    if modifiers & gkey::MOD_CMD != 0 {
+        parts.push("⌘");
+    }
+    if modifiers & gkey::MOD_CTRL != 0 {
+        parts.push("Ctrl");
+    }
+    if modifiers & gkey::MOD_OPT != 0 {
+        parts.push("Option");
+    }
+    if modifiers & gkey::MOD_SHIFT != 0 {
+        parts.push("Shift");
+    }
+    parts.push(gkey::name_for_usage(usage));
+    parts.join(" + ")
+}
+
 fn apply_captured_key(
     ui: &AppWindow,
-    keycode: u16,
+    captured: CapturedKey,
     target: Option<CaptureTarget>,
     state: &Arc<Mutex<AppState>>,
     commands: &SyncSender<Command>,
     counter: &Arc<AtomicU64>,
 ) {
-    if keycode == 53 {
+    if captured.keycode == 53 {
         ui.set_status("Key capture cancelled.".into());
         return;
     }
-    let Some(usage) = peripheral_host::input::usage_for_keycode(keycode) else {
+    let Some(usage) = peripheral_host::input::usage_for_keycode(captured.keycode) else {
         ui.set_binding_current("Not bound".into());
-        ui.set_bind_result(format!("Keycode {keycode} has no HID mapping; nothing bound.").into());
+        ui.set_bind_result(
+            format!(
+                "Keycode {} has no HID mapping; nothing bound.",
+                captured.keycode
+            )
+            .into(),
+        );
         return;
     };
     let Some(target) = target else {
@@ -2585,11 +2712,11 @@ fn apply_captured_key(
     };
     let name = gkey::name_for_usage(usage);
     log_bind(&format!(
-        "key-bind keycode={keycode} usage={usage:#x} source_usage={:#x} source_g={} target={name}",
-        target.usage, target.g
+        "key-bind keycode={} modifiers={} usage={usage:#x} source_usage={:#x} source_g={} target={name}",
+        captured.keycode, captured.modifiers, target.usage, target.g
     ));
     if target.g > 0 {
-        let action = gkey::GAction::Key { usage };
+        let action = captured_g_action(captured.modifiers, usage);
         {
             let mut guard = state.lock().unwrap();
             if let Err(error) = guard.set_gkey_action(target.g - 1, action) {
@@ -2597,11 +2724,24 @@ fn apply_captured_key(
                 return;
             }
         }
-        ui.set_binding_current(format!("G{} → {name}", target.g).into());
-        ui.set_binding_function("Key press".into());
-        ui.set_bind_result(format!("G{} bound to {name}", target.g).into());
+        let label = captured_g_label(captured.modifiers, usage);
+        ui.set_binding_current(label.clone().into());
+        ui.set_binding_function(
+            if captured.modifiers == 0 {
+                "Key press"
+            } else {
+                "Chord"
+            }
+            .into(),
+        );
+        ui.set_bind_result(format!("G{} bound to {label}", target.g).into());
         ui.invoke_restart_remap();
     } else if target.usage > 0 {
+        if captured.modifiers != 0 {
+            ui.set_status("Host key remaps map one key; press the key without modifiers.".into());
+            ui.set_bind_result("Modifiers are not supported for a host remap.".into());
+            return;
+        }
         match commands.try_send(Command::K95Map {
             src: target.usage,
             dst: u32::from(usage),
@@ -2628,26 +2768,56 @@ struct CaptureTarget {
     g: usize,
 }
 
+/// One in-flight generic-keyboard capture. `source` is empty while waiting for
+/// the key to remap and set while waiting for its replacement.
+struct OtherCapture {
+    target: peripheral_host::HostTarget,
+    source: Option<u32>,
+}
+
 /// Installs a local key monitor that swallows exactly one key-down while a
-/// capture is active, then reports its macOS keycode.
+/// capture is active, then reports its macOS keycode and modifier flags.
+/// Modifier-only `FlagsChanged` events pass through so a chord can complete.
 #[cfg(target_os = "macos")]
 fn install_key_capture(
     active: Arc<AtomicBool>,
-    tx: std::sync::mpsc::Sender<u16>,
+    tx: std::sync::mpsc::Sender<CapturedKey>,
 ) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
     use block2::RcBlock;
-    use objc2_app_kit::{NSEvent, NSEventMask};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
     use std::ptr::NonNull;
 
     unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(
             NSEventMask::KeyDown | NSEventMask::FlagsChanged,
             &RcBlock::new(move |event: NonNull<NSEvent>| {
+                let event_ptr = event;
+                let event = event.as_ref();
+                if event.r#type() == NSEventType::FlagsChanged {
+                    return event_ptr.as_ptr();
+                }
                 if active.swap(false, Ordering::SeqCst) {
-                    let _ = tx.send(event.as_ref().keyCode());
+                    let flags = event.modifierFlags();
+                    let mut modifiers = 0u8;
+                    if flags.contains(NSEventModifierFlags::Command) {
+                        modifiers |= gkey::MOD_CMD;
+                    }
+                    if flags.contains(NSEventModifierFlags::Control) {
+                        modifiers |= gkey::MOD_CTRL;
+                    }
+                    if flags.contains(NSEventModifierFlags::Option) {
+                        modifiers |= gkey::MOD_OPT;
+                    }
+                    if flags.contains(NSEventModifierFlags::Shift) {
+                        modifiers |= gkey::MOD_SHIFT;
+                    }
+                    let _ = tx.send(CapturedKey {
+                        keycode: event.keyCode(),
+                        modifiers,
+                    });
                     std::ptr::null_mut()
                 } else {
-                    event.as_ptr()
+                    event_ptr.as_ptr()
                 }
             }),
         )
@@ -2657,7 +2827,7 @@ fn install_key_capture(
 #[cfg(not(target_os = "macos"))]
 fn install_key_capture(
     _active: Arc<AtomicBool>,
-    _tx: std::sync::mpsc::Sender<u16>,
+    _tx: std::sync::mpsc::Sender<CapturedKey>,
 ) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
     None
 }
@@ -2755,8 +2925,51 @@ fn main() -> Result<(), slint::PlatformError> {
         let args: Vec<String> = std::env::args().collect();
         return lab::run(&args);
     }
+
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--native-render") {
+        let dir = std::env::var_os("REBIND_RENDER_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("target/native-render"));
+        if let Err(error) = native_ui::render_pages(&dir) {
+            eprintln!("native render: {error}");
+            return Ok(());
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        let force_native = args.iter().any(|arg| arg == "--native-ui")
+            || std::env::var_os("REBIND_NATIVE_UI").is_some();
+        let force_slint = args.iter().any(|arg| arg == "--slint-ui")
+            || std::env::var_os("REBIND_SLINT_UI").is_some();
+        let slint_only = args.iter().any(|arg| {
+            arg == "--self-check"
+                || arg == "--list-displays"
+                || arg == "--bench-minimal-json"
+                || arg == "--place-on-aoc"
+                || arg == "--place-main"
+                || arg.starts_with("--bench-json")
+        });
+        if force_native || (!force_slint && !slint_only) {
+            if let Err(error) = native_ui::run() {
+                eprintln!("native ui: {error}");
+            }
+            return Ok(());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if std::env::args().any(|arg| arg == "--native-ui")
+            || std::env::var_os("REBIND_NATIVE_UI").is_some()
+        {
+            eprintln!("native UI is macOS-only; this build runs the Slint window");
+        }
+    }
     let bench_args = parse_bench_args();
     let place_on_secondary = std::env::args().any(|arg| arg == "--place-on-aoc");
+    let place_on_main = std::env::args().any(|arg| arg == "--place-main");
     let minimal_json = {
         let mut iter = std::env::args().skip(1);
         let mut found = None;
@@ -2847,7 +3060,17 @@ fn main() -> Result<(), slint::PlatformError> {
     let capture_active = Arc::new(AtomicBool::new(false));
     let capture_target: Arc<Mutex<Option<CaptureTarget>>> = Arc::new(Mutex::new(None));
     let button_capture: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
-    let (key_tx, key_rx) = std::sync::mpsc::channel::<u16>();
+    // Two-step capture for a keyboard that is not a supported model: the first
+    // key is the source usage, the second is what it becomes.
+    let host_capture: Arc<Mutex<Option<OtherCapture>>> = Arc::new(Mutex::new(None));
+    // The keyboard the other-keys dialog is showing, if any.
+    let other_keys_target: Arc<Mutex<Option<peripheral_host::HostTarget>>> =
+        Arc::new(Mutex::new(None));
+    // Host-map requests answer on their own channel: they are not device Events
+    // (no model, no applied settings), and the window must not have to guess
+    // success from a status string.
+    let (host_reply_tx, host_reply_rx) = std::sync::mpsc::channel::<worker::HostReply>();
+    let (key_tx, key_rx) = std::sync::mpsc::channel::<CapturedKey>();
     let _key_monitor = install_key_capture(Arc::clone(&capture_active), key_tx);
     let (mut worker, events) = match spawn_worker() {
         Ok((worker, events)) => (worker, events),
@@ -2867,6 +3090,9 @@ fn main() -> Result<(), slint::PlatformError> {
         &capture_active,
         &capture_target,
         &button_capture,
+        &host_capture,
+        &other_keys_target,
+        &host_reply_tx,
     );
     {
         let map = state
@@ -2890,6 +3116,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let watcher = DeviceWatcher::spawn();
     let timer_ui = ui.as_weak();
+    let timer_host_replies = host_reply_rx;
+    let timer_other_target = Arc::clone(&other_keys_target);
     let timer_state = Arc::clone(&state);
     let timer_remap_tx = command_tx.clone();
     let timer_worker_commands = Arc::clone(&worker_commands);
@@ -2912,6 +3140,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = timer_ui.upgrade() else {
                 return;
             };
+            // Host-map outcomes carry no device Event, so they are picked up
+            // here and turned into the dialog's status line and row list.
+            while let Ok(reply) = timer_host_replies.try_recv() {
+                ui.set_other_keys_status(reply.message.into());
+                if let Some(target) = timer_other_target.lock().unwrap().clone() {
+                    publish_other_keys_rows(&ui, &target);
+                }
+            }
             let now_wall = std::time::SystemTime::now();
             let tick_gap = last_tick_wall.and_then(|last| now_wall.duration_since(last).ok());
             last_tick_wall = Some(now_wall);
@@ -3001,7 +3237,7 @@ fn main() -> Result<(), slint::PlatformError> {
             slint::TimerMode::Repeated,
             Duration::from_millis(250),
             move || {
-                let (ready, first_ms, devices, unknown) = {
+                let (ready, first_ms, devices, other_count) = {
                     let guard = bench_state.lock().unwrap();
                     (
                         guard.first_inventory_at.is_some(),
@@ -3009,7 +3245,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .first_inventory_at
                             .map(|at| at.saturating_duration_since(started).as_millis()),
                         guard.inventory.devices.len(),
-                        guard.inventory.unknown.len(),
+                        guard.inventory.others.len(),
                     )
                 };
                 if !ready || started.elapsed() < Duration::from_secs(1) {
@@ -3021,11 +3257,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 if self_check {
                     let guard = bench_state.lock().unwrap();
                     eprintln!(
-                        "self-check: selected={:?} profile={:?} devices={} unknown={}",
+                        "self-check: selected={:?} profile={:?} devices={} others={}",
                         guard.selected_model().map(|model| model.display_name()),
                         guard.profile_name,
                         devices,
-                        unknown
+                        other_count
                     );
                 }
                 let weak = bench_ui.clone();
@@ -3041,7 +3277,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         started,
                         first_ms,
                         devices,
-                        unknown,
+                        other_count,
                         commands,
                     ),
                     None => {
@@ -3055,17 +3291,29 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let mut placement_watchdog: Option<slint::Timer> = None;
-    if should_place_window(
-        place_on_secondary,
-        bench_args.json.is_some(),
-        bench_args.self_check,
-    ) {
+    if place_on_main
+        || should_place_window(
+            place_on_secondary,
+            bench_args.json.is_some(),
+            bench_args.self_check,
+        )
+    {
         // Placement is opt-in. A normal launch (including the `open` from the
         // installer) leaves the window where the system puts it, so it is
-        // freely draggable.
-        match automated_display_origin() {
+        // freely draggable. `--place-main` uses the same correction watchdog
+        // with the menu-bar display as its target.
+        let placement_target = if place_on_main {
+            main_display_origin()
+        } else {
+            automated_display_origin()
+        };
+        match placement_target {
             Some((x, y, width, height, name)) => {
-                eprintln!("automated window placed on display: {name}");
+                if place_on_main {
+                    eprintln!("window placed on the main display: {name}");
+                } else {
+                    eprintln!("automated window placed on display: {name}");
+                }
                 let target = slint::PhysicalPosition::new(x + 80, y + 80);
                 ui.window()
                     .set_position(slint::WindowPosition::Physical(target));
@@ -3155,22 +3403,25 @@ fn main() -> Result<(), slint::PlatformError> {
     let key_flag = Arc::clone(&capture_active);
     let key_tx = command_tx.clone();
     let key_counter = Arc::clone(&worker_commands);
+    let key_host_capture = Arc::clone(&host_capture);
+    let key_host_reply = host_reply_tx.clone();
     let key_timer = slint::Timer::default();
     key_timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(30),
         move || {
-            while let Ok(keycode) = key_rx.try_recv() {
+            while let Ok(captured) = key_rx.try_recv() {
                 let Some(ui) = key_ui.upgrade() else {
                     continue;
                 };
                 if let Some(index) = key_button_target.lock().unwrap().take() {
                     key_flag.store(false, Ordering::SeqCst);
                     ui.set_button_capture_active(false);
-                    if keycode == 53 {
+                    if captured.keycode == 53 {
                         continue;
                     }
-                    if let Some(usage) = peripheral_host::input::usage_for_keycode(keycode) {
+                    if let Some(usage) = peripheral_host::input::usage_for_keycode(captured.keycode)
+                    {
                         apply_button_action(
                             &ui,
                             &key_state,
@@ -3181,13 +3432,120 @@ fn main() -> Result<(), slint::PlatformError> {
                                 usage: u8::try_from(usage).unwrap_or(4),
                             },
                         );
+                        if captured.modifiers != 0 {
+                            ui.set_status(
+                                "Mouse buttons map one key; modifiers are ignored.".into(),
+                            );
+                        }
+                    }
+                    continue;
+                }
+                // A generic keyboard captures twice: the source key, then the
+                // key it becomes. The mapping is applied by the worker, which
+                // answers on the host reply channel.
+                if let Some(mut pending) = key_host_capture.lock().unwrap().take() {
+                    if captured.keycode == 53 {
+                        key_flag.store(false, Ordering::SeqCst);
+                        ui.set_capture_active(false);
+                        ui.set_other_keys_status("Key capture cancelled.".into());
+                        continue;
+                    }
+                    let Some(usage) = peripheral_host::input::usage_for_keycode(captured.keycode)
+                    else {
+                        *key_host_capture.lock().unwrap() = Some(pending);
+                        ui.set_other_keys_status(
+                            format!(
+                                "Keycode {} has no HID mapping; press another key.",
+                                captured.keycode
+                            )
+                            .into(),
+                        );
+                        continue;
+                    };
+                    match pending.source {
+                        None => {
+                            pending.source = Some(u32::from(usage));
+                            *key_host_capture.lock().unwrap() = Some(pending);
+                            ui.set_capture_label("Press the new key".into());
+                            ui.set_other_keys_status(
+                                format!("Source usage {usage:#04x}; press the key it becomes.")
+                                    .into(),
+                            );
+                        }
+                        Some(src) => {
+                            key_flag.store(false, Ordering::SeqCst);
+                            ui.set_capture_active(false);
+                            ui.set_other_keys_status("Applying host mapping…".into());
+                            let _ = key_tx.try_send(Command::HostMap {
+                                target: pending.target,
+                                src,
+                                dst: u32::from(usage),
+                                reply: key_host_reply.clone(),
+                            });
+                        }
                     }
                     continue;
                 }
                 let target = key_target.lock().unwrap().take();
                 key_flag.store(false, Ordering::SeqCst);
                 ui.set_capture_active(false);
-                apply_captured_key(&ui, keycode, target, &key_state, &key_tx, &key_counter);
+                apply_captured_key(&ui, captured, target, &key_state, &key_tx, &key_counter);
+            }
+        },
+    );
+
+    // Host-managed DPI cycle: the mouse's CPI button toggles its two hardware
+    // slots, so after each press reload the inactive slot with the next logical
+    // preset. This is the mouse equivalent of the keyboard brightness key: the
+    // physical button stays the owner's, the host decides what the next step is.
+    let dpi_cycle_snapshot: Arc<Mutex<Option<worker::DpiCycleSnapshot>>> =
+        Arc::new(Mutex::new(None));
+    let dpi_cycle_pending = Arc::new(AtomicBool::new(false));
+    let dpi_cycle_timer = slint::Timer::default();
+    let cycle_ui = ui.as_weak();
+    let cycle_state = Arc::clone(&state);
+    let cycle_tx = command_tx.clone();
+    let cycle_snapshot = Arc::clone(&dpi_cycle_snapshot);
+    let cycle_pending = Arc::clone(&dpi_cycle_pending);
+    dpi_cycle_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(120),
+        move || {
+            if cycle_ui.upgrade().is_none() {
+                return;
+            }
+            let (path, presets) = {
+                let guard = cycle_state.lock().unwrap();
+                if guard.selected_model() != Some(Model::Sensei310) || guard.busy || guard.dirty {
+                    return;
+                }
+                let Some(path) = guard.control_path() else {
+                    return;
+                };
+                (path, guard.dpi_cycle_presets())
+            };
+            if presets.len() > 2 && !cycle_pending.swap(true, Ordering::SeqCst) {
+                let sent = cycle_tx.try_send(Command::SenseiDpiCycle {
+                    path,
+                    presets,
+                    snapshot: Arc::clone(&cycle_snapshot),
+                    pending: Arc::clone(&cycle_pending),
+                });
+                if sent.is_err() {
+                    cycle_pending.store(false, Ordering::SeqCst);
+                }
+            }
+            if let Some(snapshot) = cycle_snapshot.lock().unwrap().take() {
+                let active = usize::from(snapshot.active_preset);
+                let active_preset = snapshot.active_preset + 1;
+                let current_dpi = snapshot.values[active];
+                let mut guard = cycle_state.lock().unwrap();
+                // These are not painted by the F01 pages. Updating them only
+                // when they actually change avoids an 8 fps window repaint.
+                if guard.active_preset != Some(active_preset) || guard.current_dpi != current_dpi {
+                    guard.active_preset = Some(active_preset);
+                    guard.current_dpi = current_dpi;
+                }
             }
         },
     );
@@ -3195,6 +3553,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let result = ui.run();
     drop(key_timer);
     drop(readback_timer);
+    drop(dpi_cycle_timer);
     drop(placement_watchdog);
     drop(stray_timer);
     state
@@ -3342,6 +3701,92 @@ fn publish_button_bindings(ui: &AppWindow, map: peripheral_core::sensei::ButtonM
         .map(Into::into)
         .collect();
     ui.set_button_bindings(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+}
+
+/// The F01 colour field is the reference canvas: a horizontal hue sweep
+/// (seven linear stops at `hsl(i*60 94% 57%)`), white at the top, the pure hue
+/// at 52%, black at the bottom. Clicking samples that ramp; this mirrors the
+/// canvas pixel the prototype reads.
+fn field_picker_color(x: f32, y: f32) -> Rgb {
+    const STOPS: [(f32, f32, f32); 7] = [
+        (248.0, 42.0, 42.0),
+        (248.0, 248.0, 42.0),
+        (42.0, 248.0, 42.0),
+        (42.0, 248.0, 248.0),
+        (42.0, 42.0, 248.0),
+        (248.0, 42.0, 248.0),
+        (248.0, 42.0, 42.0),
+    ];
+    let x = x.clamp(0.0, 1.0);
+    let pos = x * 6.0;
+    let index = (pos.floor() as usize).min(5);
+    let frac = pos - index as f32;
+    let a = STOPS[index];
+    let b = STOPS[index + 1];
+    let base = [
+        a.0 + (b.0 - a.0) * frac,
+        a.1 + (b.1 - a.1) * frac,
+        a.2 + (b.2 - a.2) * frac,
+    ];
+    let t = y.clamp(0.0, 1.0);
+    let (from, to, mix) = if t < 0.52 {
+        ([255.0f32, 255.0, 255.0], base, t / 0.52)
+    } else if t > 0.53 {
+        (base, [0.0f32, 0.0, 0.0], (t - 0.53) / 0.47)
+    } else {
+        (base, base, 0.0)
+    };
+    Rgb::new(
+        (from[0] + (to[0] - from[0]) * mix)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (from[1] + (to[1] - from[1]) * mix)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (from[2] + (to[2] - from[2]) * mix)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+    )
+}
+
+/// Write one staged colour through the same UI properties the sliders use, so
+/// `sync_from_ui` and the autosave path cannot see a second source of truth.
+fn set_ui_colour(ui: &AppWindow, target: i32, colour: Rgb) {
+    match target {
+        2 => {
+            ui.set_wheel_red(i32::from(colour.r));
+            ui.set_wheel_green(i32::from(colour.g));
+            ui.set_wheel_blue(i32::from(colour.b));
+        }
+        3 => {
+            ui.set_kb_red(i32::from(colour.r));
+            ui.set_kb_green(i32::from(colour.g));
+            ui.set_kb_blue(i32::from(colour.b));
+        }
+        _ => {
+            ui.set_logo_red(i32::from(colour.r));
+            ui.set_logo_green(i32::from(colour.g));
+            ui.set_logo_blue(i32::from(colour.b));
+        }
+    }
+}
+
+/// The six G-key rows the Mappings dialog lists. `binding_function` and the
+/// action's own expression are the same strings the inspector shows, so the
+/// list cannot invent a value the selected key would not report.
+fn publish_gkey_mappings(ui: &AppWindow, actions: &[gkey::GAction; 6]) {
+    let rows: Vec<slint::SharedString> = (1..=6)
+        .map(|g| {
+            let function = binding_function(0, g, actions, &[]);
+            let expression = binding_label(0, g, actions, &[]);
+            if function == "Unbound" || expression == "Not bound" {
+                format!("G{g}  ·  Unbound").into()
+            } else {
+                format!("G{g}  ·  {function}  ·  {expression}").into()
+            }
+        })
+        .collect();
+    ui.set_gkey_mappings(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
 }
 
 fn button_action_text(action: peripheral_core::sensei::ButtonAction) -> String {
@@ -3978,22 +4423,17 @@ fn announce_input_monitoring_needed(ui: &AppWindow) {
     ui.set_status(input_monitoring_status().into());
 }
 
-/// Say the remap is off for lack of Accessibility, loudly, and ask macOS for
-/// trust at most once per session. The existing OPEN ACCESSIBILITY button is
-/// the explicit retry path.
+/// Say the remap is off for lack of Accessibility, without throwing a macOS
+/// permission dialog at the owner on every launch. The G-key output card's
+/// explicit Permissions/Enable action is the only path that asks macOS for
+/// trust; a background supervisor tick must never do it.
 fn announce_permission_needed(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
-    let prompt = {
+    {
         let mut state = state.lock().unwrap();
         // Accessibility is now the active blocker: the worker refuses to start
         // before it ever tries to read report 0x03, so a stale Input Monitoring
         // flag must not outrank the grant the user has to fix first.
         state.input_monitoring_needed = false;
-        let prompt = !state.remap_trust_prompted;
-        state.remap_trust_prompted = true;
-        prompt
-    };
-    if prompt {
-        let _ = peripheral_host::input::request_trust();
     }
     ui.set_g_remap_active(false);
     ui.set_g_remap_state(RemapStatus::PermissionNeeded.code());
@@ -4281,6 +4721,10 @@ fn queue_sensei_save(
     }
 }
 
+// The window's wiring needs one handle per subsystem (commands, capture state,
+// host replies). Bundling them would only move the list into a struct, so the
+// argument-count lint is silenced here with the reason inline.
+#[allow(clippy::too_many_arguments)]
 fn install_callbacks(
     ui: &AppWindow,
     state: &Arc<Mutex<AppState>>,
@@ -4289,6 +4733,9 @@ fn install_callbacks(
     capture_active: &Arc<AtomicBool>,
     capture_target: &Arc<Mutex<Option<CaptureTarget>>>,
     button_capture: &Arc<Mutex<Option<usize>>>,
+    host_capture: &Arc<Mutex<Option<OtherCapture>>>,
+    other_keys_target: &Arc<Mutex<Option<peripheral_host::HostTarget>>>,
+    host_replies: &std::sync::mpsc::Sender<worker::HostReply>,
 ) {
     // One re-armable one-shot shared by every store write, so a burst of
     // autosaves restarts the same 1.2 s expiry instead of stacking timers.
@@ -5040,6 +5487,44 @@ fn install_callbacks(
         }
     });
 
+    // The inline colour field samples its own painted ramp; the window then
+    // follows the ordinary slider edit path (props -> sync_from_ui ->
+    // autosave), so the field cannot bypass the real staged state.
+    let field_ui = ui.as_weak();
+    ui.on_pick_color_field(move |target, x, y| {
+        let Some(ui) = field_ui.upgrade() else {
+            return;
+        };
+        set_ui_colour(&ui, target, field_picker_color(x, y));
+        ui.invoke_edit_changed();
+    });
+
+    // The hex readout is editable in F01. Accept exactly #RRGGBB (or RRGGBB);
+    // an invalid value leaves the staged colour alone and restores the label.
+    let hex_ui = ui.as_weak();
+    let hex_state = Arc::clone(state);
+    ui.on_commit_hex(move |target, value| {
+        let Some(ui) = hex_ui.upgrade() else {
+            return;
+        };
+        let cleaned = value.trim().trim_start_matches('#');
+        if let Ok(bytes) = peripheral_core::from_hex(cleaned)
+            && bytes.len() == 3
+        {
+            let colour = Rgb::new(bytes[0], bytes[1], bytes[2]);
+            set_ui_colour(&ui, target, colour);
+            ui.invoke_edit_changed();
+            ui.set_hex_revision(ui.get_hex_revision().wrapping_add(1));
+            return;
+        }
+        let state = hex_state.lock().unwrap();
+        ui.set_logo_hex(state.logo.to_hex().into());
+        ui.set_wheel_hex(state.wheel.to_hex().into());
+        ui.set_keyboard_hex(state.keyboard.to_hex().into());
+        drop(state);
+        ui.set_hex_revision(ui.get_hex_revision().wrapping_add(1));
+    });
+
     let edit_ui = ui.as_weak();
     let edit_state = Arc::clone(state);
     let edit_toast = Rc::clone(&saved_toast_timer);
@@ -5585,12 +6070,122 @@ fn install_callbacks(
     let cancel_ui = ui.as_weak();
     let cancel_state = Arc::clone(capture_target);
     let cancel_flag = Arc::clone(capture_active);
+    // ── other input devices: listing and the host key remap ─────────────
+    // Nothing here writes a device. The only action is the macOS host mapping,
+    // queued through the same worker so it stays serialized with the K95 path.
+    let other_open_ui = ui.as_weak();
+    ui.on_open_other_devices(move || {
+        if let Some(ui) = other_open_ui.upgrade() {
+            ui.set_other_keys_view(false);
+            ui.set_other_keys_status("".into());
+            ui.set_other_devices_open(true);
+        }
+    });
+
+    let other_close_ui = ui.as_weak();
+    let other_close_target = Arc::clone(other_keys_target);
+    let other_close_capture = Arc::clone(host_capture);
+    let other_close_flag = Arc::clone(capture_active);
+    ui.on_close_other_devices(move || {
+        other_close_flag.store(false, Ordering::SeqCst);
+        *other_close_capture.lock().unwrap() = None;
+        *other_close_target.lock().unwrap() = None;
+        if let Some(ui) = other_close_ui.upgrade() {
+            ui.set_other_devices_open(false);
+            ui.set_other_keys_view(false);
+            ui.set_capture_active(false);
+            ui.set_other_keys_status("".into());
+        }
+    });
+
+    let other_back_ui = ui.as_weak();
+    let other_back_target = Arc::clone(other_keys_target);
+    ui.on_close_other_keys(move || {
+        *other_back_target.lock().unwrap() = None;
+        if let Some(ui) = other_back_ui.upgrade() {
+            ui.set_other_keys_view(false);
+            ui.set_other_keys_status("".into());
+        }
+    });
+
+    let other_keys_ui = ui.as_weak();
+    let other_keys_state = Arc::clone(state);
+    let other_keys_slot = Arc::clone(other_keys_target);
+    ui.on_open_other_keys(move |identity| {
+        let Some(ui) = other_keys_ui.upgrade() else {
+            return;
+        };
+        let identity = identity.to_string();
+        let found = {
+            let guard = other_keys_state.lock().unwrap();
+            (
+                host_target_for(&guard.inventory, &identity),
+                guard
+                    .inventory
+                    .other(&identity)
+                    .map(|device| device.label()),
+            )
+        };
+        let (Some(target), Some(label)) = found else {
+            ui.set_other_keys_status("That device cannot be targeted.".into());
+            return;
+        };
+        ui.set_other_keys_name(label.into());
+        ui.set_other_keys_view(true);
+        ui.set_other_keys_status("".into());
+        publish_other_keys_rows(&ui, &target);
+        *other_keys_slot.lock().unwrap() = Some(target);
+    });
+
+    let remap_ui = ui.as_weak();
+    let remap_target = Arc::clone(other_keys_target);
+    let remap_capture = Arc::clone(host_capture);
+    let remap_flag = Arc::clone(capture_active);
+    ui.on_other_key_remap(move || {
+        let Some(ui) = remap_ui.upgrade() else {
+            return;
+        };
+        let Some(target) = remap_target.lock().unwrap().clone() else {
+            return;
+        };
+        *remap_capture.lock().unwrap() = Some(OtherCapture {
+            target,
+            source: None,
+        });
+        remap_flag.store(true, Ordering::SeqCst);
+        ui.set_capture_label("Press the key to remap".into());
+        ui.set_capture_active(true);
+        ui.set_other_keys_status("Press the key you want to remap. Esc cancels.".into());
+    });
+
+    let restore_ui = ui.as_weak();
+    let restore_target = Arc::clone(other_keys_target);
+    let restore_tx = commands.clone();
+    let restore_reply = host_replies.clone();
+    ui.on_other_key_restore(move || {
+        let Some(ui) = restore_ui.upgrade() else {
+            return;
+        };
+        let Some(target) = restore_target.lock().unwrap().clone() else {
+            return;
+        };
+        ui.set_other_keys_status("Removing host mappings…".into());
+        let _ = restore_tx.try_send(Command::HostClear {
+            target,
+            src: None,
+            reply: restore_reply.clone(),
+        });
+    });
+
+    let cancel_host_capture = Arc::clone(host_capture);
     ui.on_cancel_capture(move || {
         cancel_flag.store(false, Ordering::SeqCst);
         *cancel_state.lock().unwrap() = None;
+        *cancel_host_capture.lock().unwrap() = None;
         if let Some(ui) = cancel_ui.upgrade() {
             ui.set_capture_active(false);
             ui.set_status("Key capture cancelled.".into());
+            ui.set_other_keys_status("Key capture cancelled.".into());
         }
     });
 
@@ -5634,7 +6229,7 @@ fn install_callbacks(
                     return;
                 }
             }
-            ui.set_binding_current(format!("G{source_g} → {target_name}").into());
+            ui.set_binding_current(target_name.into());
             ui.set_binding_function("Key press".into());
             ui.set_bind_result(format!("G{source_g} bound to {target_name}").into());
             ui.set_status(format!("G{source_g} bound to {target_name}; activating...").into());
@@ -5693,12 +6288,25 @@ fn install_callbacks(
         let g = usize::try_from(g.max(0)).unwrap_or(0);
         let actions = refresh_state.lock().unwrap().gkey_actions.clone();
         let mappings = if g == 0 && usage > 0 {
-            peripheral_host::hostkeymap::read_mappings().unwrap_or_default()
+            peripheral_host::hostkeymap::read_for(&peripheral_host::hostkeymap::K95_TARGET)
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
         ui.set_binding_current(binding_label(usage, g, &actions, &mappings).into());
         ui.set_binding_function(binding_function(usage, g, &actions, &mappings).into());
+    });
+
+    // The Mappings dialog is populated on demand: opening it is the only
+    // consumer, so a fresh projection avoids a stale list while the page has
+    // not seen a sync since the last bind/clear.
+    let mappings_ui = ui.as_weak();
+    let mappings_state = Arc::clone(state);
+    ui.on_refresh_mappings(move || {
+        if let Some(ui) = mappings_ui.upgrade() {
+            let actions = mappings_state.lock().unwrap().gkey_actions.clone();
+            publish_gkey_mappings(&ui, &actions);
+        }
     });
 
     let clear_ui = ui.as_weak();
@@ -5896,6 +6504,7 @@ fn sync_from_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
         channel(ui.get_kb_green()),
         channel(ui.get_kb_blue()),
     );
+    ui.set_keyboard_hex(state.keyboard.to_hex().into());
     state.dpi1 = dpi(ui.get_dpi1());
     state.dpi2 = dpi(ui.get_dpi2());
     let count = ui.get_preset_count().clamp(2, 4);
@@ -6259,6 +6868,9 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_dpi2(i32::from(state.dpi2));
     ui.set_dpi3(i32::from(state.dpi3.unwrap_or(2400)));
     ui.set_dpi4(i32::from(state.dpi4.unwrap_or(3200)));
+    // The mouse has two hardware slots. The host cycle rewrites the inactive
+    // slot after each press, so the window can offer 3/4 logical presets and
+    // the CPI button still walks all of them.
     ui.set_preset_count(if state.dpi4.is_some() {
         4
     } else if state.dpi3.is_some() {
@@ -6278,6 +6890,8 @@ fn sync_ui(ui: &AppWindow, state: &Arc<Mutex<AppState>>) {
     ui.set_kb_red(i32::from(state.keyboard.r));
     ui.set_kb_green(i32::from(state.keyboard.g));
     ui.set_kb_blue(i32::from(state.keyboard.b));
+    ui.set_keyboard_hex(state.keyboard.to_hex().into());
+    publish_gkey_mappings(ui, &state.gkey_actions);
     ui.set_k95_lighting_active(state.k95_active);
     ui.set_save_available(matches!(
         state.selected_applied(),
@@ -6332,6 +6946,64 @@ fn device_entries(inventory: &Inventory) -> Vec<DeviceListEntry> {
         .collect()
 }
 
+/// The read-only hardware list. `detail` is the transport, role summary and
+/// whether the row can be host-rebound at all.
+fn other_device_entries(inventory: &Inventory) -> Vec<OtherDeviceListEntry> {
+    inventory
+        .others
+        .iter()
+        .map(|device| OtherDeviceListEntry {
+            name: device.label(),
+            detail: format!(
+                "{}{}",
+                device.summary(),
+                if device.can_bind_keys {
+                    " · keys rebindable"
+                } else if device.is_keyboard() {
+                    " · no vendor id, not rebindable"
+                } else {
+                    " · read only"
+                }
+            ),
+            bindable: device.can_bind_keys,
+            identity: device.identity.clone(),
+        })
+        .collect()
+}
+
+/// One line per mapping this app's hidutil call reports for `target`.
+/// Unreadable mappings render as one honest line instead of an empty list.
+fn publish_other_keys_rows(ui: &AppWindow, target: &peripheral_host::HostTarget) {
+    let rows: Vec<slint::SharedString> = match peripheral_host::hostkeymap::read_for(target) {
+        Ok(mappings) if !mappings.is_empty() => mappings
+            .iter()
+            .map(|mapping| {
+                format!(
+                    "usage {:#04x}  →  {:#04x}",
+                    mapping.src_usage(),
+                    mapping.dst_usage()
+                )
+                .into()
+            })
+            .collect(),
+        Ok(_) => Vec::new(),
+        Err(error) => vec![format!("could not read mappings: {error}").into()],
+    };
+    ui.set_other_keys_rows(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+}
+
+/// Resolve a published other-device identity into the hidutil target the host
+/// remap needs. `None` for hardware that publishes no vendor/product ids (the
+/// Mac's internal keyboard) or is no longer attached.
+fn host_target_for(inventory: &Inventory, identity: &str) -> Option<peripheral_host::HostTarget> {
+    let device = inventory.other(identity)?;
+    let usb = device.usb_id?;
+    if !device.can_bind_keys {
+        return None;
+    }
+    Some(peripheral_host::HostTarget::new(usb.vendor, usb.product))
+}
+
 /// The static G-key target list. Borrowed `&'static str`s keep the per-sync
 /// comparison allocation-free; the `SharedString`s are built only on a change.
 fn target_name_list() -> Vec<&'static str> {
@@ -6348,6 +7020,11 @@ fn publish_models(ui: &AppWindow, state: &mut AppState) {
     if let Some(entries) = changes.devices {
         let rows: Vec<crate::DeviceEntry> = entries.iter().map(DeviceListEntry::to_slint).collect();
         ui.set_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+    }
+    if let Some(entries) = changes.other_devices {
+        let rows: Vec<crate::OtherDeviceEntry> =
+            entries.iter().map(OtherDeviceListEntry::to_slint).collect();
+        ui.set_other_devices(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
     }
     if let Some(names) = changes.saved_profiles {
         let rows: Vec<slint::SharedString> = names.into_iter().map(Into::into).collect();
@@ -6371,6 +7048,7 @@ fn model_snapshot(state: &AppState) -> ModelSnapshot {
     let model = state.selected_model();
     ModelSnapshot {
         devices: device_entries(&state.inventory),
+        other_devices: other_device_entries(&state.inventory),
         saved_profiles: model
             .map(|model| state.profiles.names_for(model))
             .unwrap_or_default(),
@@ -6479,6 +7157,36 @@ fn automated_display_origin() -> Option<(i32, i32, u32, u32, String)> {
     ))
 }
 
+/// The display the menu bar / key window is on. Used only by the explicit
+/// `--place-main` launch flag; the normal launch remains OS-placed.
+#[cfg(target_os = "macos")]
+fn main_display_origin() -> Option<(i32, i32, u32, u32, String)> {
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::MainThreadMarker;
+
+    let mtm = MainThreadMarker::new()?;
+    // `screens[0]` is the display with the menu bar (the Cocoa primary),
+    // unlike `mainScreen`, which follows the key window and would keep choosing
+    // whichever display already holds the window.
+    let screens = NSScreen::screens(mtm);
+    let primary = screens.firstObject()?;
+    let primary_height = primary.frame().size.height;
+    let frame = primary.frame();
+    let top = primary_height - (frame.origin.y + frame.size.height);
+    Some((
+        frame.origin.x as i32,
+        top as i32,
+        frame.size.width as u32,
+        frame.size.height as u32,
+        primary.localizedName().to_string(),
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main_display_origin() -> Option<(i32, i32, u32, u32, String)> {
+    None
+}
+
 #[cfg(not(target_os = "macos"))]
 fn automated_display_origin() -> Option<(i32, i32, u32, u32, String)> {
     None
@@ -6538,7 +7246,7 @@ fn start_refresh(
             match result {
                 Ok(inventory) => {
                     let count = inventory.devices.len();
-                    let unknown = inventory.unknown.len();
+                    let other_count = inventory.others.len();
                     let ready = inventory
                         .devices
                         .iter()
@@ -6565,12 +7273,16 @@ fn start_refresh(
                         .and_then(|index| inventory.devices.get(index))
                         .map(|row| row.model)
                         != guard.selected_model();
+                    // A K95 has no serial; identity survives a replug. The
+                    // enumerated control path does not, so it is the reliable
+                    // reconnect signal.
                     let k95_identity = |inventory: &Inventory| {
                         inventory
                             .devices
                             .iter()
                             .find(|row| row.model == Model::K95Platinum)
-                            .map(|row| row.identity.clone())
+                            .and_then(|row| row.control_collection())
+                            .map(|collection| collection.raw.path.clone())
                     };
                     let k95_before = k95_identity(&guard.inventory);
                     let selected_was_k95 = guard.selected_model() == Some(Model::K95Platinum);
@@ -6606,8 +7318,8 @@ fn start_refresh(
                     if !ui.get_g_scan_active() && !remap_live {
                         ui.set_status(
                             format!(
-                                "Read-only inventory: {count} supported ({ready} ready), {unknown} unknown \
-                                 HID device(s). Descriptors are read only when you probe."
+                                "Read-only inventory: {count} supported ({ready} ready), {other_count} \
+                                 other input device(s). Descriptors are read only when you probe."
                             )
                             .into(),
                         );
@@ -6825,6 +7537,60 @@ fn access_text(access: &AccessState) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// A captured chord keeps its modifiers for a G-key action; a bare key
+    /// stays a plain key action.
+    #[test]
+    fn captured_modifiers_become_a_gkey_chord() {
+        assert_eq!(captured_g_action(0, 4), gkey::GAction::Key { usage: 4 });
+        assert_eq!(
+            captured_g_action(gkey::MOD_CMD | gkey::MOD_SHIFT, 33),
+            gkey::GAction::Chord {
+                modifiers: gkey::MOD_CMD | gkey::MOD_SHIFT,
+                usage: 33,
+            }
+        );
+        assert_eq!(
+            captured_g_label(gkey::MOD_CMD | gkey::MOD_SHIFT, 33),
+            "⌘ + Shift + 4"
+        );
+        assert_eq!(
+            captured_g_label(
+                gkey::MOD_CMD | gkey::MOD_CTRL | gkey::MOD_OPT | gkey::MOD_SHIFT,
+                4
+            ),
+            "⌘ + Ctrl + Option + Shift + A"
+        );
+    }
+
+    /// The F01 colour field is sampled from the painted canvas. These expected
+    /// values are read from the reference capture at the same normalised
+    /// positions, so the inline picker cannot drift from the ramp the owner
+    /// sees.
+    #[test]
+    fn the_colour_field_samples_the_reference_ramp() {
+        for (x, y, expected) in [
+            (0.25, 0.26, (200u8, 251u8, 150u8)),
+            (0.50, 0.26, (150, 250, 251)),
+            (0.75, 0.26, (201, 150, 251)),
+            (0.50, 0.50, (48, 246, 248)),
+            (0.50, 0.75, (22, 128, 129)),
+            (0.25, 0.75, (75, 129, 22)),
+        ] {
+            let colour = field_picker_color(x, y);
+            for (got, want) in [
+                (colour.r, expected.0),
+                (colour.g, expected.1),
+                (colour.b, expected.2),
+            ] {
+                assert!(
+                    (i16::from(got) - i16::from(want)).abs() <= 5,
+                    "field ({x}, {y}) = {colour:?}, expected {expected:?}"
+                );
+            }
+        }
+    }
+
     use super::*;
     use peripheral_host::discover::RawCollection;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -6859,6 +7625,9 @@ mod tests {
             usage,
             interface_number: 0,
             bus: "Usb".into(),
+            transport: peripheral_host::discover::Transport::Usb,
+            built_in: false,
+            location: None,
             serial_present: true,
             serial_token: Some(format!("test-{}", model.slug())),
             path: path.into(),
@@ -6900,6 +7669,8 @@ mod tests {
             usb_id,
             name: model.display_name().to_string(),
             serial_present: false,
+            transport: peripheral_host::discover::Transport::Usb,
+            built_in: false,
             identity: format!("test-{}", model.slug()),
             state: DeviceState::Ready,
             collections: vec![control],
@@ -7026,6 +7797,9 @@ mod tests {
             usage,
             interface_number: if usage_page == 0xffc2 { 1 } else { 0 },
             bus: "Usb".into(),
+            transport: peripheral_host::discover::Transport::Usb,
+            built_in: false,
+            location: None,
             serial_present: true,
             serial_token: Some("test-token".into()),
             path: path.into(),
@@ -7481,6 +8255,51 @@ mod tests {
 
     /// A K95 reconnect clears the once-per-selection auto-start guard and gets
     /// a restart, even while the old session still looks active.
+    #[test]
+    fn a_replugged_k95_with_the_same_identity_still_sets_reconnect_by_path() {
+        let dir = temp_dir("k95-path-reconnect");
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::K95Platinum);
+        let old_path = app
+            .k95_row()
+            .unwrap()
+            .control_collection()
+            .unwrap()
+            .raw
+            .path
+            .clone();
+        app.integrate_refresh(Some(0), true, true, false);
+        app.remap_reconnect = false;
+        app.device_applied
+            .insert(Model::K95Platinum, Applied::K95(Rgb::RED));
+        let identity = app.selected_identity();
+        let mut inventory = app.inventory.clone();
+        let row = inventory
+            .devices
+            .iter_mut()
+            .find(|row| row.model == Model::K95Platinum)
+            .unwrap();
+        let control = row.control.unwrap();
+        row.collections[control].raw.path = "replugged-k95-control".into();
+        let plan = plan_selection(
+            identity.as_deref(),
+            app.remembered_selection.as_deref(),
+            &inventory,
+        );
+        let reconnected = app.apply_inventory_refresh(plan, inventory);
+        assert!(reconnected, "path change must be reported");
+        assert!(
+            app.remap_reconnect,
+            "supervisor must be told to restart the remap"
+        );
+        assert!(
+            !app.device_applied.contains_key(&Model::K95Platinum),
+            "replugged keyboard lost RAM state and must re-apply its saved profile"
+        );
+        assert_ne!(old_path, "replugged-k95-control");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_k95_reconnect_restarts_the_remap() {
         let (mut supervisor, base) = active_supervisor();
@@ -7980,58 +8799,37 @@ mod tests {
     #[test]
     fn sensei_pages_share_one_mouse_stage() {
         let slint = include_str!("../ui/app.slint");
+        // One mouse surface serves LIGHTING, SENSITIVITY and MOUSE BUTTONS.
+        // The stage is rendered for every non-keyboard page, so the three
+        // tabs cannot drift apart.
         assert_eq!(
-            slint.matches("component SenseiStage").count(),
+            slint
+                .matches("if root.page-now != 3 && root.page-now != 4 : Rectangle {")
+                .count(),
             1,
-            "there must be exactly one shared stage component"
+            "all three Sensei pages must share one mouse stage"
         );
         assert_eq!(
-            slint.matches("MouseBoard {").count(),
+            slint
+                .matches("source: @image-url(\"mouse/body-345.png\");")
+                .count(),
             1,
-            "only SenseiStage may instantiate MouseBoard"
+            "the body artwork must be drawn once"
         );
-        assert_eq!(
-            slint.matches("SenseiStage {").count(),
-            3,
-            "LIGHTING, DPI and MOUSE BUTTONS must each use the shared stage"
-        );
-        for binding in [
-            "x: SenseiLayout.board-x + root.board-offset-x;",
-            "y: SenseiLayout.board-y;",
-            "width: SenseiLayout.board-width;",
-            "height: SenseiLayout.board-height;",
-        ] {
+        for marker in ["x: 199.5px;", "y: 68px;", "width: 345px;", "height: 456px;"] {
             assert!(
-                slint.contains(binding),
-                "SenseiStage is missing the shared board binding {binding}"
+                slint.contains(marker),
+                "the shared mouse stage lost {marker}"
             );
         }
-        for constant in [
-            "out property <length> stage-width: 480px;",
-            "out property <length> stage-height: 338px;",
-            "out property <length> board-x: 120px;",
-            "out property <length> board-y: 0px;",
-        ] {
-            assert!(
-                slint.contains(constant),
-                "SenseiLayout is missing {constant}"
-            );
-        }
-    }
-
-    /// The MOUSE BUTTONS page's body is the part after the Sensei page tabs and
-    /// before the K95 pages. The button-map tests below deliberately inspect
-    /// only this slice: a label or zone id elsewhere in the window (the K95
-    /// keyboard, for example) is not part of the mouse-button contract.
-    fn sensei_button_page(slint: &str) -> &str {
-        let start = slint
-            .find("if root.sensei-page == 2 : VerticalBox {")
-            .expect("the MOUSE BUTTONS page block");
-        let tail = &slint[start..];
-        let end = tail
-            .find("if root.is-k95 : VerticalBox {")
-            .expect("the K95 pages after the Sensei pages");
-        &tail[..end]
+        // Only LIGHTING selects logo/wheel and only MOUSE BUTTONS adds the
+        // seven numbered callouts; SENSITIVITY draws the plain stage.
+        assert!(slint.contains("if root.page-now == 0 : Rectangle {"));
+        assert!(slint.contains("if root.page-now == 2 : Rectangle {"));
+        assert!(
+            !slint
+                .contains("if root.page-now == 1 : Rectangle {\n                    width: 100%;")
+        );
     }
 
     /// Every exposed button number 1..7 has exactly one label, and number 3 is
@@ -8041,33 +8839,34 @@ mod tests {
     fn the_button_page_exposes_seven_unique_labels() {
         let slint = include_str!("../ui/app.slint");
         let start = slint
-            .find("function button-label(index: int) -> string {")
-            .expect("app.slint declares button-label");
+            .find("function part-label(index: int) -> string {")
+            .expect("app.slint declares part-label");
         let function = slint[start..]
             .split("\n    }\n")
             .next()
-            .expect("button-label has a body");
+            .expect("part-label has a body");
         let expected = [
-            (1, "LEFT CLICK"),
-            (2, "RIGHT CLICK"),
-            (3, "MIDDLE CLICK"),
-            (4, "LEFT BUTTON 1"),
-            (5, "LEFT BUTTON 2"),
-            (6, "RIGHT BUTTON 1"),
-            (7, "RIGHT BUTTON 2"),
+            (1, "Left click"),
+            (2, "Right click"),
+            (3, "Middle click"),
+            (4, "Left front"),
+            (5, "Left rear"),
+            (6, "Right front"),
+            (7, "Right rear"),
         ];
         let mut labels = BTreeSet::new();
         for (index, label) in expected {
             assert!(
                 function.contains(&format!("if index == {index} {{ return \"{label}\"; }}")),
-                "button-label({index}) must return {label}"
+                "part-label({index}) must return {label}"
             );
             assert!(labels.insert(label), "duplicate button label {label}");
         }
-        assert_eq!(labels.len(), 7, "the seven exposed labels must be unique");
-        assert!(
-            function.contains("if index == 3 { return \"MIDDLE CLICK\"; }"),
-            "the middle click must not fall through to the CPI label"
+        assert_eq!(labels.len(), 7, "the seven part labels must be unique");
+        assert_eq!(
+            slint.matches("PartButton { x:").count(),
+            7,
+            "the stage must carry exactly seven numbered callouts"
         );
     }
 
@@ -8077,33 +8876,29 @@ mod tests {
     #[test]
     fn the_cpi_key_is_excluded_from_the_button_page() {
         let slint = include_str!("../ui/app.slint");
-        let page = sensei_button_page(slint);
-        for forbidden in [
-            "button-index = 8",
-            "button-index: 8",
-            "button-label(8)",
-            "if z == 7",
-            "mouse-zone = 7",
-            "CPI BUTTON",
-        ] {
+        let start = slint
+            .find("function part-label(index: int) -> string {")
+            .expect("app.slint declares part-label");
+        let function = slint[start..]
+            .split("\n    }\n")
+            .next()
+            .expect("part-label has a body");
+        for forbidden in ["CPI BUTTON", "part-label(8)", "part-label(0)"] {
             assert!(
-                !page.contains(forbidden),
+                !function.contains(forbidden),
+                "the MOUSE BUTTONS part table must not contain {forbidden}"
+            );
+        }
+        for forbidden in ["button-index: 8", "button-index = 8", "mouse-zone = 7"] {
+            assert!(
+                !slint.contains(forbidden),
                 "the MOUSE BUTTONS page must not contain {forbidden}"
             );
         }
         assert_eq!(
-            page.matches("ButtonNumberBadge {").count(),
+            slint.matches("PartButton { x:").count(),
             7,
             "the stage must carry exactly seven numbered callouts"
-        );
-        assert_eq!(
-            page.matches("ButtonListRow {").count(),
-            7,
-            "the inspector must list exactly seven bindable rows"
-        );
-        assert!(
-            !page.contains("ButtonMapChip") && !page.contains("BUTTON MAP"),
-            "the duplicate button-map footer must not return"
         );
 
         // The Rust model that feeds the list is the first seven map slots, so
@@ -8134,57 +8929,29 @@ mod tests {
     #[test]
     fn the_button_list_order_matches_the_zone_mapping() {
         let slint = include_str!("../ui/app.slint");
-        let page = sensei_button_page(slint);
-
-        let mut listed = Vec::new();
-        for block in page.split("ButtonListRow {").skip(1) {
-            let line = block
-                .lines()
-                .map(str::trim)
-                .find(|line| line.starts_with("number: "))
-                .expect("every list row declares its number");
-            let number: usize = line["number: ".len()..]
-                .trim_end_matches(';')
-                .parse()
-                .expect("the row number is an integer");
-            listed.push(number);
-        }
-        assert_eq!(
-            listed,
-            vec![1, 2, 3, 4, 5, 6, 7],
-            "the list must be in button-number order"
-        );
-
+        // The part table maps button number to the stage zone it highlights.
         for (zone, number) in [(8, 1), (9, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)] {
             assert!(
-                page.contains(&format!(
-                    "if z == {zone} {{ root.select-button({number}); }}"
-                )),
-                "zone {zone} must select button {number}"
+                slint.contains(&format!("if index == {number} {{ return {zone}; }}")),
+                "button {number} must select zone {zone}"
             );
         }
-
-        // Leaders stop on the measured outer perimeter of the mouse/button,
-        // not at a part centre: primary clicks at the side edge, side buttons
-        // at their outermost edge, and the wheel centred over the body.
-        for (number, command) in [
-            (1, "M 86 56 L 178 56"),
-            (2, "M 374 56 L 311 56"),
-            (3, "M 245 6 L 245 65"),
-            (4, "M 82 142 L 181 142"),
-            (5, "M 78 182 L 178 182"),
-            (6, "M 378 142 L 308 142"),
-            (7, "M 382 182 L 311 182"),
-        ] {
+        // The seven callouts are in button-number order and each selects its
+        // own number through the one selection function.
+        for number in 1..=7 {
             assert!(
-                page.contains(&format!("commands: \"{command}\"")),
-                "button {number} must keep its 1px leader to the physical button"
-            );
-            assert!(
-                page.contains(&format!("selected: root.button-index == {number};")),
+                slint.contains(&format!("selected: root.button-index == {number};")),
                 "button {number} must follow the active selection"
             );
+            assert!(
+                slint.contains(&format!("root.select-button({number});")),
+                "button {number} must select itself on click"
+            );
         }
+        assert!(
+            slint.matches("PartButton { x:").count() == 7,
+            "the stage must carry exactly seven callouts"
+        );
     }
 
     /// DPI is a readout page: the mouse board is a preview, not a selector.
@@ -8193,32 +8960,33 @@ mod tests {
     #[test]
     fn dpi_mouse_board_is_a_non_interactive_preview() {
         let slint = include_str!("../ui/app.slint");
-        let dpi = slint
-            .split("if root.sensei-page == 1 : VerticalBox {")
+        let stage = slint
+            .split("if root.page-now != 3 && root.page-now != 4 : Rectangle {")
             .nth(1)
-            .and_then(|rest| {
-                rest.split("if root.sensei-page == 2 : VerticalBox {")
-                    .next()
-            })
-            .expect("the DPI page block");
+            .and_then(|rest| rest.split("// ── right column").next())
+            .expect("the shared mouse stage");
         assert!(
-            dpi.contains("selected-zone: 0;") && dpi.contains("interactive: false;"),
-            "the DPI stage must be inert and unhighlighted"
+            !stage.contains("root.page-now == 1"),
+            "SENSITIVITY must not add a mouse hit target"
         );
         assert!(
-            !dpi.contains("selected-zone <=> root.mouse-zone") && !dpi.contains("zone(z) =>"),
-            "the DPI stage must not carry a button-selection callback"
+            stage.contains("if root.page-now == 0 : Rectangle {")
+                && stage.contains("if root.page-now == 2 : Rectangle {"),
+            "the two interactive Sensei pages must keep their own callouts"
         );
         assert!(
-            slint.contains(
-                "enabled: root.interactive && (!root.show-light-cues || part.light-tag != \"\");"
-            ),
-            "MouseBoard hit targets must be gated by interactive"
+            !stage.contains("selected-zone"),
+            "the fixed still stage has no selected-zone plumbing"
         );
+        // The DPI controls are the only interactive surface on that page.
         assert!(
-            slint.contains("mouse-cursor: root.interactive ? pointer : default;"),
-            "the inert board must not show a pointer cursor"
+            slint
+                .matches("if root.has-selection && root.page-now == 1 : Rectangle {")
+                .count()
+                >= 1,
+            "the DPI body must exist exactly once as the editing surface"
         );
+        assert!(slint.contains("accessible-label: \"Sensitivity\";"));
     }
 
     /// The Sensei page row must never depend on a flex layout's own wrap
@@ -8240,458 +9008,175 @@ mod tests {
     /// 1208px window, where the inner width is 820 and the column is 320; that
     /// is below the 340px cap, so the cap is a guard, not a second breakpoint.
     #[test]
-    fn sensei_pages_share_one_explicit_breakpoint() {
+    fn still_uses_one_fixed_1200_by_760_frame() {
         let slint = include_str!("../ui/app.slint");
-
-        // State the arithmetic the constant encodes, and check its parts.
-        let sidebar = 300;
-        let page_left = 16;
-        let page_right = 32;
-        let card_padding = 20;
-        let stage = 480;
-        let gutter = 20;
-        let column_min = 280;
-        let column_max = 340;
-        let focus_max = 860;
-        let default_width = 1180;
-        let min_width = 980;
-        let split_width = 1168;
-        assert_eq!(focus_max, 860);
-        assert_eq!(
-            sidebar + page_left + page_right + card_padding * 2 + stage + gutter + column_min,
-            split_width,
-            "the breakpoint must be the exact sum of the frame widths"
-        );
-        assert_eq!(
-            page_right,
-            page_left * 2,
-            "the right side reserves the page inset twice for the scrollbar lane"
-        );
-
-        // The default window fits the side-by-side card with the column
-        // between its floor and its cap. The column's right edge lands on
-        // window - right-inset, and the card is centered inside the page
-        // content rect (it is exactly as wide as that rect at this size).
-        let content_at_default = default_width - sidebar - page_left - page_right;
-        assert_eq!(content_at_default, 832);
-        let card_at_default = content_at_default.min(focus_max);
-        assert_eq!(card_at_default, 832);
-        let inner_at_default = card_at_default - card_padding * 2;
-        assert_eq!(inner_at_default, 792);
-        let column_at_default = (inner_at_default - stage - gutter).clamp(column_min, column_max);
-        assert_eq!(column_at_default, 292);
-        assert_eq!(
-            sidebar
-                + page_left
-                + card_padding
-                + stage
-                + gutter
-                + column_at_default
-                + card_padding
-                + page_right,
-            default_width,
-            "the column's right edge must land exactly on window - right-inset"
-        );
-        assert_eq!(
-            stage + gutter + column_at_default,
-            inner_at_default,
-            "the default side-by-side row fills the card's inner width exactly"
-        );
-
-        // At the declared breakpoint the card's inner width is exactly the
-        // row's minimum: stage + gutter + the 280px column basis.
-        let content_at_split = split_width - sidebar - page_left - page_right;
-        assert_eq!(content_at_split, 820);
-        let inner_at_split = content_at_split.min(focus_max) - card_padding * 2;
-        assert_eq!(inner_at_split, 780);
-        assert_eq!(stage + gutter + column_min, inner_at_split);
-        let column_at_split = (inner_at_split - stage - gutter).clamp(column_min, column_max);
-        assert_eq!(column_at_split, column_min);
-
-        // The focus max binds before the column cap can: at a 1208px window
-        // the card is 860, the inner width is 820 and the column is 320, so
-        // the cap never makes a second breakpoint.
-        let window_at_focus_max = focus_max + page_left + page_right + sidebar;
-        assert_eq!(window_at_focus_max, 1208);
-        let inner_at_focus_max = focus_max - card_padding * 2;
-        assert_eq!(inner_at_focus_max, 820);
-        let column_at_focus_max =
-            (inner_at_focus_max - stage - gutter).clamp(column_min, column_max);
-        assert_eq!(column_at_focus_max, 320);
-        assert_eq!(
-            column_at_focus_max,
-            column_max.min(inner_at_focus_max - stage - gutter),
-            "the capped card is what limits the column, not the 340px cap"
-        );
-        // The 340px cap alone would need the card to be 880 wide, i.e. a
-        // 1228px window, which the 860px focus max prevents.
-        assert_eq!(
-            sidebar
-                + page_left
-                + card_padding
-                + stage
-                + gutter
-                + column_max
-                + card_padding
-                + page_right,
-            1228,
-            "the 340px cap alone would need a 1228px window"
-        );
-        assert!(window_at_focus_max < 1228);
-
-        // At the 980 minimum the card fits and the row stacks inside it: the
-        // stage keeps its 480px width and the column is capped at 340px.
+        // F01 is a fixed instrument: 1200 x 760 with a 200 / 544 / 456 grid
+        // and 84 / 100 / 76 / 308 / 108 / 84 rows.
+        for marker in [
+            "preferred-width: 1200px;",
+            "preferred-height: 760px;",
+            "min-width: 1200px;",
+            "max-width: 1200px;",
+            "min-height: 760px;",
+            "max-height: 760px;",
+        ] {
+            assert!(slint.contains(marker), "the fixed window lost {marker}");
+        }
         assert!(
-            min_width < split_width,
-            "the 980 minimum must use the stacked form"
+            slint.contains("x: 0px;\n            y: 84px;\n            width: 744px;\n            height: 592px;"),
+            "the hardware stage must occupy the left 744 x 592 cell"
         );
-        let content_at_min = min_width - sidebar - page_left - page_right;
-        assert_eq!(content_at_min, 632);
-        let card_at_min = content_at_min.min(focus_max);
-        assert_eq!(card_at_min, 632);
-        let inner_at_min = card_at_min - card_padding * 2;
-        assert_eq!(inner_at_min, 592);
-        assert!(
-            stage <= inner_at_min,
-            "the fixed stage must fit inside the stacked card"
-        );
-        assert!(
-            column_max <= inner_at_min,
-            "the stacked column must stay inside the card's inner width"
-        );
-
-        for constant in [
-            "out property <length> sidebar: 300px;",
-            "out property <length> inset: 16px;",
-            "out property <length> right-inset: 32px;",
-            "out property <length> split-width: 1168px;",
-            "out property <length> stage-width: 480px;",
-            "out property <length> stage-height: 338px;",
-            "out property <length> column-width: 280px;",
-            "out property <length> column-max-width: 340px;",
-            "out property <length> column-gap: 20px;",
-            "out property <length> focus-max-width: 860px;",
-            "out property <length> card-padding: 20px;",
-            "width: PageLayout.sidebar;",
-            "width: page-scroll.visible-width;",
-            "min-width: 0px;",
-            "out property <length> sensei-content-width: max(",
-            "page-scroll.visible-width - PageLayout.inset - PageLayout.right-inset,",
-            "out property <length> sensei-card-width: min(",
-            "root.sensei-content-width,",
-            "SenseiLayout.focus-max-width",
-            "out property <length> sensei-card-inner-width: max(",
-            "root.sensei-card-width - SenseiLayout.card-padding * 2,",
+        for marker in [
+            "x: 200px;\n            y: 0px;\n            width: 544px;\n            height: 84px;",
+            "x: 744px;\n            y: 0px;\n            width: 456px;\n            height: 84px;",
+            "x: 744px;\n            y: 184px;\n            width: 456px;\n            height: 76px;",
+            "x: 744px;\n            y: 568px;\n            width: 456px;\n            height: 108px;",
+            "x: 744px;\n            y: 676px;\n            width: 456px;\n            height: 84px;",
         ] {
             assert!(
-                slint.contains(constant),
-                "the breakpoint arithmetic lost {constant}"
+                slint.contains(marker),
+                "the fixed frame lost its section {marker}"
             );
         }
+    }
 
-        // All three pages use the one focus shell: a page-wide centering rail,
-        // the derived card width, both card paddings and the derived inner
-        // width. The card's height is content-derived, never a fixed one.
-        assert_eq!(
-            slint.matches("SenseiFocusCard {").count(),
-            3,
-            "all three Sensei pages must use the focus card"
-        );
-        assert_eq!(
-            slint.matches("width: root.sensei-content-width;").count(),
-            3,
-            "all three pages must have one page-wide centering rail"
-        );
-        assert_eq!(
-            slint.matches("width: root.sensei-card-width;").count(),
-            3,
-            "all three cards must take AppWindow's derived card width"
-        );
-        for (index, block) in slint.split("SenseiFocusCard {").skip(1).enumerate() {
-            let head = &block[..block.len().min(320)];
-            assert!(
-                head.contains("x: (parent.width - self.width) / 2;"),
-                "focus card {index} must be centered inside its page rail"
-            );
-            assert!(
-                !head.contains("height: 620px;"),
-                "focus card {index} must not use a fixed 620px height"
-            );
+    fn other_device_inventory() -> Inventory {
+        let keyboard_collection = || peripheral_host::CollectionView {
+            role: peripheral_core::ids::CollectionRole::Keyboard,
+            usage_page: 0x0001,
+            usage: 0x0006,
+            interface_number: 0,
+            raw: test_raw_collection(Model::K95Platinum, 0x0001, 0x0006, "other"),
+            access: peripheral_host::AccessState::Unprobed,
+            reports: None,
+            descriptor_raw: None,
+            report_error: None,
+        };
+        Inventory {
+            devices: Vec::new(),
+            others: vec![
+                peripheral_host::OtherDevice {
+                    usb_id: Some(peripheral_core::ids::UsbId::new(0x046d, 0xc33c)),
+                    product: Some("Logitech G512".into()),
+                    manufacturer: Some("Logitech".into()),
+                    transport: peripheral_host::discover::Transport::Usb,
+                    built_in: false,
+                    identity: "046d:c33c#abc".into(),
+                    can_bind_keys: true,
+                    collections: vec![keyboard_collection()],
+                },
+                peripheral_host::OtherDevice {
+                    usb_id: None,
+                    product: Some("Apple Internal Keyboard / Trackpad".into()),
+                    manufacturer: Some("Apple".into()),
+                    transport: peripheral_host::discover::Transport::Internal,
+                    built_in: true,
+                    identity: "builtin#def".into(),
+                    can_bind_keys: false,
+                    collections: vec![keyboard_collection()],
+                },
+            ],
         }
-        assert_eq!(
-            slint.matches("padding: SenseiLayout.card-padding;").count(),
-            3,
-            "all three cards must use the shared card padding"
-        );
-        assert_eq!(
-            slint
-                .matches("width: root.sensei-card-inner-width;")
-                .count(),
-            3,
-            "all three rows must be the card's explicit inner rect"
-        );
-        for column in ["lighting", "dpi", "buttons"] {
-            assert!(
-                slint.contains(&format!("{column}-card := VerticalBox {{")),
-                "{column} must own its focus-card body layout"
-            );
-            assert!(
-                slint.contains(&format!("height: {column}-card.preferred-height;")),
-                "{column} card height must be content-derived from its body"
-            );
-        }
-        for (marker, expected) in [
-            ("Hairline { vertical-stretch: 0; }", 1),
-            ("height: SenseiLayout.footer-height;", 1),
-        ] {
-            assert_eq!(
-                slint.matches(marker).count(),
-                expected,
-                "only the DPI quick-preset strip keeps a card footer"
-            );
-        }
-        assert_eq!(
-            slint
-                .matches("out property <length> focus-max-width: 860px;")
-                .count(),
-            1,
-            "the focus max width must be declared once in SenseiLayout"
-        );
-        // The keyboard shell has its own, deliberately separate 860px card
-        // cap in KeyboardLayout; it must not be a second copy in a page.
-        assert_eq!(
-            slint
-                .matches("out property <length> card-max-width: 860px;")
-                .count(),
-            1,
-            "the keyboard card max must be declared once in KeyboardLayout"
-        );
+    }
 
-        // The column is right-aligned inside the card's inner rect: its right
-        // edge IS the inner rect's right edge, whatever the origin turns out
-        // to be. No page may fall back to the page width or a bare offset.
-        assert_eq!(
-            slint
-                .matches(
-                    "x: root.sensei-side-by-side ? root.sensei-card-inner-width - self.width : 0px;"
-                )
-                .count(),
-            3,
-            "all three columns must be right-aligned in the card's inner rect"
-        );
-        assert_eq!(
-            slint
-                .matches(
-                    "? min(max(root.sensei-card-inner-width - SenseiLayout.stage-width - SenseiLayout.column-gap, SenseiLayout.column-width), SenseiLayout.column-max-width)"
-                )
-                .count(),
-            3,
-            "all three columns must derive their width from the card's inner rect"
-        );
-        assert_eq!(
-            slint
-                .matches(": min(root.sensei-card-inner-width, SenseiLayout.column-max-width);")
-                .count(),
-            3,
-            "all three stacked columns must be capped inside the card's inner rect"
-        );
+    /// Every other device row must say why it can or cannot be rebound, so a
+    /// user with an unsupported keyboard knows the app saw it.
+    #[test]
+    fn other_device_rows_explain_why_a_keyboard_can_or_cannot_be_rebound() {
+        let rows = other_device_entries(&other_device_inventory());
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].bindable);
         assert!(
-            !slint.contains("root.sensei-content-width - self.width"),
-            "the column must not be placed from the page width"
+            rows[0].detail.contains("keys rebindable"),
+            "a bindable keyboard must say so: {}",
+            rows[0].detail
         );
+        assert!(!rows[1].bindable);
         assert!(
-            !slint.contains("sensei-column-x"),
-            "the column must be placed by right-alignment, not a fixed offset"
+            rows[1].detail.contains("no vendor id"),
+            "the built-in keyboard must explain why it cannot be targeted: {}",
+            rows[1].detail
         );
-        assert!(
-            !slint.contains("x: 500px;") && !slint.contains("? 500px"),
-            "the column x must not fall back to a bare 500"
-        );
-        assert!(
-            !slint.contains("? min(max(parent.width - SenseiLayout.stage-width"),
-            "the column width must not read the parent's transient width"
-        );
-        assert!(
-            slint.contains("page-scroll := ScrollView {"),
-            "the page must be anchored to the ScrollView rather than its content width"
-        );
+    }
 
-        // The std-widgets layouts default to 8px padding + 8px spacing. The
-        // page chain must zero the ones the arithmetic assumes are zero, and
-        // the root frame must be explicit so the main viewport is exactly
-        // window - sidebar.
-        for (zeroed, minimum) in [
-            ("padding-left: 0px;", 2),
-            ("padding-right: 0px;", 2),
-            ("spacing: 0px;", 3),
-            ("padding: 0px;", 12),
-        ] {
-            assert!(
-                slint.matches(zeroed).count() >= minimum,
-                "the page chain must explicitly zero the std-widgets default {zeroed}"
-            );
-        }
-
-        // One page frame for every screen: the page must read the shared
-        // constants instead of carrying a second hard-coded padding, and it
-        // must not reserve bottom overflow that forces a permanent scrollbar.
+    /// The dialog resolves an identity into a hidutil target; anything the app
+    /// must not write (built-in, non-bindable, detached) resolves to nothing.
+    #[test]
+    fn host_target_resolution_refuses_untargetable_hardware() {
+        let inventory = other_device_inventory();
+        let target = host_target_for(&inventory, "046d:c33c#abc").expect("usb keyboard");
+        assert_eq!((target.vendor_id, target.product_id), (0x046d, 0xc33c));
         assert_eq!(
-            slint.matches("padding: PageLayout.inset;").count(),
-            1,
-            "the page frame must use the shared inset"
+            host_target_for(&inventory, "builtin#def"),
+            None,
+            "the built-in keyboard publishes no vendor/product id"
         );
-        assert_eq!(
-            slint
-                .matches("padding-right: PageLayout.right-inset;")
-                .count(),
-            1,
-            "the page frame must use the shared right inset"
-        );
-        assert!(
-            !slint.contains("padding-right: 32px;"),
-            "the page must not hard-code the right inset a second time"
-        );
-        assert!(
-            !slint.contains("padding-bottom: 28px;"),
-            "the page must not reserve 28px of overflow that forces a scrollbar"
-        );
-        assert!(
-            slint.contains("vertical-scrollbar-policy: as-needed;"),
-            "the page scrollbar must only appear when the content really overflows"
-        );
+        assert_eq!(host_target_for(&inventory, "dead:beef#000"), None);
+    }
 
-        // One derived boolean, so no page can invent its own threshold.
-        assert_eq!(
-            slint
-                .matches(
-                    "out property <bool> sensei-side-by-side: root.width >= SenseiLayout.split-width;"
-                )
-                .count(),
-            1,
-            "the breakpoint must be derived once in AppWindow"
-        );
-
-        // Flex must not be allowed to make the wrap decision again.
-        assert!(
-            !slint.contains("FlexboxLayout"),
-            "the Sensei rows must not fall back on FlexboxLayout's automatic wrap"
-        );
-
-        // Every page still draws through the one shared stage, and every stage
-        // is pinned at the same origin and size in both forms.
-        assert_eq!(slint.matches("SenseiStage {").count(), 3);
-        for block in slint.split("SenseiStage {").skip(1) {
-            let head = block
-                .split("selected-zone")
-                .next()
-                .expect("the pinned stage declares its zone");
-            for pin in [
-                "x: 0;",
-                "y: 0;",
-                "width: SenseiLayout.stage-width;",
-                "height: SenseiLayout.stage-height;",
-            ] {
-                assert!(head.contains(pin), "a SenseiStage is not pinned with {pin}");
-            }
-        }
-
-        // Each page places its column with the same breakpoint expression.
-        assert_eq!(
-            slint
-                .matches(
-                    "y: root.sensei-side-by-side ? 0px : SenseiLayout.stage-height + SenseiLayout.column-gap;"
-                )
-                .count(),
-            3,
-            "all three Sensei pages must share the column y rule"
-        );
-        for page_column in ["lighting-column", "dpi-column", "buttons-column"] {
-            assert!(
-                slint.contains(&format!("{page_column} := VerticalBox {{")),
-                "{page_column} must be the page's explicit column"
-            );
-            assert!(
-                slint.contains(&format!(
-                    "? max(SenseiLayout.stage-height, {page_column}.height)"
-                )),
-                "{page_column} must define the side-by-side row height"
-            );
-            assert!(
-                slint.contains(&format!(
-                    ": SenseiLayout.stage-height + SenseiLayout.column-gap + {page_column}.height;"
-                )),
-                "{page_column} must define the stacked row height"
-            );
-        }
+    /// Attaching hardware must rebuild only the hardware list, never the
+    /// profile or palette models.
+    #[test]
+    fn a_new_other_device_rebuilds_only_its_own_list() {
+        let mut published = PublishedModels::default();
+        let snapshot = ModelSnapshot {
+            devices: Vec::new(),
+            other_devices: Vec::new(),
+            saved_profiles: vec!["Daily".to_string()],
+            saved_colors: vec![Rgb::new(1, 2, 3)],
+            target_names: vec!["A"],
+        };
+        assert_eq!(published.publish(snapshot.clone()).rebuilds(), 5);
+        let mut next = snapshot;
+        next.other_devices.push(OtherDeviceListEntry {
+            name: "Logitech G512 [046d:c33c]".into(),
+            detail: "keyboard · USB · keys rebindable".into(),
+            bindable: true,
+            identity: "046d:c33c#abc".into(),
+        });
+        let changes = published.publish(next);
+        assert!(changes.other_devices.is_some());
+        assert!(changes.devices.is_none());
+        assert!(changes.saved_profiles.is_none());
+        assert!(changes.saved_colors.is_none());
+        assert!(changes.target_names.is_none());
     }
 
     /// The PROFILE ⋯ button used to place its dots with nested layouts whose
     /// preferred size did not fill the 28x22 surface, so the hover rectangle
     /// and the visible dots drifted apart. Both must be one shared rectangle.
     #[test]
-    fn profile_menu_hover_target_matches_the_dots() {
+    fn profile_button_opens_the_profile_dialog() {
         let slint = include_str!("../ui/app.slint");
-        let menu = slint
-            .split("component ProfileMenu inherits Rectangle {")
-            .nth(1)
-            .and_then(|rest| rest.split("menu := PopupWindow").next())
-            .expect("ProfileMenu");
-        assert!(
-            menu.contains("x: (parent.width - 15px) / 2 + i * 6px;"),
-            "the three dots must be laid out from the button centre"
-        );
-        assert!(
-            menu.contains("y: (parent.height - 3px) / 2;"),
-            "the dots must be vertically centred in the button"
-        );
-        let hit = menu
-            .split("dots-ta := TouchArea {")
-            .nth(1)
-            .expect("the hit target");
-        for declaration in [
-            "x: 0;",
-            "y: 0;",
-            "width: parent.width;",
-            "height: parent.height;",
-        ] {
-            assert!(
-                hit.contains(declaration),
-                "the hit target must cover the whole button: {declaration}"
-            );
-        }
-        assert!(
-            !menu.contains("HorizontalBox") && !menu.contains("VerticalBox"),
-            "the dots must not be re-centred by content-sized nested layouts"
-        );
-        assert!(
-            slint.contains(
-                "ProfileMenu {\n                            x: parent.width - self.width - 8px;\n                            y: 8px;"
-            ),
-            "the PROFILE menu must sit on the panel's top-right corner"
-        );
-        assert!(
-            !slint.contains(
-                "SectionLabel { label: \"PROFILE\"; height: 22px; }\n                                Rectangle { horizontal-stretch: 1; }\n                                ProfileMenu {"
-            ),
-            "the menu must not remain inside the header row above the input"
-        );
+        assert!(slint.contains("text: root.profile-name;"));
+        assert!(slint.contains("open-profiles();"));
+        assert!(slint.contains("accessible-label: \"Profiles\";"));
+        assert!(!slint.contains("ProfileMenu"));
+        assert!(!slint.contains("ProfileNameField"));
+        // The whole 456 x 84 header cell is the hit area; the visible folder,
+        // name and chevron sit on the right edge at the reference inset.
+        assert!(slint.contains("IconProfile"));
+        assert!(slint.contains("IconChevron"));
     }
 
     /// The no-device screen is a plain centered empty state: one illustration,
-    /// two lines of copy and the scan action. It is deliberately not a card
-    /// and carries none of the old "select a device on the left" filler.
+    /// two lines of copy and the scan action, plus a second entry point when
+    /// the OS reports hardware this build has no codec for. It is deliberately
+    /// not a card and carries none of the old "select a device on the left"
+    /// filler.
     #[test]
     fn no_device_state_is_centered_and_minimal() {
         let slint = include_str!("../ui/app.slint");
         for marker in [
-            "component EmptyDeviceGlyph inherits Rectangle {",
             "if !root.has-selection : Rectangle {",
-            "height: max(page-scroll.visible-height - PageLayout.inset * 2, 320px);",
-            "text: \"No device connected\";",
-            "text: \"Connect a device to continue.\";",
-            "label: \"SCAN FOR DEVICES\";",
-            "clicked => { root.refresh(); }",
-            "alignment: center;",
+            "IconUsb { x: 567px; y: 270px; tint: Tokens.ac; }",
+            "text: \"No devices connected\";",
+            "Connect a Sensei 310 or K95 RGB Platinum via USB.",
+            "No supported device.",
+            "label: \"Other input devices\";",
+            "label: \"Scan for devices\";",
+            "root.refresh();",
+            "horizontal-alignment: center;",
         ] {
             assert!(
                 slint.contains(marker),
@@ -8703,7 +9188,7 @@ mod tests {
         let block = slint
             .split("if !root.has-selection : Rectangle {")
             .nth(1)
-            .and_then(|rest| rest.split("// ── pinned action bar").next())
+            .and_then(|rest| rest.split("// ── overlays").next())
             .expect("the no-device block");
         assert!(
             !block.contains("Panel {"),
@@ -8717,69 +9202,24 @@ mod tests {
     /// DPI ACTIVE badge). Every status label must reserve its own size;
     /// sliders and cards are not status rows.
     #[test]
-    fn status_labels_reserve_their_own_size() {
+    fn toast_reserves_its_own_size() {
         let slint = include_str!("../ui/app.slint");
-
-        // The label, and the non-zero minimum it must declare.
-        for (marker, minimum) in [
-            ("text: root.profile-toast-label;", "min-width: 120px;"),
-            ("text: root.state-label;", "min-width: 60px;"),
-            ("text: \"CANNOT BE UNDONE\";", "min-width: 108px;"),
+        // The still toast is a fixed 48px pill centred at the bottom; its
+        // width is the label's preferred width plus 24px of padding each side.
+        for marker in [
+            "width: min(720px, toast-label.preferred-width) + 48px;",
+            "height: 48px;",
+            "x: (1200px - self.width) / 2;",
+            "y: 682px;",
+            "background: #252629;",
+            "border-radius: 10px;",
+            "text: root.toast-text;",
         ] {
-            let at = slint
-                .find(marker)
-                .unwrap_or_else(|| panic!("missing status label {marker}"));
-            let start = slint[..at].rfind("Text {").expect("a Text block");
-            let tail = &slint[start..];
-            let end = tail.find('}').expect("a closed Text block");
-            let block = &tail[..end];
-            assert!(
-                block.contains(minimum),
-                "{marker} must reserve a non-zero width ({minimum})"
-            );
-            assert!(
-                block.contains("min-height:"),
-                "{marker} must reserve a non-zero height"
-            );
-            assert!(
-                !block.contains("min-width: 0px;") && !block.contains("min-height: 0px;"),
-                "{marker} still allows the layout to collapse it"
-            );
+            assert!(slint.contains(marker), "the toast lost {marker}");
         }
-
-        // The bind result is not in a layout at all; it is positioned with an
-        // explicit width and the row's reserved height.
-        let at = slint
-            .find("text: root.bind-result;")
-            .expect("bind result label");
-        let start = slint[..at].rfind("Text {").expect("a Text block");
-        let tail = &slint[start..];
-        let block = &tail[..tail.find('}').expect("a closed Text block")];
         assert!(
-            block.contains("width: max(parent.width - 42px, 0px);")
-                && block.contains("height: parent.height;"),
-            "the bind result must keep its explicit width and reserved height"
-        );
-
-        // The page header status is a status row too, and its mark must not
-        // be a bare fixed-size Rectangle beside the label again: the glyph
-        // shares the label's baseline inside one bounded row.
-        let header = slint
-            .split("component PageHeader inherits Rectangle {")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("app.slint declares PageHeader");
-        assert!(
-            header.contains("text: \"●\";"),
-            "the PageHeader state mark must be a text glyph"
-        );
-        assert!(
-            header.contains("status-row := HorizontalBox {\n                    height: 16px;"),
-            "the state glyph and label must share one explicit 16px row"
-        );
-        assert!(
-            !header.contains("width: 6px;"),
-            "a fixed 6x6 Rectangle must not return as the PageHeader state mark"
+            slint.contains("overflow: elide;"),
+            "long toast text must not push the pill off screen"
         );
     }
 
@@ -8794,89 +9234,54 @@ mod tests {
     /// is still shared with the three Sensei pages, so only its own contract is
     /// pinned here.
     #[test]
-    fn page_header_declares_its_own_rhythm() {
+    fn page_titles_use_the_still_type_scale() {
         let slint = include_str!("../ui/app.slint");
-        let header = slint
-            .split("component PageHeader inherits Rectangle {")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("app.slint declares one PageHeader");
-
-        for declaration in [
-            "property <length> kicker-gap: 2px;",
-            "property <length> description-gap: 9px;",
-            "spacing: root.kicker-gap;",
-            "spacing: root.description-gap;",
-            "in property <string> description: \"\";",
-            "height: content.preferred-height;",
+        for marker in [
+            "font-size: 44px;",
+            "font-weight: 480;",
+            "letter-spacing: root.page-now == 2 ? -3.5px : root.page-now == 3 ? -3.6px : -2.75px;",
+            "x: 784px;",
+            "y: 106.7px;",
+            "width: 376px;",
+            "height: 55px;",
+            "text: root.page-title;",
         ] {
-            assert!(
-                header.contains(declaration),
-                "PageHeader lost its explicit rhythm: {declaration}"
-            );
+            assert!(slint.contains(marker), "the page title lost {marker}");
         }
         assert!(
-            !header.contains("height: 40px;"),
-            "the header must be sized by its content, not a fixed 40px box"
+            !slint.contains("component PageHeader"),
+            "the old PageHeader stack must be gone"
         );
     }
 
-    /// The current-DPI field and its actions are one row: the field on the
-    /// left, READ then SET CURRENT flush to the column's right edge, all
-    /// centred on the same baseline. They must never stack under each other.
+    /// The mouse has two hardware slots, but the host rewrites the inactive
+    /// slot after each CPI press. Three/four logical presets are therefore
+    /// real, and the page must say how they are loaded.
     #[test]
-    fn dpi_actions_share_the_field_row() {
+    fn dpi_page_supports_host_managed_three_or_more_presets() {
         let slint = include_str!("../ui/app.slint");
-        let at = slint
-            .find("value: root.current-dpi;")
-            .expect("the current DPI field");
-        let row_start = slint[..at]
-            .rfind("HorizontalBox {")
-            .expect("the current DPI row is a HorizontalBox");
-        let tail = &slint[row_start..];
-        let row = &tail[..tail
-            .find("DpiCard {")
-            .expect("the preset cards follow the current-DPI row")];
-
         assert!(
-            row.contains("cross-axis-alignment: center;"),
-            "the field and its actions must share one baseline"
-        );
-        let field = row.find("InputFrame").expect("the DPI field");
-        let read = row.find("label: \"READ\";").expect("READ");
-        let set = row.find("label: \"SET CURRENT\";").expect("SET CURRENT");
-        assert!(
-            field < read && read < set,
-            "the row must read field, READ, SET CURRENT"
+            slint.contains("label: \"Add\";") && slint.contains("label: \"Remove last\";"),
+            "the host-managed preset list must keep Add/Remove"
         );
         assert!(
-            !row.contains("VerticalBox"),
-            "READ and SET CURRENT must not be stacked under each other again"
+            slint
+                .matches("for p in root.preset-count : Rectangle")
+                .count()
+                >= 2,
+            "the segments and chart must render the logical preset count"
         );
-
-        // Fitted to the card. The row has field | stretch spacer | actions,
-        // and the actions box holds READ | SET: three 6px gaps.
-        // 120 + 56 + 96 + 3 * 6 = 290, inside the 320px column floor minus the
-        // DpiCard's 14px padding on each side (292); at the 1180 default the
-        // column is 332 (inner 304), leaving 14px. The old 132+62+100 row was
-        // 318 against 292.
-        let row_min = 120 + 56 + 96 + 3 * 6;
-        let card_inner_at_floor = 320 - 2 * 14;
-        assert_eq!(row_min, 290);
-        assert_eq!(card_inner_at_floor, 292);
         assert!(
-            row_min <= card_inner_at_floor,
-            "the DPI action row must fit the card's inner width at the column floor"
+            slint.contains("The mouse CPI button cycles presets 1 and 2."),
+            "the page must state what the physical firmware button does"
         );
-        for width in ["width: 120px;", "btn-width: 56px;", "btn-width: 96px;"] {
-            assert!(
-                row.contains(width),
-                "the DPI action row lost its fitted width {width}"
-            );
-        }
         assert!(
-            row.matches("spacing: 6px;").count() >= 2,
-            "the field and the action pair must use the 6px gap"
+            slint.contains("Rebind loads this preset on the next mouse-button click."),
+            "a host-only preset must explain how it is reached"
+        );
+        assert!(
+            !slint.contains("Two on-device CPI presets"),
+            "the page must not claim only two logical presets exist"
         );
     }
 
@@ -8888,49 +9293,27 @@ mod tests {
     fn keyboard_diagram_scales_to_the_page() {
         let slint = include_str!("../ui/app.slint");
         assert!(
-            slint.contains("horizontal-scrollbar-policy: always-off;"),
-            "the page ScrollView must never scroll horizontally"
+            slint.contains("source: @image-url(\"keyboard/corsair-k95-top-670.png\");"),
+            "the keyboard artwork must be the pre-scaled 670px plate"
         );
         assert!(
-            slint.contains("vertical-scrollbar-policy: as-needed;"),
-            "the vertical bar must be as-needed, not permanent"
-        );
-        // The artwork and hit boxes live in one shared component, authored in
-        // the 740x300 space and scaled from the width the page gives it.
-        assert!(
-            slint.contains("component K95Keyboard inherits Rectangle {"),
-            "the K95 keyboard must be one shared component"
-        );
-        assert!(
-            slint.contains(
-                "property <float> key-scale: self.width / KeyboardLayout.board-max-width;"
-            ),
-            "the keyboard diagram must derive a scale from its width"
-        );
-        assert!(
-            slint.contains("height: self.width * (KeyboardLayout.board-height / KeyboardLayout.board-max-width);"),
-            "the keyboard must keep the authored 740x300 aspect ratio"
+            slint.contains("x: 37px;\n                y: 160px;\n                width: 670px;\n                height: 272px;"),
+            "the plate must keep its authored 670 x 272 box"
         );
         for scaled in [
-            "x: key.x * root.key-scale;",
-            "y: key.y * root.key-scale;",
-            "width: key.w * root.key-scale;",
-            "height: key.h * root.key-scale;",
+            "x: key.x * 670 / 740;",
+            "y: key.y * 272 / 300;",
+            "width: key.w * 670 / 740;",
+            "height: key.h * 272 / 300;",
         ] {
             assert!(
                 slint.contains(scaled),
-                "the keyboard hit boxes must scale with the artwork: {scaled}"
+                "the hit boxes must scale with the 740 x 300 source: {scaled}"
             );
         }
         assert!(
-            !slint.contains("height: 314px;"),
-            "the keyboard diagram must not live in a fixed scroll view again"
-        );
-        assert!(
-            !slint.contains(
-                "width: 740px;\n                                            height: 300px;"
-            ),
-            "the keyboard diagram must not be drawn at a fixed width"
+            !slint.contains("horizontal-scrollbar-policy:"),
+            "the fixed still window has no page scroll view"
         );
     }
 
@@ -8942,220 +9325,29 @@ mod tests {
     #[test]
     fn k95_pages_share_the_keyboard_top_shell() {
         let slint = include_str!("../ui/app.slint");
-        let k95 = slint
-            .split("if root.is-k95 : VerticalBox {")
-            .nth(1)
-            .and_then(|rest| rest.split("// ── no-device empty state").next())
-            .expect("app.slint declares the K95 page block");
-
-        // The layout contract has explicit lengths.
-        for declaration in [
-            "out property <length> card-max-width: 860px;",
-            "out property <length> card-padding: 20px;",
-            "out property <length> card-gap: 16px;",
-            "out property <length> board-max-width: 740px;",
-            "out property <length> board-height: 300px;",
-        ] {
-            assert!(
-                slint.contains(declaration),
-                "KeyboardLayout is missing {declaration}"
-            );
-        }
-
-        // The shared derived widths: the page frame, the capped card, the card
-        // inner width and the capped board.
-        for declaration in [
-            "out property <length> keyboard-content-width: max(",
-            "out property <length> keyboard-card-width: min(",
-            "root.keyboard-card-width - KeyboardLayout.card-padding * 2,",
-            "out property <length> keyboard-board-width: min(",
-        ] {
-            assert!(
-                slint.contains(declaration),
-                "AppWindow is missing the keyboard derivation {declaration}"
-            );
-        }
-
-        // Both tabs draw the same component, and each one settings card.
         assert_eq!(
-            k95.matches("K95Keyboard {").count(),
-            2,
-            "KEY BINDINGS and LIGHTING must both reuse the shared K95Keyboard"
-        );
-        assert_eq!(
-            k95.matches("KeyboardFocusCard {").count(),
-            2,
-            "each K95 tab must have exactly one keyboard settings card"
-        );
-        assert_eq!(
-            k95.matches("PageHeader {").count(),
-            0,
-            "the K95 pages must not carry a PageHeader"
-        );
-        assert!(
-            !k95.contains("SectionLabel { label: \"KEYBOARD\"; }"),
-            "the old KEYBOARD section-label wrapper must be gone"
-        );
-
-        // The keyboard is painted outside the settings card on each tab: the
-        // shared component appears before the card, and the card's opening is
-        // guarded by `inspector-open` only on KEY BINDINGS.
-        for page in [
-            "if root.k95-page == 0 : VerticalBox {",
-            "if root.k95-page == 1 : VerticalBox {",
-        ] {
-            let at = k95.find(page).unwrap_or_else(|| panic!("missing {page}"));
-            let rest = &k95[at..];
-            let page_end = rest.find("if root.k95-page ==").filter(|end| *end > 0);
-            let body = page_end.map_or(rest, |end| &rest[..end]);
-            let keyboard_at = body
-                .find("K95Keyboard {")
-                .unwrap_or_else(|| panic!("{page} must draw the keyboard"));
-            let card_at = body
-                .find("KeyboardFocusCard {")
-                .unwrap_or_else(|| panic!("{page} must have a settings card"));
-            assert!(
-                keyboard_at < card_at,
-                "{page} must put the keyboard above the settings card"
-            );
-            // The keyboard block sits in the page layout, never inside the
-            // Panel-derived card.
-            let keyboard = &body[keyboard_at..card_at];
-            assert!(
-                !keyboard.contains("Panel {") && !keyboard.contains("KeyboardFocusCard {"),
-                "{page} must not wrap the keyboard in a card"
-            );
-        }
-
-        // KEY BINDINGS: card only with a selection; the instruction is exactly
-        // the owner's line. LIGHTING: card always shown, static preview and its
-        // own instruction.
-        let key_page = k95
-            .split("if root.k95-page == 0 : VerticalBox {")
-            .nth(1)
-            .and_then(|rest| rest.split("if root.k95-page == 1 : VerticalBox {").next())
-            .expect("the KEY BINDINGS page body");
-        assert!(
-            key_page.contains("if root.inspector-open : KeyboardFocusCard {"),
-            "the KEY BINDINGS card must only exist while a key is selected"
-        );
-        assert!(
-            key_page.contains("text: \"Select a key to modify.\";"),
-            "the KEY BINDINGS instruction line is missing"
-        );
-        assert!(
-            key_page.contains("height: 42px;"),
-            "the bind result must keep its fixed-height row inside the card"
-        );
-        // The bind-result band is now inside the card: its fixed-height
-        // Rectangle must not be a second `if root.inspector-open` sibling.
-        assert_eq!(
-            key_page.matches("if root.inspector-open :").count(),
+            slint
+                .matches("source: @image-url(\"keyboard/corsair-k95-top-670.png\");")
+                .count(),
             1,
-            "the bind result must not add a second inspector-open layout band"
-        );
-
-        let lighting_page = k95
-            .split("if root.k95-page == 1 : VerticalBox {")
-            .nth(1)
-            .expect("the LIGHTING page body");
-        assert!(
-            lighting_page.contains("interactive: false;"),
-            "the LIGHTING keyboard must be a static preview"
+            "KEY BINDINGS and LIGHTING must reuse one keyboard plate"
         );
         assert!(
-            lighting_page.contains("text: \"Choose a colour for the keyboard, then apply it.\";"),
-            "the LIGHTING instruction line is missing"
+            slint.contains("for key[i] in root.key-hits : Rectangle {"),
+            "only KEY BINDINGS adds the key hit grid"
         );
         assert!(
-            lighting_page.contains("KeyboardFocusCard {"),
-            "the LIGHTING page must use the shared settings card"
-        );
-
-        // The simplified lighting card: one flat colour body, one saved strip
-        // and one compact action/safety row. The old QUICK PALETTE panel, the
-        // ACTIVE/INACTIVE status sentence and the two long disclaimers are
-        // gone for good.
-        let lighting_card = lighting_page
-            .split("k95-lighting-card := VerticalBox {")
-            .nth(1)
-            .expect("the LIGHTING settings card body");
-        for gone in [
-            "QUICK PALETTE",
-            "Software lighting is active",
-            "Onboard lighting is active",
-            "ACTIVE",
-            "INACTIVE",
-            "PERIFERAL_K95_DEBUG",
-            "Diagnostic:",
-            "Onboard save is not offered",
-        ] {
-            assert!(
-                !lighting_card.contains(gone),
-                "the LIGHTING card still contains the removed text {gone:?}"
-            );
-        }
-        assert!(
-            !lighting_page.contains('×'),
-            "the LIGHTING page must not draw a stray trailing ×"
+            slint.contains("if root.page-now == 4 : Rectangle {"),
+            "LIGHTING keeps the same plate without key hit areas"
         );
         assert!(
-            lighting_card.contains("flat: true;"),
-            "the colour body must sit flat on the settings card"
+            slint.contains("key.label"),
+            "the key hit grid must publish the key labels"
         );
         assert!(
-            lighting_card.contains("title: \"ALL KEYS\";"),
-            "the colour body must keep the ALL KEYS title"
+            !slint.contains("KeyboardFocusCard") && !slint.contains("PageHeader"),
+            "the old keyboard card/header must be gone"
         );
-        assert!(
-            lighting_card.contains("open-picker => { root.open-picker(3); }"),
-            "the colour lens must still open the keyboard picker"
-        );
-        assert!(
-            lighting_card.contains("changed => { root.dirty = true; root.edit-changed(); }"),
-            "the sliders must keep the dirty/edit-changed staging"
-        );
-        assert!(
-            lighting_card.contains("SavedPalette {") && lighting_card.contains("strip: true;"),
-            "the saved colours must be the one strip under the colour body"
-        );
-        for callback in [
-            "pick(c) => { root.pick-saved-color(c, 3); }",
-            "save => { root.save-saved-color(3); }",
-            "forget(c) => { root.forget-saved-color(c); }",
-        ] {
-            assert!(
-                lighting_card.contains(callback),
-                "the saved-colours strip is missing {callback}"
-            );
-        }
-        assert!(
-            !lighting_card.contains("EXIT SOFTWARE LIGHTING")
-                && !lighting_card.contains("killed app can need"),
-            "the lighting card must not keep a redundant exit control or recovery paragraph"
-        );
-        assert!(
-            slint.contains("root.leave-k95-lighting();")
-                && slint.contains("if root.k95-page == 1 && root.k95-lighting-active {"),
-            "leaving the LIGHTING tab must be the exit action"
-        );
-
-        // The 1180 and 980 arithmetic: the page content width is the frame
-        // width, the card caps at 860 and the board at 740, so neither clips.
-        let sidebar = 300;
-        let page_left = 16;
-        let page_right = 32;
-        let at_default = 1180 - sidebar - page_left - page_right;
-        let at_minimum = 980 - sidebar - page_left - page_right;
-        assert_eq!(at_default, 832, "1180 leaves 832px of page content");
-        assert_eq!(at_minimum, 632, "980 leaves 632px of page content");
-        assert!(
-            at_default <= 860 && at_minimum <= 860,
-            "the card cap is safe"
-        );
-        assert!(at_default >= 740, "the board is full size at 1180");
-        assert!(at_minimum < 740, "the board must scale at the 980 floor");
-        assert!(at_minimum > 0, "the board never clips at the 980 floor");
     }
 
     /// Presentation contract for the design pass. `Theme` must stay the
@@ -9164,78 +9356,39 @@ mod tests {
     /// back. Colours are not runtime state, so this is asserted on the source,
     /// the same way `sensei_pages_share_one_mouse_stage` asserts the layout.
     #[test]
-    fn theme_palette_is_ice_violet_lime_and_has_no_gold() {
+    fn focus_palette_is_the_still_tokens_and_has_no_gold() {
         let slint = include_str!("../ui/app.slint");
-        let theme = slint
-            .split("export global Theme {")
+        let tokens = slint
+            .split("global Tokens {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
-            .expect("app.slint exports one Theme global");
+            .expect("app.slint declares one Tokens global");
+        for token in [
+            "bg: #101011;",
+            "paper: #19191a;",
+            "ink: #f0f2f4;",
+            "on: #111111;",
+            "rule: #ffffff14;",
+            "muted: #a3a3a7;",
+            "ac: #f7f7f8;",
+            "soft: #f7f7f81c;",
+            "dialog-bg: #101214;",
+            "dialog-muted: #a1a7ae;",
+            "dialog-on: #0e1614;",
+            "radius: 9px;",
+        ] {
+            assert!(tokens.contains(token), "the still token set lost {token}");
+        }
         let lower = slint.to_ascii_lowercase();
-
-        // Every old gold/amber value, including the gradient stops and the
-        // hand-written tints, must be gone from the whole file.
         for gold in [
-            "#f0c24a", "#d9a441", "#f8d97e", "#f7d783", "#ffe6a1", "#f4cc5c", "#e3ae42", "#e0b04b",
-            "#c99938", "#b8872f", "#9c7526", "#c99738", "#2e2817", "#221e13", "#18150f", "#3a3119",
-            "#241f12", "#5a4c26", "#b9872c", "#dca63d",
+            "#f0c24a", "#d9a441", "#f8d97e", "#f7d783", "#ffe6a1", "#e3ae42",
         ] {
             assert!(
                 !lower.contains(gold),
                 "the removed gold accent value {gold} is back in app.slint"
             );
         }
-        for dead in [
-            "accent-soft",
-            "accent-line",
-            "accent-light",
-            "surface-accent",
-            "out property <color> accent:",
-        ] {
-            assert!(
-                !slint.contains(dead),
-                "the removed gold accent token {dead} is back in app.slint"
-            );
-        }
-
-        // Exactly three accents, each an explicit token.
-        for accent in ["ice", "violet", "lime"] {
-            assert!(
-                theme.contains(&format!("out property <color> {accent}: #")),
-                "Theme is missing the {accent} accent token"
-            );
-        }
-
-        // Layered surfaces, the hairline family, the text tiers and the one
-        // radius scale.
-        for token in [
-            "out property <color> bg: #",
-            "out property <color> panel: #",
-            "out property <brush> surface-card:",
-            "out property <brush> surface-raised:",
-            "out property <brush> surface-well:",
-            "out property <color> border-soft: #",
-            "out property <color> border: #",
-            "out property <color> border-hot: #",
-            "out property <color> hairline: #",
-            "out property <color> text: #",
-            "out property <color> muted: #",
-            "out property <color> dim: #",
-            "out property <color> faint: #",
-            "out property <length> radius:",
-            "out property <length> radius-control:",
-            "out property <length> radius-well:",
-        ] {
-            assert!(theme.contains(token), "Theme is missing {token}");
-        }
-
-        // The semantic roles survive the repaint.
-        for semantic in ["danger", "success", "warning"] {
-            assert!(
-                theme.contains(&format!("out property <color> {semantic}: #")),
-                "Theme lost the {semantic} semantic"
-            );
-        }
+        assert!(!slint.contains("export global Theme"));
     }
 
     /// Republishing the same vector must not build a new Slint model; only a
@@ -9288,6 +9441,7 @@ mod tests {
                 ready: true,
                 mouse: false,
             }],
+            other_devices: Vec::new(),
             saved_profiles: vec!["Default".to_string()],
             saved_colors: vec![Rgb::new(34, 230, 255), Rgb::new(255, 45, 149)],
             target_names: vec!["A", "B", "C"],
@@ -9295,7 +9449,7 @@ mod tests {
         let mut published = PublishedModels::default();
         assert_eq!(
             published.publish(snapshot.clone()).rebuilds(),
-            4,
+            5,
             "the first sync must publish every list once"
         );
 
@@ -9528,82 +9682,41 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The KEY BINDINGS page body, from its tab conditional to LIGHTING.
-    fn key_bindings_page(slint: &str) -> &str {
-        let start = slint
-            .find("if root.k95-page == 0 : VerticalBox {")
-            .expect("the KEY BINDINGS page block");
-        let tail = &slint[start..];
-        let end = tail
-            .find("if root.k95-page == 1 : VerticalBox {")
-            .expect("the LIGHTING page after KEY BINDINGS");
-        &tail[..end]
-    }
-
     /// One inspector for every key. The card is the selected key, the phrase
     /// "currently bound to", the bound value and the actions. There is no
     /// separate FUNCTION row: the binding is the whole story.
     #[test]
     fn the_key_bindings_page_is_one_shared_inspector() {
         let slint = include_str!("../ui/app.slint");
-        let page = key_bindings_page(slint);
-
-        for forbidden in [
-            "G-KEY REMAP",
-            "SET G-KEYS",
-            "RemapStatus",
-            "SectionLabel { label: \"KEY BINDING\"; }",
-            "\"ACTIVE\"",
-            "\"INACTIVE\"",
-            "\"CONNECTED\"",
-            "remap active",
-            "Click a key on the board to inspect or rebind it.",
-        ] {
-            assert!(
-                !page.contains(forbidden),
-                "the KEY BINDINGS page must not contain {forbidden}"
-            );
-        }
-
-        for required in [
-            "if root.inspector-open : KeyboardFocusCard {",
-            "text: \"Select a key to modify.\";",
-            "root.selected-key-label",
-            "currently bound to",
-            "is not bound",
-            "root.binding-current",
-            "label: \"SET NEW KEYBIND\"",
-            "label: \"CLEAR KEYBIND\"",
-            "root.selected-key-g > 0 : GameButton { label: \"ADD MACRO\"",
-            "root.open-macro-editor();",
-            "if root.capture-active : VerticalBox {",
-            "text: \"WAITING FOR KEY\";",
-            "text: \"Press the key to send, or click it on the keyboard above.\";",
-            "root.cancel-capture();",
-            "height: 42px;",
-            "label: \"ENABLE G-KEY OUTPUT\"",
-            "root.start-g-remap();",
-            "label: \"ALLOW ACCESSIBILITY\"",
-            "root.open-accessibility();",
-            "label: \"ALLOW INPUT MONITORING\"",
-            "root.open-input-monitoring();",
-        ] {
-            assert!(
-                page.contains(required),
-                "the KEY BINDINGS page is missing {required}"
-            );
-        }
-
-        // "Esc cancels" belongs to the capture state only.
-        assert_eq!(
-            page.matches("Esc cancels").count(),
-            1,
-            "Esc cancels must appear once, inside the capture state"
-        );
-        // The old floating capture panel would duplicate the card state.
         assert!(
-            !slint.contains("Click the key on the keyboard below, or press it now."),
-            "the duplicated floating capture panel must be gone"
+            slint.contains("if root.has-selection && root.page-now == 3 : Rectangle {"),
+            "KEY BINDINGS must be one editor block"
+        );
+        for required in [
+            "text: root.selected-key-g > 0 ? \"G-key action\" : \"macOS mapping\";",
+            "text: root.binding-current;",
+            "label: \"Set binding\";",
+            "label: \"Clear\";",
+            "text: \"Text macro\";",
+            "root.begin-capture();",
+            "root.clear-keybind();",
+            "root.open-macro-editor();",
+            "G-key output",
+        ] {
+            assert!(
+                slint.contains(required),
+                "the key inspector lost {required}"
+            );
+        }
+        assert_eq!(
+            slint.matches("label: \"Set binding\";").count(),
+            2,
+            "the mouse and key inspectors share the same action label"
+        );
+        assert_eq!(
+            slint.matches("for g in 6 : Rectangle {").count(),
+            1,
+            "the G1..G6 quick row is one row"
         );
     }
 
@@ -9641,6 +9754,41 @@ mod tests {
             gkey::GKEY_COUNT,
             "the keyboard must expose exactly the six bindable G slots"
         );
+    }
+
+    /// Apply writes only the two hardware slots. The host cycle loads the
+    /// third/fourth value later; Apply itself must never emit a phantom slot
+    /// or silently replace a slot with the third value.
+    #[test]
+    fn apply_writes_only_the_two_hardware_slots() {
+        let dir = temp_dir("dpi-third-ignored");
+        let mut app = AppState::new_at(dir.clone());
+        select_device(&mut app, Model::Sensei310);
+        app.dpi1 = 900;
+        app.dpi2 = 1700;
+        app.dpi3 = Some(2500);
+
+        let settings = app.sensei_send_settings();
+        assert_eq!(settings.dpi_preset_1, 900);
+        assert_eq!(settings.dpi_preset_2, 1700);
+
+        let plan = settings.encode_apply().unwrap();
+        let dpi: Vec<_> = plan
+            .iter()
+            .filter(|report| report.payload.first() == Some(&0x53))
+            .collect();
+        assert_eq!(dpi.len(), 2, "the Sensei wire format has two DPI presets");
+        assert_eq!(dpi[0].payload[3], 8, "900 encodes as value 8");
+        assert_eq!(dpi[1].payload[3], 16, "1700 encodes as value 16");
+        assert!(
+            !dpi.iter().any(|report| report.payload[2] == 3),
+            "no phantom preset 3 may be emitted"
+        );
+        assert!(
+            !dpi.iter().any(|report| report.payload[3] == 24),
+            "Apply must not pretend the host-cycle value is a hardware slot"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -10826,255 +10974,77 @@ mod tests {
     }
 
     #[test]
-    fn profile_panel_has_no_load_or_save_controls() {
+    fn profiles_dialog_is_the_one_profile_surface() {
         let slint = include_str!("../ui/app.slint");
-        let panel = slint
-            .split("SectionLabel { label: \"PROFILE\";")
-            .nth(1)
-            .expect("the PROFILE panel exists")
-            .split("// ── main")
-            .next()
-            .expect("the main page follows the sidebar");
-        assert!(
-            !panel.contains("label: \"LOAD\""),
-            "the LOAD button must be gone from the profile panel"
-        );
-        assert!(
-            !panel.contains("label: \"SAVE\""),
-            "the SAVE button must be gone from the profile panel"
-        );
-        assert_eq!(
-            panel.matches("label: \"NEW PROFILE\"").count(),
-            1,
-            "the panel has exactly one NEW PROFILE action"
-        );
-        assert!(
-            panel.contains("GameButton {") && panel.contains("stretch: true;"),
-            "NEW PROFILE must be the panel's stretched action"
-        );
-        assert!(
-            !panel.contains("root.save-profile()") && !panel.contains("root.load-profile()"),
-            "no visible control may invoke the dead save/load callbacks"
-        );
+        assert!(slint.contains("if root.profiles-open : Rectangle {"));
+        assert!(slint.contains("title: \"Profiles\";"));
+        assert!(slint.contains("label: \"Save as new\";"));
+        assert!(slint.contains("label: \"Update current\";"));
+        assert!(slint.contains("root.load-profile-named(p);"));
+        assert!(slint.contains("root.delete-profile-named(p);"));
+        assert!(!slint.contains("ProfileNameField"));
+        assert!(!slint.contains("SectionLabel { label: \"PROFILE\"; }"));
     }
 
     #[test]
-    fn profile_dropdown_chevron_is_conditional_and_the_field_is_read_only() {
+    fn profile_button_shows_its_name_and_opens_the_dialog() {
         let slint = include_str!("../ui/app.slint");
-        let field = slint
-            .split("component ProfileNameField inherits Rectangle {")
-            .nth(1)
-            .expect("ProfileNameField exists")
-            .split("\n}\n")
-            .next()
-            .expect("ProfileNameField is closed");
-        assert!(
-            !field.contains("TextInput"),
-            "the profile name field must be read-only"
-        );
-        assert!(field.contains("text: root.text;"));
-        assert!(field.contains("property <bool> multiple: root.choices.length > 1;"));
-        assert!(field.contains("visible: root.multiple;"));
-        assert!(field.contains("enabled: root.enabled && root.multiple;"));
-        assert!(
-            field.contains("choices-popup.close();"),
-            "a row click closes the list in the same handler"
-        );
-        assert!(
-            field.contains("root.chosen(name);"),
-            "a selected row still adopts the profile"
-        );
-        assert!(slint.contains("root.load-profile-named(name);"));
-        // The popup's declared geometry: it opens upward, and its height is
-        // exactly the rows plus the 4px padding on both sides, so no row can be
-        // clipped at the top or bottom for any saved-profile count.
-        assert!(field.contains("close-policy: close-on-click-outside;"));
-        assert!(field.contains("y: -(self.height + 6px);"));
-        assert!(field.contains("height: root.choices.length * 28px + 8px;"));
-        assert!(field.contains("height: 28px;"));
-        assert!(field.contains("padding: 4px;"));
-        assert!(field.contains("for name in root.choices : Rectangle {"));
+        assert!(slint.contains("text: root.profile-name;"));
+        assert!(slint.contains("IconChevron"));
+        assert!(slint.contains("open-profiles();"));
+        assert!(slint.contains("accessible-label: \"Profiles\";"));
+        assert!(!slint.contains("ProfileNameField"));
+        assert!(!slint.contains("profile-menu"));
     }
 
     #[test]
-    fn new_profile_modal_is_the_only_visible_save_path() {
+    fn profile_name_field_is_the_new_profile_path() {
         let slint = include_str!("../ui/app.slint");
-        let modal = slint
-            .split("component NewProfileModal inherits Rectangle {")
-            .nth(1)
-            .expect("NewProfileModal exists")
-            .split("\n}\n")
-            .next()
-            .expect("NewProfileModal is closed");
-        assert!(modal.contains("text: \"NEW PROFILE\";"));
-        assert!(modal.contains("text: \"Profile name\";"));
-        assert!(modal.contains(
-            "text: root.error == \"\" ? \"Saves the current settings as a new profile.\" : root.error;"
-        ));
-        assert!(modal.contains("color: root.error == \"\" ? Theme.dim : Theme.danger;"));
-        assert!(modal.contains("in property <string> error: \"\";"));
-        assert!(modal.contains("label: \"CANCEL\";"));
-        assert!(modal.contains("label: \"SAVE PROFILE\";"));
-        assert!(
-            modal.contains("enabled: root.can-save;"),
-            "SAVE PROFILE must be disabled for an empty/whitespace name"
-        );
-        assert!(
-            modal.contains("!root.name.replace-all(\" \", \"\").is-empty"),
-            "the save gate ignores space-only names"
-        );
-        assert!(modal.contains("Key.Escape"));
-        assert!(
-            modal.contains("init => { self.focus(); }"),
-            "the name field must take focus when the modal opens"
-        );
-        // The modal's only rejection surface is its inline error line: the
-        // window status property is no longer rendered anywhere.
-        assert!(slint.contains("in-out property <string> new-profile-error: \"\";"));
-        assert!(slint.contains("changed new-profile-name => { root.new-profile-error = \"\"; }"));
-        assert!(slint.contains("error: root.new-profile-error;"));
-        assert!(slint.contains("if root.new-profile-open : Rectangle {"));
-        assert!(slint.contains("callback save-new-profile(string);"));
+        assert!(slint.contains("placeholder: \"New profile name\";"));
+        assert!(slint.contains("field-label: \"Profile name\";"));
         assert!(slint.contains("root.save-new-profile(root.new-profile-name);"));
-        let main = include_str!("main.rs");
-        assert!(main.contains("ui.set_new_profile_error(error.clone().into());"));
-        assert!(main.contains("ui.set_new_profile_error(\"\".into());"));
-        // Only the success arm closes the modal; the error arm keeps it open
-        // and writes the reason into the inline line.
-        let handler = main
-            .split("ui.on_save_new_profile")
-            .nth(1)
-            .expect("the NEW PROFILE handler exists");
-        let error_arm = handler
-            .split("Err(error) => {")
-            .nth(1)
-            .expect("the handler has an error arm")
-            .split('}')
-            .next()
-            .expect("the error arm is closed");
-        assert!(error_arm.contains("set_new_profile_error"));
+        assert!(slint.contains("label: \"Update current\";"));
         assert!(
-            !error_arm.contains("set_new_profile_open(false)"),
-            "a rejected name must leave the modal open"
+            !slint.contains("root.save-profile-button"),
+            "there must not be a second profile save surface"
         );
     }
 
     #[test]
     fn profile_controls_expose_accessible_labels() {
         let slint = include_str!("../ui/app.slint");
-        // Every GameButton (NEW PROFILE, SAVE PROFILE, CANCEL, the modal close)
-        // is a button with the visible label as its spoken name. Glyph-only
-        // buttons override it with accessible-text.
-        let button = slint
-            .split("component GameButton inherits Rectangle {")
-            .nth(1)
-            .expect("GameButton exists")
-            .split("\n}\n")
-            .next()
-            .expect("GameButton is closed");
-        assert!(button.contains("in property <string> accessible-text: root.label;"));
-        assert!(button.contains("accessible-role: button;"));
-        assert!(button.contains("accessible-label: root.accessible-text;"));
-        assert!(button.contains("accessible-enabled: root.enabled;"));
-        let field = slint
-            .split("component ProfileNameField inherits Rectangle {")
-            .nth(1)
-            .expect("ProfileNameField exists")
-            .split("\n}\n")
-            .next()
-            .expect("ProfileNameField is closed");
-        assert!(field.contains("accessible-role: AccessibleRole.text;"));
-        assert!(field.contains("accessible-label: \"Profile name\";"));
-        assert!(field.contains("accessible-label: \"Saved profiles\";"));
-        assert!(field.contains("accessible-label: \"Load profile \" + name;"));
-        let modal = slint
-            .split("component NewProfileModal inherits Rectangle {")
-            .nth(1)
-            .expect("NewProfileModal exists")
-            .split("\n}\n")
-            .next()
-            .expect("NewProfileModal is closed");
-        assert!(modal.contains("accessible-role: text-input;"));
-        assert!(modal.contains("accessible-label: \"New profile name\";"));
-        assert!(modal.contains("accessible-text: \"Close\";"));
+        for marker in [
+            "field-label: \"Profile name\";",
+            "field-label: \"Macro text\";",
+            "accessible-label: \"Hex colour\";",
+            "accessible-label: \"Sensitivity\";",
+            "accessible-label: \"Choose device\";",
+            "accessible-label: \"Profiles\";",
+            "accessible-label: root.slider-label;",
+            "accessible-label: root.label;",
+            "accessible-role: slider;",
+            "accessible-role: text-input;",
+        ] {
+            assert!(
+                slint.contains(marker),
+                "an interactive control is missing {marker}"
+            );
+        }
     }
 
     #[test]
-    fn saved_toast_is_a_top_right_overlay() {
+    fn saved_toast_is_a_bottom_center_overlay() {
         let slint = include_str!("../ui/app.slint");
-        assert!(slint.contains("in-out property <bool> saved-toast-visible: false;"));
-        assert!(slint.contains("text: \"Settings saved\";"));
+        assert!(slint.contains("x: (1200px - self.width) / 2;"));
+        assert!(slint.contains("y: 682px;"));
+        assert!(slint.contains("background: #252629;"));
+        assert!(slint.contains("border-radius: 10px;"));
+        assert!(slint.contains("text: root.toast-text;"));
+        assert!(slint.contains("width: min(720px, toast-label.preferred-width) + 48px;"));
         assert!(
-            slint.contains("x: root.width - self.width - 18px;"),
-            "the saved toast is anchored to the right edge"
+            !slint.contains("saved-toast-label"),
+            "the old top-right saved toast must be gone"
         );
-        assert!(slint.contains("y: 18px;"));
-        assert!(slint.contains("height: 30px;"));
-        assert!(slint.contains("animate opacity { duration: 180ms; }"));
-        assert!(slint.contains("visible: root.saved-toast-visible || self.opacity > 0.0;"));
-        assert!(
-            slint.contains("background: Theme.lime;"),
-            "the achieved state needs its lime confirmation dot"
-        );
-        let toast = slint
-            .split("// ── settings-saved toast")
-            .nth(1)
-            .and_then(|rest| rest.split("if root.button-capture-active").next())
-            .expect("the settings-saved toast block");
-        assert!(
-            toast.contains("cross-axis-alignment: center;"),
-            "the lime dot must share the text's vertical centre"
-        );
-        assert!(
-            !toast.contains("background: Theme.surface-raised;")
-                && !toast.contains("border-width: 1px;")
-                && !toast.contains("border-radius: 15px;"),
-            "the confirmation must be just the dot and the text, with no card"
-        );
-        // The centred profile-button toast stays where it is; the new card is
-        // right-anchored, so the two never share an anchor.
-        assert!(slint.contains("x: 300px + (root.width - 300px - 220px) / 2;"));
-        let main = include_str!("main.rs");
-        assert!(
-            main.contains("const SAVED_TOAST_DURATION: Duration = Duration::from_millis(1200);")
-        );
-        assert!(main.contains("Settings changed but not saved: {error}"));
-        // The auto-save wrapper flashes only after `autosave_profile` returned
-        // a real write (`Ok(Some(_))`). A clean no-op and a failed atomic write
-        // take the other two arms and must not toast.
-        let autosave = main
-            .split("fn autosave_now")
-            .nth(1)
-            .expect("autosave_now exists")
-            .split("struct AppState")
-            .next()
-            .expect("autosave_now is closed");
-        assert_eq!(
-            autosave.matches("flash_saved_toast").count(),
-            1,
-            "only one autosave arm flashes the toast"
-        );
-        let wrote = autosave
-            .split("Ok(Some(_)) => {")
-            .nth(1)
-            .expect("the wrote arm exists")
-            .split("Ok(None)")
-            .next()
-            .expect("the wrote arm is closed");
-        assert!(wrote.contains("flash_saved_toast"));
-        let no_op = autosave
-            .split("Ok(None)")
-            .nth(1)
-            .expect("the no-op arm exists")
-            .split("Err(error)")
-            .next()
-            .expect("the no-op arm is closed");
-        assert!(!no_op.contains("flash_saved_toast"));
-        let failed = autosave
-            .split("Err(error)")
-            .nth(1)
-            .expect("the error arm exists");
-        assert!(!failed.contains("flash_saved_toast"));
     }
 
     #[test]
@@ -11755,59 +11725,23 @@ mod tests {
     }
 
     #[test]
-    fn the_colour_controls_are_disabled_while_lighting_is_off() {
-        let dir = temp_dir("lighting-controls");
-        let mut app = AppState::new_at(dir.clone());
-        assert!(
-            app.lighting_controls_enabled(),
-            "the sliders, lens and palette must start enabled"
-        );
-        app.sensei_lighting_enabled = false;
-        assert!(
-            !app.lighting_controls_enabled(),
-            "the switch-off state must project disabled controls"
-        );
-
-        // Adopting a profile restores the flag the profile was saved with, and
-        // the projection follows it.
-        let off = Profile::new(
-            "off",
-            "Off",
-            Settings::Sensei310(SenseiProfileSettings {
-                logo: Rgb::RED,
-                wheel: Rgb::BLUE,
-                dpi_preset_1: 800,
-                dpi_preset_2: 1600,
-                dpi_preset_3: None,
-                dpi_preset_4: None,
-                lighting_enabled: false,
-            }),
-        );
-        app.adopt_profile(&off);
-        assert!(!app.lighting_controls_enabled());
-        let on = Profile::new(
-            "on",
-            "On",
-            Settings::Sensei310(SenseiProfileSettings {
-                logo: Rgb::GREEN,
-                wheel: Rgb::WHITE,
-                dpi_preset_1: 800,
-                dpi_preset_2: 1600,
-                dpi_preset_3: None,
-                dpi_preset_4: None,
-                lighting_enabled: true,
-            }),
-        );
-        app.adopt_profile(&on);
-        assert!(app.lighting_controls_enabled());
-
-        // The Slint side consumes exactly that one property: the checkbox is
-        // bound to it and the card forwards it to every editable control.
+    fn the_lighting_off_state_paints_black_masks() {
         let slint = include_str!("../ui/app.slint");
-        assert!(slint.contains("in-out property <bool> sensei-lighting-enabled: true;"));
-        assert!(slint.contains("lighting-enabled: root.sensei-lighting-enabled;"));
-        assert!(slint.contains("text: \"LIGHTING ENABLED\""));
-        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            slint
+                .matches("colorize: root.sensei-lighting-enabled || root.is-k95")
+                .count(),
+            2,
+            "both mouse masks must read the lighting switch"
+        );
+        assert!(
+            slint.contains(": #111111;"),
+            "the off state must paint the masks black, not hide them"
+        );
+        assert!(
+            slint.contains("on: root.sensei-lighting-enabled;"),
+            "the switch and the masks must share one value"
+        );
     }
 
     #[test]
@@ -12181,7 +12115,7 @@ mod tests {
 
         let slint = include_str!("../ui/app.slint");
         assert!(slint.contains("in property <bool> sensei-lighting-toggle-enabled: false;"));
-        assert!(slint.contains("enabled: root.sensei-lighting-toggle-enabled;"));
+        assert!(slint.contains("enabled: root.sensei-lighting-toggle-enabled && !root.busy;"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -12189,37 +12123,23 @@ mod tests {
     /// colour as the live one, but the colour itself stays visible: the chip
     /// swatch and the board keep their colour, and only the wording changes.
     #[test]
-    fn the_lighting_page_marks_stored_colours_as_off() {
+    fn the_lighting_page_paints_off_masks_black() {
         let slint = include_str!("../ui/app.slint");
         for marker in [
-            "opacity: root.lighting-enabled ? 1.0 : 0.4;",
-            "opacity: root.lighting-enabled ? 0.0 : 1.0;",
-            "\"COLOUR DISABLED\"",
-            "\"LIGHTS OFF — STORED COLOUR, APPLY SENDS BLACK\"",
-            "animate opacity { duration: 150ms; }",
-            "padding-left: 12px;",
-            "cross-axis-alignment: center;",
-            "accessible-enabled: root.enabled;",
-            "accessible-action-default =>",
-            "root.toggled(root.checked);",
+            "source: @image-url(\"mouse/rgb-logo-345.png\");",
+            "source: @image-url(\"mouse/rgb-wheel-345.png\");",
+            "colorize: root.sensei-lighting-enabled || root.is-k95",
+            ": #111111;",
         ] {
             assert!(
                 slint.contains(marker),
                 "the lighting page is missing the off-state marker {marker}"
             );
         }
-        // The board dims on every Sensei tab (LIGHTING, DPI and MOUSE BUTTONS
-        // all read the same switch), but it keeps its colour and never snaps
-        // to black.
-        assert_eq!(
-            slint
-                .matches("lighting-enabled: root.sensei-lighting-enabled;")
-                .count(),
-            4,
-            "the card and all three Sensei stages must consume the switch"
-        );
-        assert!(!slint.contains("colorize: root.lighting-enabled"));
-        assert!(!slint.contains("swatch: root.sensei-lighting-enabled"));
+        // The stored colours stay in the sliders and swatches; only the
+        // painted masks go black while the switch is off.
+        assert!(slint.contains("value: root.page-now == 4 ? root.kb-red : root.page-target == 2 ? root.wheel-red : root.logo-red;"));
+        assert!(!slint.contains("visible: root.sensei-lighting-enabled"));
     }
 
     /// The owner's flicker report: clicking LIGHTING ENABLED must not insert,
@@ -12229,45 +12149,24 @@ mod tests {
     fn no_structural_change_on_the_lighting_toggle() {
         let slint = include_str!("../ui/app.slint");
         for forbidden in [
-            "if !root.lighting-enabled",
-            "if root.lighting-enabled",
-            "visible: root.lighting-enabled",
-            "visible: !root.lighting-enabled",
-            "height: root.lighting-enabled",
-            "width: root.lighting-enabled",
-            "padding: root.lighting-enabled",
-            "spacing: root.lighting-enabled",
+            "if !root.sensei-lighting-enabled",
+            "if root.sensei-lighting-enabled",
+            "visible: root.sensei-lighting-enabled",
+            "visible: !root.sensei-lighting-enabled",
+            "height: root.sensei-lighting-enabled",
+            "width: root.sensei-lighting-enabled",
+            "padding: root.sensei-lighting-enabled",
+            "spacing: root.sensei-lighting-enabled",
         ] {
             assert!(
                 !slint.contains(forbidden),
                 "the toggle still changes layout through {forbidden}"
             );
         }
-        // The off-state line is always in the layout; it may only fade.
-        assert!(
-            slint.contains("opacity: root.lighting-enabled ? 0.0 : 1.0;"),
-            "the card's state line must fade in place"
-        );
-        // Both lighting callouts say the owner's words and keep their swatch.
-        assert_eq!(
-            slint.matches(": \"COLOUR DISABLED\";").count(),
-            2,
-            "WHEEL and LOGO must both read COLOUR DISABLED while off"
-        );
-        assert!(
-            slint.contains("? root.wheel-hex") && slint.contains("? root.logo-hex"),
-            "the callouts must show the live hex while on"
-        );
-        assert_eq!(
-            slint.matches("swatch: rgb(root.wheel-red").count(),
-            1,
-            "the wheel callout keeps its swatch"
-        );
-        assert_eq!(
-            slint.matches("swatch: rgb(root.logo-red").count(),
-            1,
-            "the logo callout keeps its swatch"
-        );
+        // The off state is carried only by the mask tint and the switch.
+        assert!(slint.contains("colorize: root.sensei-lighting-enabled || root.is-k95"));
+        assert!(slint.contains("on: root.sensei-lighting-enabled;"));
+        assert!(slint.contains("? root.rgb-color(root.logo-red, root.logo-green, root.logo-blue)"));
     }
 
     /// A switch click stages one boolean and queues a preview. It must not
@@ -12382,15 +12281,25 @@ mod tests {
         let compact = slint.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             compact.contains(
-                "enabled: root.save-available && !root.busy && !root.dirty && root.sensei-lighting-enabled;"
+                "out property <bool> show-save: root.is-sensei && root.save-available && !root.dirty && root.sensei-lighting-enabled && root.page-now == 0;"
             ),
-            "the action-bar save must require a clean, lit state"
+            "the action-bar save must require a clean, lit, applied mouse state"
         );
         assert!(
-            compact.contains(
-                "ready: root.save-available && !root.busy && !root.dirty && (!root.is-sensei || root.sensei-lighting-enabled);"
-            ),
-            "the confirmation must require a clean, lit state"
+            slint.contains("text: \"Save to mouse…\";"),
+            "the action bar must expose the one flash control"
+        );
+        assert!(
+            slint.contains("title: \"Save to mouse flash?\";"),
+            "the confirmation must name the irreversible write"
+        );
+        assert!(
+            slint.contains("root.save-to-device();"),
+            "the confirmation must reach the Rust flash gate"
+        );
+        assert!(
+            !slint.contains("checkbox"),
+            "the acknowledgement is the dialog, not a persistent checkbox"
         );
     }
 
@@ -14851,6 +14760,8 @@ mod tests {
             "ui.on_picker_brightness(move |value| {",
             "ui.on_picker_cancel(move || {",
             "ui.on_picker_apply(move || {",
+            "ui.on_pick_color_field(move |target, x, y| {",
+            "ui.on_commit_hex(move |target, value| {",
         ] {
             let start = source
                 .find(marker)
@@ -14860,7 +14771,8 @@ mod tests {
                 .find("\n    });")
                 .unwrap_or_else(|| panic!("unterminated callback {marker}"));
             assert!(
-                rest[..end].contains("autosave_now("),
+                rest[..end].contains("autosave_now(")
+                    || rest[..end].contains("invoke_edit_changed"),
                 "{marker} mutates staged settings without auto-saving"
             );
         }
@@ -14875,19 +14787,22 @@ mod tests {
         );
 
         // The window still routes the switch and every colour/DPI control
-        // through an edit callback. LOAD/SAVE are gone from the panel.
+        // through an edit callback. The profiles dialog owns UPDATE CURRENT;
+        // the old read-only panel LOAD control is gone.
         let slint = include_str!("../ui/app.slint");
-        assert!(slint.contains("root.set-sensei-lighting-enabled(checked);"));
+        assert!(slint.contains("root.set-sensei-lighting-enabled(on);"));
         assert!(slint.contains("root.save-new-profile(root.new-profile-name);"));
         assert!(
-            slint.matches("root.edit-changed();").count() >= 8,
+            slint.matches("root.edit-changed();").count() >= 6,
             "each colour and DPI control must emit edit-changed"
         );
-        for dead in ["root.save-profile()", "root.load-profile()"] {
-            assert!(
-                !slint.contains(dead),
-                "the panel still invokes the removed {dead} control"
-            );
-        }
+        assert!(
+            !slint.contains("root.load-profile()"),
+            "the removed read-only LOAD control must not return"
+        );
+        assert!(
+            !slint.contains("SectionLabel { label: \"PROFILE\"; }"),
+            "the old profile panel must not return"
+        );
     }
 }

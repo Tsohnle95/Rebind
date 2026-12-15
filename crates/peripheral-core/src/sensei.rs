@@ -414,6 +414,20 @@ mod tests {
         assert_eq!(p1.payload.len(), 6);
     }
 
+    /// The two real on-device presets can be set to 900 and 2500; the mouse's
+    /// CPI button then cycles exactly those two values.
+    #[test]
+    fn the_two_on_device_presets_encode_900_and_2500() {
+        let settings = Settings {
+            dpi_preset_1: 900,
+            dpi_preset_2: 2500,
+            ..Settings::default()
+        };
+        let apply = settings.encode_apply().unwrap();
+        assert_eq!(apply[0].payload, [0x53, 0x00, 0x01, 0x08, 0x00, 0x42]);
+        assert_eq!(apply[1].payload, [0x53, 0x00, 0x02, 0x18, 0x00, 0x42]);
+    }
+
     #[test]
     fn static_logo_and_wheel_lighting_match_verified_frames() {
         let logo = encode_static_lighting(LedZone::Logo, Rgb::RED);

@@ -705,21 +705,68 @@ pub fn sensei_apply(
     Ok(())
 }
 
-/// `k95-keymap`: list, apply, or restore the macOS host-only key mappings.
-/// This is a host mapping, not a firmware binding, and only the entries this
-/// app created are ever removed.
+/// Resolve which keyboard service a host key mapping applies to.
+///
+/// `--device VID:PID` targets any keyboard; without it the K95 is the default.
+/// Devices that publish no vendor/product id (the Mac's internal keyboard)
+/// cannot be targeted: hidutil would fall back to matching a product string,
+/// and product strings are never identity in this project.
+pub fn keymap_target(options: &crate::Options) -> Result<peripheral_host::HostTarget, String> {
+    use peripheral_host::hostkeymap::{HostTarget, K95_TARGET};
+
+    let Some(spec) = options.device.as_deref() else {
+        return Ok(K95_TARGET);
+    };
+    if spec.eq_ignore_ascii_case("k95") {
+        return Ok(K95_TARGET);
+    }
+    let (vendor, product) = spec
+        .split_once(':')
+        .ok_or_else(|| format!("--device expects VID:PID in hex, got {spec:?}"))?;
+    let parse = |text: &str| {
+        u16::from_str_radix(text.trim().trim_start_matches("0x"), 16)
+            .map_err(|_| format!("--device: {text:?} is not a hex id"))
+    };
+    let target = HostTarget::new(parse(vendor)?, parse(product)?);
+    if target.vendor_id == 0 && target.product_id == 0 {
+        return Err(
+            "that device publishes no vendor/product id, so hidutil cannot match it".into(),
+        );
+    }
+    Ok(match options.serial.as_deref() {
+        Some(serial) if !serial.is_empty() => target.with_serial(Some(serial)),
+        _ => target,
+    })
+}
+
+/// `keymap` (alias `k95-keymap`): list, apply, or restore the macOS host-only
+/// key mappings for one keyboard. This is a host mapping, not a firmware
+/// binding, and only the entries this app created for that device are removed.
 pub fn k95_keymap(options: &crate::Options) -> Result<(), String> {
     use peripheral_host::hostkeymap;
 
+    let target = keymap_target(options)?;
     if options.list {
-        let mappings = hostkeymap::read_mappings()?;
+        let mappings = hostkeymap::read_for(&target)?;
         let owned = hostkeymap::load_owned()?;
+        let owned_here = owned
+            .devices
+            .iter()
+            .find(|device| hostkeymap::same_target(&device.target, &target))
+            .map(|device| device.mappings.clone())
+            .unwrap_or_default();
         if mappings.is_empty() {
-            println!("No UserKeyMapping entries for the K95 keyboard service.");
+            println!(
+                "No UserKeyMapping entries for {:04x}:{:04x}.",
+                target.vendor_id, target.product_id
+            );
         } else {
-            println!("Current UserKeyMapping entries (owned by this app marked *):");
+            println!(
+                "Current UserKeyMapping entries for {:04x}:{:04x} (owned by this app marked *):",
+                target.vendor_id, target.product_id
+            );
             for mapping in &mappings {
-                let mine = if owned.mappings.contains(mapping) {
+                let mine = if owned_here.contains(mapping) {
                     "*"
                 } else {
                     " "
@@ -742,10 +789,12 @@ pub fn k95_keymap(options: &crate::Options) -> Result<(), String> {
         }
         if options.dry_run {
             let owned = hostkeymap::load_owned()?;
-            println!(
-                "dry run: would remove {} owned mapping(s)",
-                owned.mappings.len()
-            );
+            let count: usize = owned
+                .devices
+                .iter()
+                .map(|device| device.mappings.len())
+                .sum();
+            println!("dry run: would remove {count} owned mapping(s)");
             return Ok(());
         }
         let removed = hostkeymap::restore()?;
@@ -755,7 +804,7 @@ pub fn k95_keymap(options: &crate::Options) -> Result<(), String> {
 
     let (src, dst) = match (options.src, options.dst) {
         (Some(src), Some(dst)) => (src, dst),
-        _ => return Err("k95-keymap needs --list, --restore or --set <src> <dst>".into()),
+        _ => return Err("keymap needs --list, --restore or --set <src> <dst>".into()),
     };
     // Apple's documented form is 0x700000000 | usage; bare usages are accepted
     // by the CLI for convenience. Writing raw 4/5 stores a value the HID system
@@ -780,10 +829,13 @@ pub fn k95_keymap(options: &crate::Options) -> Result<(), String> {
                 .into(),
         );
     }
-    let active = hostkeymap::apply(&[mapping])?;
+    let active = hostkeymap::apply_for(&target, &[mapping])?;
     println!(
-        "Applied. The keyboard service now has {} mapping(s); this app owns 1 and will only \
-         remove that one on restore. The mapping is host-only and does not survive reconnect.",
+        "Applied to {:04x}:{:04x}. That keyboard service now has {} mapping(s); this app owns 1 \
+         and will only remove that one on restore. The mapping is host-only and does not survive \
+         reconnect.",
+        target.vendor_id,
+        target.product_id,
         active.len()
     );
     Ok(())
@@ -1344,10 +1396,47 @@ pub fn k95_gkey_scan(seconds: u64, software: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lighting_enabled_for, profile_save};
+    use super::{keymap_target, lighting_enabled_for, profile_save};
     use crate::Options;
     use peripheral_core::profile::{Profile, ProfileStore, SenseiSettings, Settings};
     use peripheral_core::{Model, Rgb};
+
+    /// `keymap --device` is the only way to point a host mapping at a keyboard
+    /// other than the K95, so its parsing is worth a test: it is also what
+    /// refuses the internal keyboard, which hidutil could only match by product
+    /// string.
+    #[test]
+    fn keymap_device_spec_parses_hex_and_refuses_unmatchable_devices() {
+        let mut options = Options::default();
+        assert_eq!(
+            keymap_target(&options).unwrap(),
+            peripheral_host::hostkeymap::K95_TARGET,
+            "no --device means the K95, the documented default"
+        );
+
+        options.device = Some("046d:c52b".into());
+        let target = keymap_target(&options).unwrap();
+        assert_eq!((target.vendor_id, target.product_id), (0x046d, 0xc52b));
+
+        options.device = Some("0x1038:0x1722".into());
+        assert_eq!(keymap_target(&options).unwrap().vendor_id, 0x1038);
+
+        options.device = Some("0000:0000".into());
+        assert!(
+            keymap_target(&options).is_err(),
+            "a device with no vendor/product id can never be a hidutil target"
+        );
+
+        options.device = Some("nonsense".into());
+        assert!(keymap_target(&options).is_err());
+
+        options.device = Some("1b1c:1b2d".into());
+        options.serial = Some("ABC123".into());
+        assert_eq!(
+            keymap_target(&options).unwrap().serial.as_deref(),
+            Some("ABC123")
+        );
+    }
 
     /// `profile-save` must not re-enable a disabled profile when it upserts
     /// without an explicit `--lighting` flag, while an explicit flag always

@@ -25,6 +25,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
 cp "$ICON" "$APP/Contents/Resources/$APP_NAME.icns"
+mkdir -p "$APP/Contents/Resources/native"
+cp -R "$ROOT/crates/configurator/ui/native/dlist" "$APP/Contents/Resources/native/"
+cp -R "$ROOT/crates/configurator/ui/mouse" "$APP/Contents/Resources/native/"
+cp -R "$ROOT/crates/configurator/ui/keyboard" "$APP/Contents/Resources/native/"
 cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/LICENSES"
 cp "$ROOT"/LICENSES/*.txt "$APP/Contents/Resources/LICENSES/"
@@ -45,8 +49,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>REBIND_NATIVE_UI</key><string>1</string>
+  </dict>
   <key>NSHumanReadableCopyright</key><string>GPL-3.0-only. Built with Slint.</string>
 </dict>
 </plist>

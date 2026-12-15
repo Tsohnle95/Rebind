@@ -1,0 +1,474 @@
+@import "../rebind-20/style.css";
+body{background:#101112}
+.wrap{aspect-ratio:1200/760;outline-color:#ffffff26}
+.detail{width:min(96vw,calc((100vh - 148px)*1.57894))}
+.caption em{font-size:14px;color:#ace4ca}
+.lead h1{font-weight:500}
+.lead small{color:#96debe}
+header .active{background:#e7e9e8;color:#151515}
+.frame,dialog{
+ --bg:#101214;--paper:#191c1f;--ink:#f0f2f4;--on:#0e1614;
+ --rule:#ffffff14;--muted:#a1a7ae;--r:9px;--hair:1px solid var(--rule);
+ --soft:color-mix(in srgb,var(--ac) 11%,transparent);
+ --wash:color-mix(in srgb,var(--glow) 13%,transparent);
+ font:15px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;
+ letter-spacing:-.012em;color:var(--ink)
+}
+.frame{width:1200px;height:760px;--pad:30px;--size:426px;overflow:hidden}
+.frame.fo{--bg:#101011;--paper:#19191a;--muted:#a3a3a7;--pad:40px;--size:460px;--on:#111}
+.frame section{padding-inline:var(--pad);gap:12px}
+.frame small{font-weight:500;letter-spacing:0;font-size:14px}
+.frame button{font-size:15px;font-weight:500;letter-spacing:-.015em;gap:11px;height:40px}
+.frame .b{font-size:23px;letter-spacing:-1px;font-weight:640;gap:9px}
+.frame .b svg{width:26px;height:26px}
+.frame .p{justify-content:end}
+.frame .p button,.frame .d button{border:none;padding:0;color:var(--ink)}
+.frame .p button:hover,.frame .d button:hover{color:var(--ac);background:transparent}
+.frame .p svg:last-child,.frame .d svg:last-child{width:15px;color:var(--muted)}
+.frame .d{justify-content:center}
+.frame :is(.d,.n).tall{flex-direction:column;align-items:stretch;justify-content:start;gap:4px;padding:22px 16px}
+.frame :is(.d,.n).tall small{padding:0 14px 9px;font-size:12px;color:var(--muted);letter-spacing:.035em}
+.frame :is(.d,.n).tall button{padding:0 14px;justify-content:start;height:44px;color:var(--muted)}
+.frame :is(.d,.n) button.chosen{color:var(--ac);background:var(--soft)}
+.frame .d button:before{display:none}
+.frame .d:not(.tall) button:not(:only-child){padding-inline:14px}
+.frame :is(.b,.n,.p,.d).thin{padding-inline:0;justify-content:center;align-items:center}
+.frame .thin button{width:48px;height:48px;justify-content:center}
+.frame .thin button svg{width:21px;height:21px}
+.frame .n:not(.tall) button{height:40px;padding-inline:18px}
+.frame .h h1{font-size:28px;line-height:1.15;letter-spacing:-1px;font-weight:550}
+.frame.fo .h h1{font-size:44px;letter-spacing:-1.9px;font-weight:480}
+.frame .n .task-title{padding:0!important;font-size:45px;height:auto!important;font-weight:480;letter-spacing:-1.8px;color:var(--ink)}
+.task-title svg{width:24px;height:24px;color:var(--muted)}
+.frame .task-title:hover{background:transparent;color:var(--muted)}
+.frame .s{padding:0;background:radial-gradient(ellipse closest-side,var(--wash),transparent)}
+.frame .s:before,.frame .s:after{content:"";position:absolute;pointer-events:none;z-index:-1}
+.rings .s:before{width:76%;aspect-ratio:1;border-radius:50%;border:var(--hair);box-shadow:0 0 0 46px #ffffff02,0 0 0 47px #ffffff08,0 0 0 92px #ffffff02,0 0 0 93px #ffffff06}
+:is(.dots,.rings,.cross) .s:after{inset:0;background:radial-gradient(#ffffff23 .85px,transparent 1.1px) center/20px 20px;mask-image:radial-gradient(ellipse,#000 20%,transparent 90%)}
+.cross .s:before{inset:0;background:linear-gradient(#ffffff12,#ffffff12) center/1px 88% no-repeat,linear-gradient(#ffffff12,#ffffff12) center/88% 1px no-repeat}
+.mist .s{background:radial-gradient(ellipse closest-side,var(--wash),transparent 99%)}
+.plain .s{background:radial-gradient(ellipse closest-side,#ffffff08,transparent 92%)}
+.frame .mouse{height:var(--size);filter:drop-shadow(0 22px 18px #0007)}
+.frame .mouse i{mask-size:100% 100%;mask-repeat:no-repeat}
+.frame .mouse button{width:26px;height:26px;font-size:12px}
+.frame .mouse button:empty{width:42px;height:42px;border:1px solid transparent;outline:none;background:transparent;box-shadow:none}
+.frame .mouse button:empty.hit,.frame .mouse button:empty:hover{border-color:var(--glow);box-shadow:0 0 12px var(--wash)}
+.frame .mouse button:empty:last-child{width:38px;height:68px;border-radius:20px}
+.frame .board{max-width:744px;filter:drop-shadow(0 17px 14px #0006)}
+.frame .board button{height:auto}
+.frame.kb .s:before{opacity:.45}
+.frame .t{justify-content:space-between;gap:12px}
+.segments{display:flex;align-items:center;gap:4px}
+.frame .segments button{height:40px;color:var(--muted);gap:9px;min-width:39px}
+.frame .segments .chosen{box-shadow:none;background:var(--soft);color:var(--ac)}
+.frame .dot{height:11px;width:11px}
+.frame .t .power{padding:0;border-radius:30px}
+.frame .t .power:hover{background:none;filter:brightness(1.1)}
+.frame .switch{height:22px;width:38px}
+.frame .switch:before{height:16px;width:16px}
+.frame .t select{height:42px;padding-inline:14px;color:var(--ink);flex:0 1 64%}
+.frame .t .row{color:var(--ink)}
+.frame .t.tall{flex-direction:column;justify-content:center;align-items:stretch;gap:22px}
+.frame .t.tall .segments,.frame .t.tall .row{flex-direction:column;align-items:stretch}
+.frame .t.tall .segments button,.frame .t.tall .power{justify-content:start}
+.frame.screen1 .t.tall .segments{flex-direction:row;gap:2px}
+.frame.screen1 .t.tall .segments button{justify-content:center;min-width:32px}
+.frame .t.tall select{flex:auto}
+.frame .mix{display:grid;align-items:center;gap:24px;grid-template-columns:100%}
+.frame .mix canvas{display:block;width:100%;height:106px}
+.frame :is(.wheel,.ring) canvas{width:176px;height:176px;border-radius:50%;margin:auto}
+.frame .mix.strip canvas{height:14px;border-radius:12px}
+.frame .value{display:flex;align-items:center;gap:14px}
+.frame .value input[type=color]{height:42px;width:100%;flex:1}
+.frame input.hex{height:42px;width:118px;font:15px Menlo,monospace;text-align:center;letter-spacing:.025em}
+.frame .sliders{gap:19px}
+.frame .sliders label{gap:16px;font:13px Menlo,monospace}
+.frame input[type=range]{height:4px}
+.frame input[type=range]::-webkit-slider-thumb{height:14px;width:14px;box-shadow:0 0 0 1px #7779;background:#fafafa}
+.frame .mix.bars .value{flex-direction:column;align-items:stretch;gap:18px}
+.frame .bars .value input[type=color]{flex:none;height:112px}
+.frame .bars .hex,.frame .sample .hex{font-size:24px;letter-spacing:-.02em;padding:0;text-align:left;border:none;width:100%;height:32px}
+.frame .mix.bars{gap:32px}
+.frame .mix.bars .sliders{gap:28px}
+.frame .mix.bars input[type=range]{height:8px}
+.frame .mix>.samples{display:grid;grid-template-columns:repeat(9,1fr);gap:5px}
+.frame .mix>.samples button,.samples i{width:100%;height:32px;padding:0;border-radius:5px}
+.samples button:hover{outline:2px solid var(--ink)}
+.frame .mix.ring{grid-template-rows:164px 96px}
+.frame .ring :is(canvas,.value){grid-area:1/1}
+.frame .ring .value{width:108px;justify-self:center;flex-direction:column;gap:6px;z-index:1}
+.frame .ring .value input[type=color]{width:48px;height:48px;flex:none}
+.frame .ring input[type=color]::-webkit-color-swatch{border-radius:50%}
+.frame .ring input.hex{border:0;height:22px;width:108px;padding:0;font-size:14px}
+.frame .f{align-items:stretch;gap:14px}
+.frame .swatches{gap:12px;justify-content:space-between}
+.frame .swatches button{height:auto;flex:0 1 32px;max-width:38px}
+.frame .swatches button:disabled{display:none}
+.frame .f.tall .swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.frame .f.tall .swatches button{width:100%;max-width:42px;border-radius:7px}
+.frame .f .row{justify-content:start}
+.frame .a{gap:12px;justify-content:end}
+.frame .a button{padding:0 10px;font-size:14px}
+.frame .a button:first-child:not(.solid){padding-left:0}
+.frame .a .solid{padding:0 26px;height:42px;min-width:108px}
+.frame .a button:disabled{opacity:.57}
+.frame .a button svg{width:16px}
+.frame .a p{white-space:nowrap}
+.frame .stack{gap:22px}
+.frame .stack .row{justify-content:start}
+.frame .stack .row button{padding-inline:15px}
+.frame .binding{font-size:30px;letter-spacing:-.02em;font-weight:500}
+.frame .figure input{font-size:52px;letter-spacing:-2px;font-weight:450}
+.frame .empty{background:radial-gradient(ellipse at center,var(--soft),transparent 64%)}
+.frame .empty h1{font-weight:500}
+.frame .empty .solid{padding-inline:24px}
+.frame .s .board button.hit{outline-color:var(--ac)}
+/* Shared edges for the three-pane studies */
+.ap :is(.b,.d,.p,.n,.h,.t,.e,.f,.a){background:var(--paper)}
+.ap .h,.ap .b,.ap .d:not(.tall),.ap .p:not(.compact){border-bottom:var(--hair)}
+.ap .f,.ap .p.compact{border-top:var(--hair)}
+.ap .n.tall:not(.thin){border-top:var(--hair)}
+.ap .t .segments{background:#0003;border-radius:10px;padding:4px}
+.ap .t .segments button{height:36px}
+.ap .t .segments button.chosen{background:#34393d;color:var(--ink)}
+/* Precision */
+.A01 .h h1{font-size:26px}
+.A01 .s:after{opacity:.68}
+.A01 .t{align-items:center;padding-top:8px}
+.A01 .power{margin-bottom:0}
+.A01 .wheel canvas{height:192px;width:192px}
+.A01 .n.tall{padding-top:28px}
+/* Slimline */
+.A02{--paper:#16181a;--pad:34px;--size:460px}
+.A02 .n.thin,.A10 .n.thin{border:0;gap:12px}
+.A02 .d,.A10 .d{background:var(--bg)}
+.A02 .mix.field canvas{height:170px}
+.A02 .mix.field{gap:32px}
+.A02 .segments{flex:1}
+.A02 .segments button{flex:1}
+.A02 .t{gap:30px}
+.A02 .p.thin{border-bottom:0}
+/* Toolbox */
+.A03 .s{background:radial-gradient(ellipse closest-side,var(--wash),transparent),#111716}
+.A03 .h{justify-content:end;padding-bottom:8px;border:0}
+.A03 .d.tall{justify-content:center}
+.A03 .n.tall{padding-top:38px}
+.A03 .bars .value input[type=color]{height:144px}
+.A03 .swatches button{border-radius:6px}
+/* Bench + Atlas */
+:is(.A04,.A09,.F04){--size:272px}
+:is(.A04,.A09,.F04) .mouse{transform:rotate(35deg)}
+:is(.A04,.A09) .s:before{width:37%}
+:is(.A04,.A09,.F04) .e{border-inline:var(--hair)}
+:is(.A04,.A09,.F04) .f{border-top:0}
+:is(.A04,.A09,.F04) .t .segments{background:none;padding:0;gap:8px}
+:is(.A04,.A09,.F04) .t .power{padding-left:13px}
+:is(.A04,.A09,.F04) .stack{gap:13px}
+:is(.A04,.A09,.F04) .a{background:#151719}
+.A04 .s{background:radial-gradient(ellipse,var(--wash),transparent 70%)}
+.A04 .h,.A09 .h{background:#121416}
+.A04 .h h1,.A09 .h h1{font-size:24px}
+/* Split rail */
+.A05 .n.tall{padding-top:40px;border-top:none;background:#17191b}
+.A05 .d.thin{justify-content:start;padding-top:30px;gap:14px}
+.A05 .p{justify-content:start;background:#17191b}
+.A05 .f.tall{padding-inline:42px;background:#111315}
+.A05 .f.tall .swatches{display:flex}
+.A05 .f.tall .swatches button{border-radius:50%}
+.A05 .wheel canvas{width:222px;height:222px}
+.A05 .wheel{gap:28px}
+.A05 .s:after{mask-image:none}
+.A05{--size:360px}
+/* Viewfinder */
+.A06{--paper:#1b1e22;--bg:#111418;--size:420px}
+.A06 :is(.h,.t,.e,.f,.a){margin:0 20px 0 0}
+.A06 .h{margin-top:20px;border-radius:20px 20px 0 0;border:0}
+.A06 .a{margin-bottom:16px;border-radius:0 0 20px 20px}
+.A06 :is(.n,.d,.p,.b){background:var(--bg)}
+.A06 .p{padding-right:50px}
+.A06 .n.tall{justify-content:center;gap:14px;border-top:none}
+.A06 .t{border-top:var(--hair)}
+.A06 .mix.field canvas{height:102px}
+/* Palette */
+.A07 .f.tall{justify-content:start;padding-top:32px;background:#16181a}
+.A07 .f.tall .swatches{grid-template-columns:1fr 1fr}
+.A07 .f.tall .swatches button{max-width:56px}
+.A07 .n{border-bottom:var(--hair)}
+.A07 .h{border-bottom:0;justify-content:end}
+.A07 .d.tall{justify-content:center}
+.A07 .f .row{flex-direction:column;align-items:stretch}
+.A07 .t .segments{flex:1}
+.A07 .t .segments button{flex:1}
+/* Dock */
+.A08 .n{border-top:var(--hair)}
+.A08 .h{border-bottom:none}
+.frame.A08 .mix.bars .value{flex-direction:row;align-items:center;justify-content:space-between}
+.A08 .bars .value input[type=color]{width:112px;height:90px}
+.A08 .bars .hex{width:164px}
+.A08 .swatches button{border-radius:4px}
+.A08 .s{background:linear-gradient(145deg,#151b1d,#101112)}
+.A08 .mouse{transform:rotate(-12deg)}
+/* Atlas */
+.A09{--paper:#151819}
+.A09 .p{background:#121416}
+.A09 .n.tall{padding-top:32px}
+.A09 .t.tall{background:#1b1e20}
+.A09 .s:before{width:100%}
+.A09 .s:after{mask-image:none;opacity:.55}
+.A09 .e{border:0}
+.A09 .e .strip{gap:18px}
+.A09 .f.tall .swatches{grid-template-columns:repeat(4,1fr)}
+.A09 .f.tall .swatches button{border-radius:50%}
+/* Quiet rail */
+.A10{--bg:#0e1111;--paper:#171a1a}
+.A10 .ring canvas{width:188px;height:188px}
+.A10 .mix.ring{gap:32px}
+.A10 .f{border:0}
+.A10 .s:after{display:none}
+.A10 .s:before{width:67%;box-shadow:0 0 0 72px #ffffff03}
+.A10 .a{background:#131616}
+.A10 .d{justify-content:start}
+.A10 .thin button{border-radius:50%}
+.A10 .n.thin{justify-content:start;padding-top:36px}
+
+/* Focus uses a continuous surface, with a shared inset on all editing rows. */
+.fo .n:not(.tall) button{background:none;color:var(--muted);padding-inline:10px;font-weight:450}
+.fo .n:not(.tall) button.chosen{color:var(--ink);font-weight:600}
+.fo .n:not(.tall) button:hover{color:var(--ink)}
+.fo .n:not(.tall) button.task-title{color:var(--ink)}
+.fo .n:not(.tall) button.task-title:hover{color:var(--muted)}
+.fo .a{border:none}
+.fo .t .segments{gap:16px}
+.fo .t .segments button{background:none;padding-left:0}
+.fo .segments button.chosen{color:var(--ink)}
+.fo .segments .chosen .dot{outline:1px solid var(--ink);outline-offset:3px}
+.fo .t .segments .dot{margin-left:4px}
+.fo .t .segments button:not(.chosen) .dot{opacity:.64}
+.fo.screen1 .segments{gap:4px}
+.fo.screen1 .segments button{padding-inline:10px}
+.fo.screen1 .segments button.chosen{background:var(--paper)}
+.fo .swatches button{flex-basis:30px}
+.fo .power .switch.on:before{background:#131316}
+.fo .value input.hex{background:#ffffff04}
+.fo .s .mouse button.hit:empty{border:1px solid #ffffff85}
+.fo .s .mouse button:empty:not(.hit):hover{border:1px solid #ffffff60}
+.fo .a .solid{border-radius:24px;min-width:116px}
+.fo .t .row select{border:0}
+.fo .mix.field canvas{height:96px}
+.fo .mix.field{gap:22px}
+.fo .b{font-size:22px}
+.fo .n:not(.tall) button:has(svg){font-size:46px;letter-spacing:-2px}
+/* Still */
+.F01 .n,.F06 .n{justify-content:start;padding-left:var(--pad);gap:26px}
+.F01 .n button:first-child{padding-left:0}
+.F01 .a,.F01 .n{border-top:var(--hair)}
+.F01 .t,.F01 .f{border-top:var(--hair)}
+.F01 :is(.h,.t,.e,.f){padding-inline:0;margin:0 var(--pad)}
+.F01 .h{justify-content:center}
+.F01 .s{background:radial-gradient(ellipse closest-side,#ffffff0d,transparent)}
+.F01 .mouse{height:456px}
+/* Headline */
+.F02{--pad:48px}
+.F02 .n{justify-content:start}
+.F02 .n:not(.tall) button.task-title{font-size:66px;letter-spacing:-3.4px}
+.F02 .t{align-items:center}
+.F02 .e{border-block:var(--hair)}
+.F02 .bars .value{display:grid;grid-template-columns:120px 1fr;align-items:center;gap:28px}
+.F02 .bars .value .hex{font-size:32px;border:none;background:none}
+.F02 .bars .value input[type=color]{height:100px}
+.F02 .mouse{transform:rotate(-14deg);height:420px}
+.F02 .swatches button{border-radius:5px;flex-basis:42px;max-width:42px}
+/* Left hand */
+.F03 .n{justify-content:start}
+.F03 .s{background:linear-gradient(145deg,#17171a,#101012)}
+.F03 .mouse{transform:rotate(13deg)}
+.F03 .a{justify-content:space-between}
+.F03 .a .solid{width:50%;border-radius:9px}
+.F03 .t,.F03 .f{border-block:var(--hair)}
+.F03 .mix.field canvas{height:112px}
+/* Low profile */
+.frame.F04{--pad:32px;--size:258px}
+.F04 .n{justify-content:end;gap:26px}
+.F04 .d.tall{align-items:start;justify-content:center;padding-left:32px}
+.F04 .d.tall button{padding:0;color:var(--ink);font-size:24px;letter-spacing:-.9px;align-items:start;flex-direction:column;white-space:normal;height:auto;line-height:1.15}
+.F04 .d svg:first-child{width:28px;height:28px}
+.F04 .d svg:last-child{display:none}
+.F04 .s{background:radial-gradient(ellipse,#ffffff09,transparent 72%)}
+.F04 .s .mouse{transform:rotate(54deg)}
+.F04 .t,.F04 .e,.F04 .f{border-top:var(--hair);border-inline:none}
+.F04 .mix.strip{display:grid;grid-template-columns:154px 1fr;align-items:center;gap:28px}
+.F04 .strip canvas{grid-column:1/-1}
+.F04 .value{flex-direction:column}
+.F04 .value input[type=color]{height:64px;flex:none}
+.F04 .value input.hex{width:100%}
+.F04 .a{background:#101011;border-top:var(--hair)}
+.F04 .f.tall .swatches button{border-radius:50%}
+/* Monochrome */
+.F05 :is(.d,.h){justify-content:start}
+.F05 .d button{color:var(--muted)}
+.F05 .h h1{font-size:30px}
+.F05 .mix.sample .value{flex-direction:row-reverse;gap:24px}
+.F05 .mix.sample .hex{font:400 47px "Helvetica Neue",sans-serif;letter-spacing:-2px;height:78px;flex:1;background:none}
+.F05 .mix.sample input[type=color]{height:80px;width:80px;flex:none}
+.F05 .mix.sample input[type=color]::-webkit-color-swatch{border-radius:50%}
+.F05 .mix.sample{gap:40px}
+.F05 .sliders{gap:26px}
+.F05 .sliders input[type=range]{background:linear-gradient(to right,#333,#e4e4e4)}
+.F05 .t,.F05 .f,.F05 .a,.F05 .h{border-top:var(--hair)}
+.F05 .swatches button{border-radius:2px}
+/* Spotlight */
+.F06{--bg:#101012;--paper:#1b1b1e}
+.F06 :is(.h,.e,.t,.f,.a){margin-right:24px;background:var(--paper)}
+.F06 .h{border-radius:24px 24px 0 0}
+.frame.F06 .h h1{font-size:28px;margin-top:14px}
+.F06 .t{border-bottom:var(--hair)}
+.F06 .f{border-block:var(--hair)}
+.F06 .a{border-radius:0 0 24px 24px;margin-bottom:16px}
+.F06 .ring canvas{height:180px;width:180px}
+.F06 .ring .value input[type=color]{height:62px;width:62px}
+.F06 .s{background:radial-gradient(ellipse closest-side,#414149,#202025 56%,transparent 98%)}
+.F06 .n:not(.tall) button.task-title{font-size:25px;letter-spacing:-.7px}
+.F06 .n .task-title svg{height:17px}
+/* Wide angle */
+.F07{--pad:48px}
+.F07 .h,.F07 .d{align-items:center;justify-content:start;border-top:var(--hair)}
+.F07 .h{align-items:start;justify-content:center}
+.F07 .d button{font-size:22px;font-weight:450;letter-spacing:-.5px}
+.F07 .t,.F07 .f{border-top:var(--hair)}
+.F07 .swatches button{flex-basis:46px;border-radius:8px;max-width:46px}
+.F07 .s{background:radial-gradient(ellipse closest-side,#ffffff0a,transparent)}
+.F07 .mix.field canvas{height:94px}
+.F07 .n{gap:24px}
+.F07 .a .solid{border-radius:8px;width:170px}
+/* Floating desk */
+.F08 .h{display:none}
+.F08 .n:not(.tall){justify-content:start}
+.F08 .n:not(.tall) button.task-title{font-size:28px;letter-spacing:-1px}
+.F08 .a,.F08 .n{background:#1a1a1c}
+.F08 .s{background:radial-gradient(ellipse closest-side,#ffffff16,transparent)}
+.F08 .mouse{height:430px;transform:rotate(-9deg)}
+.F08 .mix.wheel{grid-template-columns:1fr 148px;gap:36px 24px}
+.F08 .mix.wheel .sliders{grid-column:1/-1}
+.F08 .wheel canvas{width:164px;height:164px;margin-left:0}
+.F08 .value{flex-direction:column}
+.F08 .value input[type=color]{flex:none;height:90px}
+.F08 .value .hex{width:100%}
+.F08 .t,.F08 .f{border-block:var(--hair)}
+.F08 .a .solid{border-radius:10px}
+/* Fine line */
+.F09 :is(.h,.t,.e,.f,.a){border-right:var(--hair)}
+.F09 .h h1{font-size:32px}
+.F09 .bars .value input[type=color]{height:58px}
+.F09 .bars .value input.hex{font-size:20px;border:none;background:none}
+.frame.F09 .mix.bars .value{flex-direction:row;align-items:center;justify-content:space-between}
+.F09 .bars .value input[type=color]{width:112px}
+.F09 .bars .value input.hex{width:164px;text-align:right}
+.F09 .bars .sliders{gap:35px}
+.F09 .bars .sliders input{height:3px}
+.F09 .t,.F09 .f{border-block:var(--hair)}
+.F09 .d{justify-content:start}
+.F09 .a{justify-content:space-between}
+.F09 .a .solid{width:50%;border-radius:6px}
+.F09 .mouse{height:480px}
+/* Cinema */
+.F10 .s{background:radial-gradient(ellipse closest-side,#ffffff11,transparent)}
+.F10 .mouse{height:404px}
+.frame.F10 .h h1{font-size:68px;letter-spacing:-3.5px;font-weight:430}
+.F10 .h{padding-left:66px}
+.F10 .d{justify-content:start;border-block:var(--hair)}
+.F10 .f{border-top:var(--hair)}
+.F10 .a{justify-content:space-between}
+.F10 .a .solid{width:52%}
+.F10 .n{gap:22px}
+.frame.kb .mouse{display:none}
+.frame .a:has([data-do=flash]) button{padding-inline:8px;white-space:nowrap}
+.frame .a:has([data-do=flash]) .solid{min-width:80px;width:auto}
+.frame .f:has(.swatches button:nth-child(9)) .swatches{gap:6px}
+.frame.screen5 .b{background:none;border:0}
+.frame .a:has([data-do=stop]) .solid{padding-inline:16px;width:auto}
+
+
+.frame.ap .p.compact:not(.thin){justify-content:start}
+.frame.A04 .s:before{width:300px}
+.frame.F06 .d{justify-content:center}
+.frame.F06 .n{justify-content:center}
+.frame.F06 .n button{font-size:15px}
+.frame.F06 .a{padding-inline:30px}
+.frame.F08 .t{border-top:0}
+.frame.F08 .f{border-bottom:0}
+.frame.F09 .mix.bars .value input.hex{width:148px}
+.frame.F10 .h{padding-left:40px}
+.frame .e .task-body{width:100%;display:flex;flex-direction:column;gap:24px}
+.frame .task-body>.row{justify-content:start;gap:10px}
+.frame .task-body>.row button:not(.solid){border:var(--hair)}
+.frame .task-body .stack{gap:14px}
+.frame .mapping{display:grid;gap:1px}
+.frame .mapping button{height:34px;padding-inline:10px;justify-content:space-between;font-size:14px}
+.mapping button b{color:var(--muted);font-weight:400;max-width:48%;text-overflow:ellipsis;overflow:hidden}
+.mapping .chosen b{color:var(--ac)}
+.frame .task-body:has(.mapping){gap:16px}
+.frame .preset-chart{display:flex;gap:8px;align-items:center}
+.frame .preset-chart button{flex:1;height:62px;flex-direction:column;align-items:start;padding:12px;gap:10px;background:#ffffff05}
+.frame .preset-chart button.chosen{background:var(--soft)}
+.preset-chart b{font-weight:500;font-variant-numeric:tabular-nums}
+.preset-chart i{height:4px;width:var(--length);background:currentColor;border-radius:5px}
+.frame.screen3 .task-body>.row{gap:7px}
+.frame.screen3 .task-body>.row button{flex:1;height:34px;font-size:13px;padding:0}
+.frame.screen3 .stack{display:grid;grid-template-columns:auto auto;gap:15px 8px}
+.frame.screen3 .stack :is(small,strong){grid-column:1/-1}
+.frame.screen3 .stack .row{gap:8px}
+.frame.screen3 .stack .row button{padding-inline:13px;font-size:14px}
+.frame.screen3 .stack .row+.row{justify-content:end}
+.frame.screen3 .f:not(.tall),.frame.screen2 .f:not(.tall),.frame.screen1 .f:not(.tall){flex-direction:row;align-items:center;gap:12px;justify-content:space-between}
+.frame .f:not(.tall) .row{gap:8px}
+.frame .f:not(.tall) .row button{font-size:14px;padding-inline:11px}
+.frame.screen1 .e:has(.preset-chart) .stack{gap:10px}
+.frame .e .row button{height:40px}
+.frame .t .power{height:36px}
+.frame .e .stack .binding{min-width:0}
+.frame.A05 .f.tall .swatches button{width:auto;flex-basis:34px}
+.frame.A07 .f .swatches:has(button:nth-child(9)){grid-template-columns:repeat(2,1fr)}
+.frame .t .segments button{flex-shrink:0}
+.frame.screen1 .t .segments button{flex:1}
+.frame .s .mouse button.hit{outline-offset:2px}
+.frame.screen2 .mouse button{line-height:1}
+.frame .t.tall .row{gap:15px}
+.frame .p button span{overflow:hidden;text-overflow:ellipsis}
+.frame .a button{white-space:nowrap}
+.frame .a:has(button[data-do="flash"]) .solid{min-width:80px}
+
+
+/* Align the numeric readout and both scale endpoints to the track. */
+.frame.screen1 .stack .row{justify-content:space-between}
+.frame.screen1 .stack input[type=range]{flex:none}
+.frame.screen1 .figure{display:flex;align-items:baseline;gap:8px;color:var(--muted)}
+.frame.screen1 .figure input{width:calc(var(--digits)*1ch + 4px);font-variant-numeric:tabular-nums;color:var(--ink);appearance:textfield}
+.frame.screen1 .figure input::-webkit-inner-spin-button{appearance:none}
+.frame.screen1 .stack input[type=range]+.row{margin-top:-6px}
+.frame .e .preset-chart button{background:#8080800d;color:var(--muted)}
+.frame .e .preset-chart .chosen{color:var(--ac);background:var(--soft)}
+.frame.F02 .mix.bars .value{align-items:center}
+.frame.F02 .mix.bars .hex{justify-self:end;text-align:right}
+.frame.F02 .n:not(.tall) button.task-title{font-size:58px}
+.frame.F04 .d.tall button{align-items:start;justify-content:center}
+.frame.F04 .d.tall svg:first-child{margin-bottom:4px}
+.frame.F04 .d.tall button:after{content:'⌄';font-size:18px;color:var(--muted)}
+.frame.A09{--size:450px;--pad:34px}
+.A09 .n{background:#121416}
+.A09 .s .mouse{transform:rotate(-16deg)}
+.A09 .t,.A09 .h,.A09 .a{background:var(--paper)}
+.A09 .h{border-bottom:none}
+.A09 .e .mix.strip{gap:32px}
+.A09 .strip .value input[type=color]{height:74px}
+.A09 .strip .value{align-items:center}
+.A09 .strip canvas{height:18px}
+.A09 .sliders{gap:28px}
+.A09 .f{border-top:var(--hair)}
+.A09 .s:before{inset:0;height:100%;aspect-ratio:auto}
+.A09 .swatches button{border-radius:5px}
+.frame.A09 .f .row{flex-direction:row}
+.frame .t .segments,.frame .t .power{align-self:center}
+.frame .t.tall .segments,.frame .t.tall .power{align-self:stretch}
+.frame .n.thin button{justify-content:center}
+.frame:not(.kb) .mouse img{image-rendering:auto}
+

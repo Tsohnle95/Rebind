@@ -1,0 +1,3 @@
+Normal installed page 0: 19.1 MB, 19.8 MB after 25 s.
+Six-page stress cycle: 19.2, 21.2, 20.3 MB (flat).
+Cycle peak is rebuild high-water, not growth. Full verify.sh green.

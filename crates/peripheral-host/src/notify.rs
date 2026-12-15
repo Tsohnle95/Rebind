@@ -1,11 +1,19 @@
 //! Native device arrival/removal notifications.
 //!
-//! macOS uses IOKit service matching on `IOUSBHostDevice`, not `IOHIDManager`:
-//! it delivers attach/detach callbacks without opening any HID device, so the
-//! app does not need Input Monitoring permission just to notice a replug and
-//! ordinary input is untouched. Other platforms fall back to a polling watcher
-//! until their native adapters land (cards 11/12); the polling code path is
-//! shared and clearly marked.
+//! macOS uses IOKit service matching on `IOHIDDevice`: it delivers
+//! attach/detach callbacks without opening any HID device, so the app does not
+//! need Input Monitoring permission just to notice a replug and ordinary input
+//! is untouched. `IOHIDDevice` is the right class because it is what a HID
+//! service *is* on every transport — a Bluetooth keyboard produces an
+//! `IOHIDDevice` and no `IOUSBHostDevice`, so matching USB alone left Bluetooth
+//! arrivals to the slow safety poll. Other platforms fall back to a polling
+//! watcher until their native adapters land (cards 11/12); the polling code
+//! path is shared and clearly marked.
+//!
+//! One physical device publishes several services, so an attach is a burst of
+//! callbacks. The consumer debounces (`REFRESH_DEBOUNCE` in the configurator
+//! timer) and coalesces through [`DeviceWatcher::drain`], so a burst is one
+//! re-enumeration.
 //!
 //! A slow safety poll runs everywhere: IOKit notifications are not delivered
 //! while a laptop is asleep, and a missed edge must not hide a device forever.
@@ -198,7 +206,7 @@ mod macos {
                     on_device_removed as IOServiceMatchingCallback,
                 ),
             ] {
-                let matching = usb_matching_dictionary();
+                let matching = hid_matching_dictionary();
                 let mut iterator: IoIterator = 0;
                 let status = IOServiceAddMatchingNotification(
                     port,
@@ -228,10 +236,10 @@ mod macos {
         }
     }
 
-    unsafe fn usb_matching_dictionary() -> CFMutableDictionary<CFString, CFType> {
+    unsafe fn hid_matching_dictionary() -> CFMutableDictionary<CFString, CFType> {
         let mut dict = CFMutableDictionary::<CFString, CFType>::new();
         let provider = CFString::from_static_string("IOProviderClass");
-        let class = CFString::from_static_string("IOUSBHostDevice");
+        let class = CFString::from_static_string("IOHIDDevice");
         dict.add(&provider, &class.as_CFType());
         dict
     }

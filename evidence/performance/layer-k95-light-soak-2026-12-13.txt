@@ -1,0 +1,15 @@
+--- 1 00:26:42
+ 45792   3.7
+Physical footprint:         18.7M
+--- 2 00:27:13
+ 45792   4.0
+Physical footprint:         18.7M
+--- 3 00:27:44
+ 45792   3.2
+Physical footprint:         16.4M
+--- 4 00:28:15
+ 38896   2.0
+Physical footprint:         16.6M
+--- 5 00:28:46
+ 38800   2.3
+Physical footprint:         16.4M

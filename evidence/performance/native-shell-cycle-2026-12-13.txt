@@ -1,0 +1,8 @@
+Native shell + UI, installed binary, isolated config, REBIND_CYCLE=1:
+
+18.9 MB
+19.6 MB
+19.3 MB
+
+Accessory policy, native titled window, malloc pressure relief after page
+switches. Under the 20 MB target. No hardware writes or input injection.

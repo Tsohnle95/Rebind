@@ -1,0 +1,20 @@
+Round: 10 MB request (2026-12-14)
+
+Running app before restart: 19.6 MB (peak 20.8), after ~1.5 h.
+Live heap growth vs fresh:
+  non-object 4.05 MB -> 9.32 MB
+  NSMutableDictionary storage 0.43 MB -> 1.35 MB
+  Malloc Small 7.3 -> 11.5 MB allocated (4.7 resident + 6.8 compressed)
+HID remap graph: 4,371 HIDLibElement + 4,371 HIDElement = 1.26 MB.
+
+Fresh installed real profile: 17.8 MB.
+Without active G-key remap: 14.3 MB target / 15.1 MB installed.
+Pure 1200x760 borderless AppKit window, zero UI/worker:
+  11.1 MB physical.
+
+Conclusion: 10 MB is below the AppKit window floor before Rebind content.
+Window backing alone is 1200x760x4 = 3.65 MB. Reaching 10 MB would require
+changing window size/stack or removing the window, not package tuning.
+
+Growth mitigation shipped: colour-drag page rebuilds reduced from ~60 Hz to
+10 Hz plus one rebuild on mouse-up.
