@@ -622,6 +622,10 @@ fn seed_from_app(state: &crate::AppState) {
         *K95_KEY_LABEL.lock().unwrap() = "G1".to_string();
     }
     update_profile_label(&state.profile_name);
+    let model = state
+        .selected_model()
+        .unwrap_or(peripheral_core::Model::Sensei310);
+    update_device_label(model);
 }
 
 #[cfg(target_os = "macos")]
@@ -4216,6 +4220,35 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static PROFILE_ICON: std::cell::RefCell<Option<objc2::rc::Retained<objc2_quartz_core::CALayer>>> =
         const { std::cell::RefCell::new(None) };
+    static DEVICE_LABEL: std::cell::RefCell<Option<objc2::rc::Retained<objc2_quartz_core::CALayer>>> =
+        const { std::cell::RefCell::new(None) };
+    static DEVICE_CHEVRON: std::cell::RefCell<Option<objc2::rc::Retained<objc2_quartz_core::CALayer>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+fn update_device_label(model: peripheral_core::Model) {
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    let name = model.display_name();
+    let width = f64::from(text_width(name, 15));
+    DEVICE_LABEL.with(|slot| {
+        if let Some(layer) = slot.borrow().as_ref() {
+            layer.setFrame(NSRect::new(
+                NSPoint::new(434.0, 43.0),
+                NSSize::new(width + 2.0, 22.0),
+            ));
+            set_text_layer(layer, name, 15, [220, 220, 225], [11, 12, 14]);
+        }
+    });
+    DEVICE_CHEVRON.with(|slot| {
+        if let Some(layer) = slot.borrow().as_ref() {
+            layer.setFrame(NSRect::new(
+                NSPoint::new(434.0 + width + 20.0, 51.0),
+                NSSize::new(14.0, 9.0),
+            ));
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -4359,19 +4392,38 @@ fn shared_root() -> objc2::rc::Retained<objc2_quartz_core::CALayer> {
         &image_path("brand"),
         NSRect::new(NSPoint::new(66.0, 38.0), NSSize::new(120.0, 32.0)),
     );
-    add_text_label(
-        &chrome,
-        "Sensei 310",
+    let initial_model = app_state()
+        .lock()
+        .unwrap()
+        .selected_model()
+        .unwrap_or(peripheral_core::Model::Sensei310);
+    let device_name = initial_model.display_name();
+    let device_width = f64::from(text_width(device_name, 15));
+    if let Some(layer) = make_text_layer(
+        device_name,
         15,
         [220, 220, 225],
         [11, 12, 14],
-        NSRect::new(NSPoint::new(434.0, 43.0), NSSize::new(150.0, 22.0)),
-    );
-    add_image(
-        &chrome,
-        &image_path("chevron-down"),
-        NSRect::new(NSPoint::new(548.0, 51.0), NSSize::new(14.0, 9.0)),
-    );
+        NSRect::new(
+            NSPoint::new(434.0, 43.0),
+            NSSize::new(device_width + 2.0, 22.0),
+        ),
+    ) {
+        DEVICE_LABEL.with(|slot| *slot.borrow_mut() = Some(layer.clone()));
+        chrome.addSublayer(&layer);
+    }
+    if let Some(image) = load_image(&image_path("chevron-down")) {
+        let chevron = CALayer::new();
+        chevron.setFrame(NSRect::new(
+            NSPoint::new(434.0 + device_width + 20.0, 51.0),
+            NSSize::new(14.0, 9.0),
+        ));
+        unsafe {
+            let _: () = objc2::msg_send![&chevron, setContents: &*image];
+        }
+        chrome.addSublayer(&chevron);
+        DEVICE_CHEVRON.with(|slot| *slot.borrow_mut() = Some(chevron));
+    }
     let profile = PROFILE_NAME.lock().unwrap().clone();
     let profile_width = f64::from(text_width(&profile, 15));
     let name_x = 1158.0 - profile_width;
@@ -5121,25 +5173,6 @@ fn build_page(page: usize) -> Option<objc2::rc::Retained<objc2_quartz_core::CALa
             &color(0.043, 0.047, 0.055, 1.0),
             0.0,
         );
-        add_shape(
-            &layer,
-            NSRect::new(NSPoint::new(428.0, 40.0), NSSize::new(152.0, 28.0)),
-            &color(0.043, 0.047, 0.055, 1.0),
-            0.0,
-        );
-        add_text_label(
-            &layer,
-            "K95 RGB Platinum",
-            15,
-            [220, 220, 225],
-            [11, 12, 14],
-            NSRect::new(NSPoint::new(434.0, 43.0), NSSize::new(170.0, 22.0)),
-        );
-        add_image(
-            &layer,
-            &image_path("chevron-down"),
-            NSRect::new(NSPoint::new(580.0, 51.0), NSSize::new(14.0, 9.0)),
-        );
         add_image(
             &layer,
             &keyboard_path("corsair-k95-top-670-small"),
@@ -5386,25 +5419,6 @@ fn build_page(page: usize) -> Option<objc2::rc::Retained<objc2_quartz_core::CALa
             NSRect::new(NSPoint::new(0.0, 84.0), NSSize::new(744.0, 592.0)),
             &color(0.043, 0.047, 0.055, 1.0),
             0.0,
-        );
-        add_shape(
-            &layer,
-            NSRect::new(NSPoint::new(428.0, 40.0), NSSize::new(152.0, 28.0)),
-            &color(0.043, 0.047, 0.055, 1.0),
-            0.0,
-        );
-        add_text_label(
-            &layer,
-            "K95 RGB Platinum",
-            15,
-            [220, 220, 225],
-            [11, 12, 14],
-            NSRect::new(NSPoint::new(434.0, 43.0), NSSize::new(170.0, 22.0)),
-        );
-        add_image(
-            &layer,
-            &image_path("chevron-down"),
-            NSRect::new(NSPoint::new(580.0, 51.0), NSSize::new(14.0, 9.0)),
         );
         add_image(
             &layer,
