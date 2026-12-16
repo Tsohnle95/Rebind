@@ -1143,9 +1143,6 @@ fn spawn_key_listener(
     signal: Arc<BrightnessSignal>,
     profile_signal: Arc<ProfileSignal>,
 ) -> KeyListener {
-    let _ = &factory;
-    #[cfg(all(target_os = "macos", not(test)))]
-    let factory: TransportFactory = raw_gkey_factory();
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let (ready_tx, ready_rx) = sync_channel(1);
@@ -1883,16 +1880,6 @@ pub struct DpiCycleSnapshot {
 pub type TransportFactory =
     Arc<dyn Fn(&str) -> Result<Box<dyn Transport>, TransportError> + Send + Sync>;
 
-/// G-key readers only need raw reports; bypass HIDAPI so opening the K95 does
-/// not allocate its full IOHID element graph.
-#[cfg(all(target_os = "macos", not(test)))]
-fn raw_gkey_factory() -> TransportFactory {
-    Arc::new(|path| {
-        peripheral_host::rawhid::RawTransport::open(path)
-            .map(|transport| Box::new(transport) as Box<dyn Transport>)
-    })
-}
-
 fn default_factory() -> TransportFactory {
     Arc::new(|path| {
         HidapiTransport::open(path).map(|transport| Box::new(transport) as Box<dyn Transport>)
@@ -2016,9 +2003,6 @@ fn run(
     signal: Arc<BrightnessSignal>,
     profile_signal: Arc<ProfileSignal>,
 ) {
-    #[cfg(all(target_os = "macos", not(test)))]
-    let k95_factory = raw_gkey_factory();
-    #[cfg(not(all(target_os = "macos", not(test))))]
     let k95_factory = factory.clone();
     let mut k95_transport: Option<Box<dyn Transport>> = None;
     // The control path the open handle belongs to. A different path means a
@@ -2431,6 +2415,13 @@ fn run(
                                     return Dispatch::Continue;
                                 }
                             }
+                        }
+                        if reopened {
+                            // Raw polling cannot notice that its old path vanished:
+                            // GetReport failures are indistinguishable from idle
+                            // timeouts. Replace the old listener explicitly when the
+                            // colour command moves to a new path.
+                            stop_key_listener(&mut key_listener);
                         }
                         if reopened && lighting_owned.is_some() {
                             // The claim follows the path: the keyboard may still be
@@ -3803,6 +3794,10 @@ fn handle_report(
                 continue;
             }
             let action = &map[index];
+            if action.is_cleared() {
+                state.held[index] = false;
+                continue;
+            }
             if current[index] {
                 match action {
                     GAction::Key { usage } => match sink.key(*usage, true, 0) {
@@ -3934,11 +3929,6 @@ fn scan_gkeys(session: ScanSession<'_>) {
     } = session;
     use peripheral_core::transport::ReportKind;
 
-    let _ = factory;
-    #[cfg(all(target_os = "macos", not(test)))]
-    let raw_factory = raw_gkey_factory();
-    #[cfg(all(target_os = "macos", not(test)))]
-    let factory = &raw_factory;
     heartbeat.begin();
     let remap = actions.is_some();
     // Every line and event says "scan" or "remap" so the owner can tell which
@@ -6144,6 +6134,37 @@ mod tests {
             2,
             "one press gap and one release gap per sequence step: {calls:?}"
         );
+    }
+
+    #[test]
+    fn cleared_gkey_slots_post_nothing_but_other_slots_still_work() {
+        let mut actions = key_actions([4, 85, 86, 87, 88, 89]);
+        actions[0] = GAction::default();
+        actions[2] = GAction::Sequence { steps: Vec::new() };
+        let (calls, labels) =
+            run_report_script(vec![gkey_input(0b0000_0111), gkey_input(0)], &actions);
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, Posted::Key { usage: 4, .. })),
+            "cleared G1 must not inject A: {calls:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .all(|label| !label.starts_with("G1->") && !label.starts_with("G3->")),
+            "cleared slots must not be logged as actions: {labels:?}"
+        );
+        assert!(calls.contains(&Posted::Key {
+            usage: 85,
+            down: true,
+            modifiers: 0
+        }));
+        assert!(calls.contains(&Posted::Key {
+            usage: 85,
+            down: false,
+            modifiers: 0
+        }));
     }
 
     /// Stop must release a key the last report left held, using the same usage
@@ -8591,6 +8612,49 @@ mod tests {
             "the new path owns lighting and must be re-asserted"
         );
         drop(new_writes);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_new_colour_path_replaces_a_listener_stuck_in_raw_timeouts() {
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&paths);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            recorded.lock().unwrap().push(path.to_string());
+            Ok(Box::new(SharedDevice::default()) as Box<dyn Transport>)
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let candidate = |path: &str| -> ScanCandidates {
+            vec![ScanCandidate {
+                path: format!("{path}-keyboard"),
+                label: format!("{path} keyboard"),
+                declares_report: true,
+            }]
+        };
+        k95_colour(&worker, "old", Rgb::RED, candidate("old"));
+        assert!(next_event(&events).ok);
+        std::thread::sleep(Duration::from_millis(250));
+        k95_colour(&worker, "new", Rgb::BLUE, candidate("new"));
+        assert!(next_event(&events).ok);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if paths
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|path| *path == "new")
+                .count()
+                >= 2
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let paths = paths.lock().unwrap().clone();
+        assert!(
+            paths.iter().any(|path| path == "new-keyboard"),
+            "the new path must be opened for listener after the old one stalls: {paths:?}"
+        );
         worker.shutdown();
     }
 

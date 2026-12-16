@@ -292,6 +292,26 @@ thread_local! {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")]
+thread_local! {
+    static LAST_REFRESH_REQUEST: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_event_due(
+    event: peripheral_host::notify::DeviceEvent,
+    last: Option<std::time::Duration>,
+) -> bool {
+    match event {
+        peripheral_host::notify::DeviceEvent::Changed => true,
+        peripheral_host::notify::DeviceEvent::Poll => {
+            last.is_none_or(|elapsed| elapsed > crate::POLL_BACKSTOP)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 static K95LIGHT: std::sync::Mutex<[u8; 3]> = std::sync::Mutex::new([0x65, 0xCF, 0xFF]);
 
 #[cfg(target_os = "macos")]
@@ -474,12 +494,12 @@ fn request_inventory_refresh() {
     });
 }
 
-fn dispatch_k95_remap_start(app: &mut crate::AppState) {
+fn dispatch_k95_remap_start(app: &mut crate::AppState) -> bool {
     if app.busy {
-        return;
+        return false;
     }
     let Some(control_path) = app.k95_control_path() else {
-        return;
+        return false;
     };
     let candidates = app.k95_scan_candidates();
     let actions = app.gkey_actions.clone();
@@ -495,6 +515,9 @@ fn dispatch_k95_remap_start(app: &mut crate::AppState) {
             .is_ok()
     {
         app.busy = true;
+        true
+    } else {
+        false
     }
 }
 
@@ -1514,6 +1537,49 @@ enum DialogAction {
 }
 
 #[cfg(target_os = "macos")]
+mod rebind_panel {
+    use objc2::{MainThreadOnly, define_class};
+    use objc2_app_kit::NSPanel;
+
+    define_class!(
+        #[unsafe(super(NSPanel))]
+        #[thread_kind = MainThreadOnly]
+        pub struct RebindPanel;
+
+        impl RebindPanel {
+            #[unsafe(method(canBecomeKeyWindow))]
+            fn can_become_key_window(&self) -> bool {
+                true
+            }
+
+            #[unsafe(method(canBecomeMainWindow))]
+            fn can_become_main_window(&self) -> bool {
+                true
+            }
+        }
+    );
+
+    impl RebindPanel {
+        pub fn create(
+            mtm: objc2::MainThreadMarker,
+            frame: objc2_foundation::NSRect,
+            style: objc2_app_kit::NSWindowStyleMask,
+        ) -> objc2::rc::Retained<Self> {
+            let alloc = Self::alloc(mtm);
+            unsafe {
+                objc2::msg_send![
+                    alloc,
+                    initWithContentRect: frame,
+                    styleMask: style,
+                    backing: objc2_app_kit::NSBackingStoreType::Buffered,
+                    defer: false
+                ]
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 mod layer_view {
     use super::*;
     use std::cell::{Cell, RefCell};
@@ -1727,15 +1793,19 @@ mod layer_view {
                 }
                 if self.ivars().button_capture.get() {
                     if self.ivars().current.get() == 3 {
+                        // G-key captures are keyboard-only. A click cancels the
+                        // capture and is then delivered to the page, so Clear
+                        // and the rest of the UI can never be mouse-locked.
+                        self.stop_button_capture();
+                    } else {
+                        let button = event.buttonNumber() + 1;
+                        if (1..=8).contains(&button) {
+                            self.finish_button_capture(
+                                peripheral_core::sensei::ButtonAction::MouseButton(button as u8),
+                            );
+                        }
                         return;
                     }
-                    let button = event.buttonNumber() + 1;
-                    if (1..=8).contains(&button) {
-                        self.finish_button_capture(
-                            peripheral_core::sensei::ButtonAction::MouseButton(button as u8),
-                        );
-                    }
-                    return;
                 }
                 if self.ivars().dialog.borrow().is_some() {
                     let in_card = (390.0..=810.0).contains(&p.x) && (270.0..=450.0).contains(&y);
@@ -2283,10 +2353,13 @@ mod layer_view {
                     if (464.0..=504.0).contains(&y) && (892.0..=962.0).contains(&p.x) {
                         let selected = *GKEY_SELECTED.lock().unwrap();
                         let mut app = app_state().lock().unwrap();
-                        let _ = app.set_gkey_action(
-                            selected,
-                            crate::gkey::GAction::Key { usage: 4 },
-                        );
+                        match app.set_gkey_action(selected, crate::gkey::GAction::default()) {
+                            Ok(()) => {
+                                app.request_remap_after_binding_edit();
+                                show_status(&format!("G{} cleared", selected + 1));
+                            }
+                            Err(error) => show_status(&error),
+                        }
                         drop(app);
                         self.show_page(3);
                         return;
@@ -2928,6 +3001,12 @@ mod layer_view {
                 if live_behavior_enabled() {
                     let actions = {
                         let mut app = app_state().lock().unwrap();
+                        if app.remap_dispatch_pending && !app.busy {
+                            app.remap_dispatch_pending = false;
+                            if !dispatch_k95_remap_start(&mut app) {
+                                app.remap_dispatch_pending = true;
+                            }
+                        }
                         if app.selected_model().is_none() && app.inventory.devices.is_empty() {
                             Vec::new()
                         } else {
@@ -2940,9 +3019,12 @@ mod layer_view {
                         match action {
                             crate::RemapAction::Start | crate::RemapAction::Restart(_) => {
                                 let mut app = app_state().lock().unwrap();
-                                dispatch_k95_remap_start(&mut app);
+                                if !dispatch_k95_remap_start(&mut app) {
+                                    app.remap_dispatch_pending = true;
+                                }
                             }
                             crate::RemapAction::Stop => {
+                                app_state().lock().unwrap().remap_dispatch_pending = false;
                                 if let Some(commands) = COMMANDS.get() {
                                     let _ = commands.try_send(worker::Command::K95RemapStop);
                                 }
@@ -3004,12 +3086,21 @@ mod layer_view {
                     }
                 }
                 let watcher_changed = WATCHER.with(|slot| {
-                    slot.borrow()
+                    let Some(event) = slot
+                        .borrow()
                         .as_ref()
                         .and_then(|watcher| watcher.drain())
-                        .is_some_and(|event| {
-                            event == peripheral_host::notify::DeviceEvent::Changed
-                        })
+                    else {
+                        return false;
+                    };
+                    let last = LAST_REFRESH_REQUEST.with(|last| last.get().map(|at| at.elapsed()));
+                    let due = refresh_event_due(event, last);
+                    if due {
+                        LAST_REFRESH_REQUEST.with(|last| {
+                            last.set(Some(std::time::Instant::now()));
+                        });
+                    }
+                    due
                 });
                 if watcher_changed
                     && !REFRESH_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -3368,7 +3459,10 @@ mod layer_view {
             let selected = *GKEY_SELECTED.lock().unwrap();
             let mut app = app_state().lock().unwrap();
             match app.set_gkey_action(selected, crate::gkey::GAction::Text { text: text.clone() }) {
-                Ok(()) => show_status(&format!("G{} text macro saved", selected + 1)),
+                Ok(()) => {
+                    app.request_remap_after_binding_edit();
+                    show_status(&format!("G{} text macro saved", selected + 1));
+                }
                 Err(error) => show_status(&error),
             }
             drop(app);
@@ -3451,6 +3545,25 @@ mod layer_view {
             }
         }
 
+        fn focus_for_keyboard(&self) {
+            let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm());
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            if let Some(window) = self.window() {
+                window.makeKeyAndOrderFront(None);
+                window.makeKeyWindow();
+                let ok: bool = unsafe { objc2::msg_send![&window, makeFirstResponder: self] };
+                if std::env::var_os("REBIND_BUTTON_CAPTURE").is_some() {
+                    eprintln!(
+                        "native ui: capture key={} responder={ok}",
+                        window.isKeyWindow()
+                    );
+                } else if !ok {
+                    eprintln!("native ui: keyboard capture could not become first responder");
+                }
+            }
+        }
+
         fn stop_button_capture(&self) {
             self.ivars().button_capture.set(false);
             if let Some(panel) = self.ivars().capture_panel.borrow_mut().take() {
@@ -3467,7 +3580,10 @@ mod layer_view {
             let selected = *GKEY_SELECTED.lock().unwrap();
             let mut app = app_state().lock().unwrap();
             match app.set_gkey_action(selected, action.clone()) {
-                Ok(()) => show_status(&format!("G{} bound to {}", selected + 1, action.label())),
+                Ok(()) => {
+                    app.request_remap_after_binding_edit();
+                    show_status(&format!("G{} bound to {}", selected + 1, action.label()));
+                }
                 Err(error) => show_status(&error),
             }
             drop(app);
@@ -3488,14 +3604,7 @@ mod layer_view {
                 self.ivars().root.addSublayer(&panel);
                 *self.ivars().capture_panel.borrow_mut() = Some(panel);
             }
-            let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm());
-            app.activate();
-            if let Some(window) = self.window() {
-                window.makeKeyAndOrderFront(None);
-                unsafe {
-                    let _: bool = objc2::msg_send![&window, makeFirstResponder: self];
-                }
-            }
+            self.focus_for_keyboard();
         }
 
         fn finish_button_capture(&self, action: peripheral_core::sensei::ButtonAction) {
@@ -5297,7 +5406,14 @@ fn build_page(page: usize) -> Option<objc2::rc::Retained<objc2_quartz_core::CALa
                 let label = app
                     .gkey_actions
                     .get(selected)
-                    .map(crate::gkey::GAction::label)
+                    .map(|action| {
+                        if matches!(action, crate::gkey::GAction::Text { text } if text.is_empty())
+                        {
+                            "Unassigned".to_string()
+                        } else {
+                            action.label()
+                        }
+                    })
                     .unwrap_or_else(|| "Unassigned".to_string());
                 add_text_label(
                     &layer,
@@ -5694,7 +5810,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Ok(text) = std::env::var("REBIND_GKEY_TEXT") {
         let selected = *GKEY_SELECTED.lock().unwrap();
-        let _ = state.set_gkey_action(selected, crate::gkey::GAction::Text { text });
+        if state
+            .set_gkey_action(selected, crate::gkey::GAction::Text { text })
+            .is_ok()
+        {
+            state.request_remap_after_binding_edit();
+        }
     }
     seed_from_app(&state);
     let _ = APP.set(std::sync::Arc::new(std::sync::Mutex::new(state)));
@@ -5728,17 +5849,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             )
         }
     } else {
-        let panel = objc2_app_kit::NSPanel::initWithContentRect_styleMask_backing_defer(
-            objc2_app_kit::NSPanel::alloc(mtm),
-            frame,
-            style,
-            NSBackingStoreType::Buffered,
-            false,
-        );
+        let panel = rebind_panel::RebindPanel::create(mtm, frame, style);
         panel.setFloatingPanel(false);
         panel.setBecomesKeyOnlyIfNeeded(false);
         panel.setHidesOnDeactivate(false);
-        panel.into_super()
+        panel.into_super().into_super()
     };
     view.set_borderless(!titled);
     if titled {
@@ -5806,6 +5921,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(events) = core_events.take() {
         let _ = EVENTS.set(std::sync::Mutex::new(Some(events)));
     }
+    window.setInitialFirstResponder(Some(layer_view::ns_view(&view)));
     window.orderFront(None);
     std::thread::spawn(|| {
         for _ in 0..60 {
@@ -6176,4 +6292,28 @@ pub fn render_pages(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Err
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod native_shell_tests {
+    use super::*;
+
+    #[test]
+    fn poll_is_a_refresh_backstop_not_a_permanent_refresh_storm() {
+        use peripheral_host::notify::DeviceEvent;
+        use std::time::Duration;
+        assert!(refresh_event_due(
+            DeviceEvent::Changed,
+            Some(Duration::from_millis(1))
+        ));
+        assert!(!refresh_event_due(
+            DeviceEvent::Poll,
+            Some(Duration::from_secs(1))
+        ));
+        assert!(refresh_event_due(
+            DeviceEvent::Poll,
+            Some(Duration::from_secs(5))
+        ));
+        assert!(refresh_event_due(DeviceEvent::Poll, None));
+    }
 }

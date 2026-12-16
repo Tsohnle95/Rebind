@@ -690,6 +690,9 @@ struct AppState {
     /// The inventory saw the K95's identity or presence change since the last
     /// tick; the supervisor uses it as a reconnect input.
     remap_reconnect: bool,
+    /// A remap Start/Restart was produced while the worker was busy. Retry it
+    /// after the in-flight command answers instead of losing the new map.
+    remap_dispatch_pending: bool,
     /// The macOS Accessibility prompt was already shown in this session, so
     /// the automatic path cannot spam the system dialog.
     /// The worker's probe proved macOS refused every collection that declares
@@ -857,7 +860,22 @@ impl AppState {
                             })
                     });
                 match actions {
-                    Some(actions) => actions,
+                    Some(mut actions) => {
+                        // Schema 2 used Key{4} ("A") as the default/clear
+                        // sentinel while the worker treated it as a real A.
+                        // Schema 3 stores clears as empty text; migrate the old
+                        // sentinel once so untouched slots cannot inject A.
+                        if file.schema < 3 {
+                            for action in &mut actions {
+                                if matches!(action, gkey::GAction::Key { usage: 4 }) {
+                                    *action = gkey::GAction::Text {
+                                        text: String::new(),
+                                    };
+                                }
+                            }
+                        }
+                        actions
+                    }
                     None => {
                         warnings.push(
                             "gkeys.json has no valid six-slot action set; starting with default \
@@ -935,6 +953,7 @@ impl AppState {
             remap_heartbeat: Arc::new(worker::RemapHeartbeat::new()),
             remap_stopped_by_user: false,
             remap_reconnect: false,
+            remap_dispatch_pending: false,
             input_monitoring_needed: false,
             buttons: Some(peripheral_core::sensei::ButtonMap::default_map()),
             buttons_dirty: false,
@@ -990,6 +1009,15 @@ impl AppState {
     fn selected_applied(&self) -> Option<&Applied> {
         self.selected_model()
             .and_then(|model| self.device_applied.get(&model))
+    }
+
+    /// A G-key edit changed the action map. Ask the supervisor to replace the
+    /// running scan's snapshot; a deliberate Stop still outranks automatic
+    /// revival until the owner enables output again.
+    pub fn request_remap_after_binding_edit(&mut self) {
+        if !self.remap_stopped_by_user {
+            self.remap.request_start();
+        }
     }
 
     /// The facts the supervisor needs for one tick. Everything here is
@@ -1243,7 +1271,7 @@ impl AppState {
 
     fn save_gkey_actions(&mut self, actions: [gkey::GAction; 6]) -> Result<(), String> {
         let file = GKeyFile {
-            schema: 2,
+            schema: 3,
             targets: None,
             actions: Some(actions.to_vec()),
         };
@@ -1949,7 +1977,6 @@ impl AppState {
                 .map(|collection| collection.raw.path.clone())
         };
         let k95_before = k95_path(&self.inventory);
-        let selected_was_k95 = self.selected_model() == Some(Model::K95Platinum);
         self.inventory = inventory;
         if let Some(remembered) = plan.remember {
             self.remembered_selection = Some(remembered);
@@ -1963,7 +1990,7 @@ impl AppState {
             plan.next_selected,
             identity_changed,
             model_changed,
-            k95_reconnect && (selected_was_k95 || plan.restored),
+            k95_reconnect,
         );
         k95_reconnect
     }
@@ -3885,21 +3912,17 @@ impl RemapStatus {
     }
 }
 
-/// The factory default for every G-key slot: `Key { usage: 4 }` (the A key).
-/// Kept in one place so "all defaults" in the UI, the auto-start decision and
-/// the tests all mean the same six actions.
+/// The factory default for every G-key slot is cleared. "A" is a real binding
+/// and must never double as an unbound sentinel.
 fn default_gkey_actions() -> [gkey::GAction; 6] {
-    std::array::from_fn(|_| gkey::GAction::Key { usage: 4 })
+    std::array::from_fn(|_| gkey::GAction::default())
 }
 
 /// Whether any slot asks for something other than the factory default. A
 /// slot cleared in the UI is stored as empty `text:` because the file format
 /// has no null action, and that must not count as a binding either.
 fn has_gkey_binding(actions: &[gkey::GAction; 6]) -> bool {
-    actions.iter().any(|action| {
-        !matches!(action, gkey::GAction::Key { usage: 4 })
-            && !matches!(action, gkey::GAction::Text { text } if text.is_empty())
-    })
+    actions.iter().any(|action| !action.is_cleared())
 }
 
 /// Whether selecting a K95 should start the remap by itself. Pure so the
@@ -4056,7 +4079,7 @@ impl RemapSupervisor {
 
     /// The user asked for the remap to run (SET G-KEYS, or a binding update).
     /// User intent is a fresh budget: it clears a previous give-up.
-    fn request_start(&mut self) {
+    pub(crate) fn request_start(&mut self) {
         self.start_requested = true;
         self.given_up = false;
         self.gave_up_reported = false;
@@ -4208,6 +4231,21 @@ impl RemapSupervisor {
             self.requested_at = None;
             self.terminal = Some(RemapTerminal::Stopped);
             self.rebind_pending = false;
+            return actions;
+        }
+
+        // Clearing the last bound action must stop an already-running scan;
+        // otherwise the worker keeps injecting its old action snapshot.
+        if !view.has_binding {
+            self.start_requested = false;
+            let had_session = self.wanted;
+            self.wanted = false;
+            self.requested_at = None;
+            self.rebind_pending = false;
+            self.terminal = Some(RemapTerminal::Stopped);
+            if had_session {
+                actions.push(RemapAction::Stop);
+            }
             return actions;
         }
 
@@ -7285,7 +7323,6 @@ fn start_refresh(
                             .map(|collection| collection.raw.path.clone())
                     };
                     let k95_before = k95_identity(&guard.inventory);
-                    let selected_was_k95 = guard.selected_model() == Some(Model::K95Platinum);
                     guard.inventory = inventory;
                     if let Some(remembered) = plan.remember {
                         guard.remembered_selection = Some(remembered);
@@ -7302,7 +7339,7 @@ fn start_refresh(
                         next_selected,
                         identity_changed,
                         model_changed,
-                        k95_reconnect && (selected_was_k95 || plan.restored),
+                        k95_reconnect,
                     );
                     if guard.first_inventory_at.is_none() {
                         guard.first_inventory_at = Some(Instant::now());
@@ -8004,12 +8041,8 @@ mod tests {
                 ],
             },
         ];
-        let full: [gkey::GAction; 6] = std::array::from_fn(|index| {
-            actions
-                .get(index)
-                .cloned()
-                .unwrap_or(gkey::GAction::Key { usage: 4 })
-        });
+        let full: [gkey::GAction; 6] =
+            std::array::from_fn(|index| actions.get(index).cloned().unwrap_or_default());
         app.save_gkey_actions(full.clone()).unwrap();
         let reopened = AppState::new_at(dir);
         assert_eq!(reopened.gkey_actions, full);
@@ -8018,13 +8051,13 @@ mod tests {
     /// The factory default is exactly six `Key { usage: 4 }` actions. The
     /// auto-start decision is only meaningful if "all defaults" means this.
     #[test]
-    fn a_default_gkey_set_is_six_key_actions_with_usage_four() {
+    fn a_default_gkey_set_is_six_cleared_actions() {
         let actions = default_gkey_actions();
         assert_eq!(actions.len(), 6);
         for (index, action) in actions.iter().enumerate() {
             assert_eq!(
                 *action,
-                gkey::GAction::Key { usage: 4 },
+                gkey::GAction::default(),
                 "slot {index} is not the factory default"
             );
         }
@@ -8100,6 +8133,67 @@ mod tests {
         assert!(!supervisor.observe(worker::GkeyState::RemapStarted, "remap active"));
         assert_eq!(supervisor.liveness(&view), RemapLiveness::Active);
         (supervisor, base)
+    }
+
+    #[test]
+    fn clearing_the_last_binding_stops_an_active_remap_once() {
+        let (mut supervisor, base) = active_supervisor();
+        let mut view = remap_view_at(base + Duration::from_millis(200), Duration::from_millis(50));
+        view.has_binding = false;
+        assert_eq!(supervisor.tick(&view), vec![RemapAction::Stop]);
+        assert!(
+            supervisor.tick(&view).is_empty(),
+            "Stop must not repeat forever"
+        );
+    }
+
+    #[test]
+    fn an_explicit_remap_start_request_replaces_an_active_session() {
+        let (mut supervisor, base) = active_supervisor();
+        supervisor.request_start();
+        let view = remap_view_at(base + Duration::from_millis(200), Duration::from_millis(50));
+        assert_eq!(supervisor.tick(&view), vec![RemapAction::Start]);
+        assert!(
+            supervisor.rebind_pending,
+            "the new action snapshot replaces the old one"
+        );
+    }
+
+    #[test]
+    fn schema_two_key_four_sentinel_migrates_to_cleared() {
+        let dir = temp_dir("gkeys-schema2-migrate");
+        let path = dir.join("gkeys.json");
+        let json = r#"{"schema":2,"actions":[{"type":"key","usage":4},{"type":"key","usage":85},{"type":"text","text":""},{"type":"text","text":""},{"type":"text","text":""},{"type":"text","text":""}]}"#;
+        std::fs::write(&path, json).unwrap();
+        let mut app = AppState::new_at(dir.clone());
+        assert_eq!(app.gkey_actions[0], gkey::GAction::default());
+        assert_eq!(app.gkey_actions[1], gkey::GAction::Key { usage: 85 });
+        app.set_gkey_action(0, gkey::GAction::Key { usage: 4 })
+            .unwrap();
+        let reopened = AppState::new_at(dir.clone());
+        assert_eq!(
+            reopened.gkey_actions[0],
+            gkey::GAction::Key { usage: 4 },
+            "schema 3 must preserve an intentional A binding"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_native_binding_edit_requests_a_replacement_session() {
+        let dir = temp_dir("gkey-edit-requests-remap");
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::K95Platinum);
+        app.integrate_refresh(Some(0), true, true, false);
+        app.remap_stopped_by_user = false;
+        app.set_gkey_action(0, gkey::GAction::Key { usage: 85 })
+            .unwrap();
+        app.request_remap_after_binding_edit();
+        assert!(
+            app.remap.start_requested,
+            "binding edit must request a fresh scan"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A dead thread may never be projected as ACTIVE. Six seconds without a
@@ -8297,6 +8391,41 @@ mod tests {
             "replugged keyboard lost RAM state and must re-apply its saved profile"
         );
         assert_ne!(old_path, "replugged-k95-control");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_only_k95_reconnect_reapplies_even_when_sensei_is_selected() {
+        let dir = temp_dir("k95-path-reconnect-unselected");
+        let mut app = AppState::new_at(dir.clone());
+        push_test_device(&mut app, Model::Sensei310);
+        push_test_device(&mut app, Model::K95Platinum);
+        app.integrate_refresh(Some(0), true, true, false);
+        assert_eq!(app.selected_model(), Some(Model::Sensei310));
+        let k95_identity = app.k95_row().unwrap().identity.clone();
+        app.launch_applied.insert(k95_identity.clone());
+        app.device_applied
+            .insert(Model::K95Platinum, Applied::K95(Rgb::RED));
+        let selected_identity = app.selected_identity();
+        let mut inventory = app.inventory.clone();
+        let row = inventory
+            .devices
+            .iter_mut()
+            .find(|row| row.model == Model::K95Platinum)
+            .unwrap();
+        let control = row.control.unwrap();
+        row.collections[control].raw.path = "k95-new-path".into();
+        let plan = plan_selection(selected_identity.as_deref(), None, &inventory);
+        let reconnected = app.apply_inventory_refresh(plan, inventory);
+        assert!(reconnected);
+        assert_eq!(
+            app.selected_model(),
+            Some(Model::Sensei310),
+            "selection must stay on Sensei"
+        );
+        assert!(!app.device_applied.contains_key(&Model::K95Platinum));
+        assert!(!app.launch_applied.contains(&k95_identity));
+        assert!(app.remap_reconnect);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -9540,7 +9669,7 @@ mod tests {
             app.set_gkey_action(usize::MAX, gkey::GAction::Key { usage: 4 })
                 .is_err()
         );
-        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 4 });
+        assert_eq!(app.gkey_actions[0], gkey::GAction::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -9635,7 +9764,7 @@ mod tests {
         assert_eq!(binding_function(0, 1, &app.gkey_actions, &[]), "Text macro");
         assert_eq!(
             app.gkey_actions[1],
-            gkey::GAction::Key { usage: 4 },
+            gkey::GAction::default(),
             "the other G slots must not move"
         );
 
@@ -9815,19 +9944,19 @@ mod tests {
             .unwrap(); // G2 -> PageDown
         assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 75 });
         assert_eq!(app.gkey_actions[1], gkey::GAction::Key { usage: 78 });
-        assert_eq!(app.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+        assert_eq!(app.gkey_actions[2], gkey::GAction::default());
 
         // Setting G2 again must not rewrite G1.
         app.set_gkey_action(1, gkey::GAction::Key { usage: 75 })
             .unwrap();
         assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 75 });
         assert_eq!(app.gkey_actions[1], gkey::GAction::Key { usage: 75 });
-        assert_eq!(app.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+        assert_eq!(app.gkey_actions[2], gkey::GAction::default());
 
         let reopened = AppState::new_at(dir);
         assert_eq!(reopened.gkey_actions[0], gkey::GAction::Key { usage: 75 });
         assert_eq!(reopened.gkey_actions[1], gkey::GAction::Key { usage: 75 });
-        assert_eq!(reopened.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+        assert_eq!(reopened.gkey_actions[2], gkey::GAction::default());
     }
 
     #[test]
@@ -9852,7 +9981,7 @@ mod tests {
             }
         );
         assert_eq!(app.gkey_actions[1], gkey::GAction::Key { usage: 78 });
-        assert_eq!(app.gkey_actions[2], gkey::GAction::Key { usage: 4 });
+        assert_eq!(app.gkey_actions[2], gkey::GAction::default());
         let reopened = AppState::new_at(dir);
         assert_eq!(reopened.gkey_actions[1], gkey::GAction::Key { usage: 78 });
     }
@@ -11171,7 +11300,7 @@ mod tests {
         let path = dir.join("gkeys.json");
         std::fs::write(&path, b"{ not json").unwrap();
         let app = AppState::new_at(dir.clone());
-        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 4 });
+        assert_eq!(app.gkey_actions[0], gkey::GAction::default());
         assert!(
             app.profile_warning.contains("gkeys.json"),
             "a corrupt gkeys.json must not be swallowed silently, got {:?}",
@@ -11187,7 +11316,7 @@ mod tests {
         let path = dir.join("gkeys.json");
         std::fs::write(&path, br#"{"schema": 2, "actions": []}"#).unwrap();
         let app = AppState::new_at(dir.clone());
-        assert_eq!(app.gkey_actions[0], gkey::GAction::Key { usage: 4 });
+        assert_eq!(app.gkey_actions[0], gkey::GAction::default());
         assert!(app.profile_warning.contains("six-slot action set"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -12323,7 +12452,7 @@ mod tests {
             gkey::GAction::Key { usage: 85 }
         );
         // The other slots are untouched.
-        assert_eq!(remap_actions(&reopened)[1], gkey::GAction::Key { usage: 4 });
+        assert_eq!(remap_actions(&reopened)[1], gkey::GAction::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

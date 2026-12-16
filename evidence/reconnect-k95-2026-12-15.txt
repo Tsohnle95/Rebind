@@ -40,3 +40,10 @@ After reconnect fix:
 - installed memory: 14.4-14.7 MB steady, 14.9 MB peak over five-minute gate
 - zero stale-path/retry errors in the log
 - 107 configurator tests pass; full verify.sh passes
+
+CORRECTION (after user report): production raw IOHIDDeviceGetReport polling
+never received a K95 0x03 report (3.36M polls, zero reports). Apple's
+IOHIDDevice.h documents GetReport only for output/feature reports. The raw
+reader was removed again. HIDAPI callbacks restore G-key/brightness input but
+their 4,343-element graph, plus post-key-window AppKit fragmentation, leaves
+fresh memory ~16.3 MB and post-interaction ~18.8-19.1 MB. 15 MB is NOT achieved.

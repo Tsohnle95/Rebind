@@ -7,8 +7,6 @@ pub mod hid;
 pub mod hostkeymap;
 pub mod input;
 pub mod notify;
-#[cfg(target_os = "macos")]
-pub mod rawhid;
 pub mod store;
 
 pub use discover::{

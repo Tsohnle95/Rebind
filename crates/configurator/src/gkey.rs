@@ -177,7 +177,22 @@ pub enum GAction {
     Sequence { steps: Vec<Step> },
 }
 
+impl Default for GAction {
+    fn default() -> Self {
+        Self::Text {
+            text: String::new(),
+        }
+    }
+}
+
 impl GAction {
+    /// A slot cleared by the UI. Empty text and an empty sequence are the two
+    /// persisted no-op forms; they must not inject input or count as bound.
+    pub fn is_cleared(&self) -> bool {
+        matches!(self, Self::Text { text } if text.is_empty())
+            || matches!(self, Self::Sequence { steps } if steps.is_empty())
+    }
+
     // Only the macro-editor tests still parse strings: the app's binding path
     // stores structured actions, so this parser is not part of the runtime.
     #[cfg(test)]
@@ -273,6 +288,9 @@ impl GAction {
     }
 
     pub fn label(&self) -> String {
+        if self.is_cleared() {
+            return "Not bound".to_string();
+        }
         match self {
             Self::Key { usage } => name_for_usage(*usage).to_string(),
             Self::Chord { modifiers, usage } => {
