@@ -5735,6 +5735,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
+    // The shipping native window is the default GUI path, so it must hold the
+    // same App Nap opt-out as the Slint fallback: once the window is occluded
+    // (for example while watching something), App Nap otherwise coalesces the
+    // worker poll and the HID reader, stretching brightness steps and delaying
+    // the colour re-assert.
+    let _ = crate::opt_out_of_app_nap_or_warn();
+
     initialize_assets();
     let mtm = MainThreadMarker::new().ok_or("main thread")?;
     let app = NSApplication::sharedApplication(mtm);

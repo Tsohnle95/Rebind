@@ -6,7 +6,7 @@
 //! its handle while software lighting is active (the mode is host-owned RAM
 //! state) and always sends the exit sequence on stop or shutdown.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -313,7 +313,7 @@ impl GkeyState {
 
 /// Where the brightness key can show up. One place, so identifying it is a
 /// one-line change: add an entry to [`BRIGHTNESS_KEYS`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BrightnessIdentity {
     /// A HID keyboard usage in the six-key array of input report `0x01`.
     Usage(u16),
@@ -608,6 +608,22 @@ impl KeyEvent {
         }
     }
 
+    /// The listed identity of any state change, press or release.
+    fn listed_change(&self) -> Option<(BrightnessIdentity, KeyRole)> {
+        let identity = match self {
+            Self::VendorBit { bit, .. } => BrightnessIdentity::VendorBit(*bit),
+            Self::Usage { usage, .. } => BrightnessIdentity::Usage(*usage),
+        };
+        let role = if brightness_candidate(identity).is_some() {
+            KeyRole::Brightness
+        } else if profile_candidate(identity).is_some() {
+            KeyRole::Profile
+        } else {
+            return None;
+        };
+        Some((identity, role))
+    }
+
     /// Rate-limit key: one line per distinct change, not per report.
     fn log_key(&self) -> String {
         match self {
@@ -720,7 +736,7 @@ impl KeyHarness {
     }
 
     /// Whether the diagnostic line for this change may be written now. Only the
-    /// log is rate-limited; every rising edge still reaches the press signal.
+    /// log is rate-limited; every rising edge still reaches the press gate.
     fn allow_log(&mut self, event: &KeyEvent) -> bool {
         let key = event.log_key();
         let now = Instant::now();
@@ -731,6 +747,134 @@ impl KeyHarness {
         }
         self.last_logged.insert(key, now);
         true
+    }
+}
+
+/// A listed key must stay down this long before its edge counts as a press.
+/// A chatter/bounce blip or a short firmware pulse is discarded instead of
+/// stepping the keyboard lighting.
+const KEY_PRESS_HOLD_MIN: Duration = Duration::from_millis(40);
+/// After an accepted press, the key must stay released this long before the
+/// next press counts. Keyboard auto-repeat and a bouncy switch re-press far
+/// faster than this; a deliberate second press does not.
+const KEY_RELEASE_QUIET: Duration = Duration::from_millis(120);
+
+/// A press that passed hold and release validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QualifiedPress {
+    decoded_at: Instant,
+    identity: BrightnessIdentity,
+    role: KeyRole,
+}
+
+#[derive(Default)]
+struct KeyGate {
+    /// Whether the key is currently reported down (including suppressed edges).
+    down: bool,
+    /// True once any press edge arrived; after that a new press needs a quiet
+    /// release even if the first edge was itself a rejected bounce.
+    ever_pressed: bool,
+    released_at: Option<Instant>,
+    pending: Option<QualifiedPress>,
+}
+
+/// Validate listed key edges before they become brightness/profile actions.
+///
+/// The `0x03` report is a level bitmap: a real press is one clean down/up
+/// cycle, whereas a bouncing contact, a firmware pulse or a repeating key
+/// toggles the bit every few dozen milliseconds. Acting on each raw rising
+/// edge let such a stream walk the five-step brightness cycle through Off
+/// (black) without a real press. The gate delays a press by
+/// [`KEY_PRESS_HOLD_MIN`], drops any down/up shorter than that, and refuses a
+/// new press until the previous release has been quiet for
+/// [`KEY_RELEASE_QUIET`]. The first press is allowed immediately (after the
+/// hold) so a genuine key press is never lost at listener startup.
+#[derive(Default)]
+struct KeyPressGate {
+    keys: BTreeMap<BrightnessIdentity, KeyGate>,
+}
+
+impl KeyPressGate {
+    /// Record a raw key change. Releases are always recorded; a press only
+    /// becomes pending if the release after the previous edge is quiet.
+    fn record(&mut self, event: &KeyEvent, now: Instant) {
+        let KeyEvent::VendorBit { bit, pressed } = event else {
+            return;
+        };
+        let identity = BrightnessIdentity::VendorBit(*bit);
+        let Some((_, role)) = event.listed_change() else {
+            return;
+        };
+        let gate = self.keys.entry(identity).or_default();
+        if *pressed {
+            if gate.down {
+                return;
+            }
+            gate.down = true;
+            let was_pressed = gate.ever_pressed;
+            gate.ever_pressed = true;
+            let quiet_enough = gate.released_at.is_some_and(|released| {
+                now.saturating_duration_since(released) >= KEY_RELEASE_QUIET
+            });
+            if !was_pressed || quiet_enough {
+                gate.pending = Some(QualifiedPress {
+                    decoded_at: now,
+                    identity,
+                    role,
+                });
+            }
+        } else {
+            if !gate.down {
+                return;
+            }
+            gate.down = false;
+            // A release before the hold window confirms a bounce: discarding
+            // the pending press is the whole point of the hold check.
+            gate.pending = None;
+            gate.released_at = Some(now);
+        }
+    }
+
+    /// Confirm presses whose hold interval has elapsed. Called from each reader
+    /// loop on every iteration, including read timeouts, so a held key does
+    /// not wait for a release to act.
+    fn poll(&mut self, now: Instant) -> Vec<QualifiedPress> {
+        let mut ready = Vec::new();
+        for (identity, gate) in &mut self.keys {
+            let Some(pending) = gate.pending else {
+                continue;
+            };
+            if now.saturating_duration_since(pending.decoded_at) >= KEY_PRESS_HOLD_MIN {
+                gate.pending = None;
+                ready.push(QualifiedPress {
+                    decoded_at: pending.decoded_at,
+                    identity: *identity,
+                    role: pending.role,
+                });
+            }
+        }
+        ready
+    }
+}
+
+/// Hand one qualified key action to the reader's signal. This is still just a
+/// counter: only the worker writes the keyboard.
+fn deliver_qualified_press(
+    press: QualifiedPress,
+    signal: Option<&BrightnessSignal>,
+    profile_signal: Option<&ProfileSignal>,
+) {
+    match press.role {
+        KeyRole::Brightness => {
+            if let Some(signal) = signal {
+                signal.press_at(press.decoded_at, press.identity);
+            }
+        }
+        KeyRole::Profile => {
+            if let Some(profile_signal) = profile_signal {
+                profile_signal.press();
+            }
+        }
     }
 }
 
@@ -1199,9 +1343,19 @@ fn spawn_key_listener(
                 return;
             };
             let mut harness = KeyHarness::default();
+            let mut gate = KeyPressGate::default();
             let mut buffer = [0u8; k95::MESSAGE_SIZE];
             while !thread_stop.load(Ordering::SeqCst) {
                 let _pool = peripheral_host::AutoreleasePool::new();
+                // Confirm any held key even on a timeout/yield iteration, so a
+                // genuine press is not delayed until its release report.
+                for press in gate.poll(Instant::now()) {
+                    deliver_qualified_press(
+                        press,
+                        Some(signal.as_ref()),
+                        Some(profile_signal.as_ref()),
+                    );
+                }
                 // While the worker is writing an LED burst, do not start
                 // another read: on macOS the in-flight read serialises with the
                 // writes. Yield here instead of parking on the device.
@@ -1219,30 +1373,38 @@ fn spawn_key_listener(
                         let count = count.min(buffer.len());
                         let decoded_at = Instant::now();
                         for event in harness.observe(&buffer[..count]) {
-                            // Count the press before any logging: a blocked
-                            // stderr pipe must never delay the signal.
-                            match event.role() {
-                                Some(KeyRole::Brightness) => {
-                                    signal.press_at(
-                                        decoded_at,
-                                        event
-                                            .press_identity()
-                                            .expect("a brightness event has an identity"),
-                                    );
-                                    if k95_debug_enabled() && harness.allow_log(&event) {
-                                        log_key_event(&event);
-                                        log_scan(&format!("K95 keys: {}", event.describe()));
+                            // Feed the gate first and log second: a blocked
+                            // stderr pipe must never delay the press decision.
+                            match &event {
+                                KeyEvent::VendorBit { .. } => gate.record(&event, decoded_at),
+                                KeyEvent::Usage { .. } => {
+                                    if let Some((identity, role)) = event.listed_change() {
+                                        deliver_qualified_press(
+                                            QualifiedPress {
+                                                decoded_at,
+                                                identity,
+                                                role,
+                                            },
+                                            Some(signal.as_ref()),
+                                            Some(profile_signal.as_ref()),
+                                        );
                                     }
                                 }
-                                Some(KeyRole::Profile) => {
-                                    profile_signal.press();
-                                    if k95_debug_enabled() && harness.allow_log(&event) {
-                                        log_key_event(&event);
-                                        log_scan(&format!("K95 keys: {}", event.describe()));
-                                    }
-                                }
-                                None => {}
                             }
+                            if event.role().is_some()
+                                && k95_debug_enabled()
+                                && harness.allow_log(&event)
+                            {
+                                log_key_event(&event);
+                                log_scan(&format!("K95 keys: {}", event.describe()));
+                            }
+                        }
+                        for press in gate.poll(Instant::now()) {
+                            deliver_qualified_press(
+                                press,
+                                Some(signal.as_ref()),
+                                Some(profile_signal.as_ref()),
+                            );
                         }
                     }
                     Err(TransportError::Timeout(_)) => std::thread::sleep(READER_YIELD),
@@ -1996,6 +2158,22 @@ impl Drop for WorkerHandle {
     }
 }
 
+/// The control transport is the keyboard's hot LED-write path: closing it
+/// while the host owns lighting made the next brightness-key step pay a
+/// synchronous HID collection reopen (seconds after a wake/idle gap, while
+/// every following press was instant). Keep that handle warm for the whole
+/// claimed lighting session; the exit sequence drops it. Only an unclaimed
+/// idle handle is eligible for the memory-saving close.
+fn k95_idle_control_close_due(
+    lighting_owned: bool,
+    transport_open: bool,
+    idle_elapsed: Option<Duration>,
+) -> bool {
+    !lighting_owned
+        && transport_open
+        && idle_elapsed.is_some_and(|elapsed| elapsed >= Duration::from_secs(2))
+}
+
 fn run(
     rx: Receiver<Command>,
     tx: Sender<Event>,
@@ -2069,9 +2247,11 @@ fn run(
                 | Some(Command::K95LightingSettle)
         ) {
             k95_idle_since = Some(Instant::now());
-        } else if k95_idle_since.is_some_and(|since| {
-            k95_transport.is_some() && since.elapsed() >= std::time::Duration::from_secs(2)
-        }) {
+        } else if k95_idle_control_close_due(
+            lighting_owned.is_some(),
+            k95_transport.is_some(),
+            k95_idle_since.map(|since| since.elapsed()),
+        ) {
             k95_transport = None;
             k95_control_path = None;
             k95_idle_since = None;
@@ -4114,6 +4294,7 @@ fn scan_gkeys(session: ScanSession<'_>) {
     relieve_scan_memory();
     let mut state = ScanState::new();
     let mut key_harness = KeyHarness::default();
+    let mut key_gate = KeyPressGate::default();
     let mut handle_log = |line: &str| log_scan(line);
     let mut first_input_report = true;
     let mut first_other_report = true;
@@ -4127,6 +4308,13 @@ fn scan_gkeys(session: ScanSession<'_>) {
         // Every iteration, including one where `read` only timed out, proves
         // the thread is alive. The window's ACTIVE badge is derived from this.
         heartbeat.beat();
+        for press in key_gate.poll(Instant::now()) {
+            deliver_qualified_press(
+                press,
+                signal.map(|signal| signal.as_ref()),
+                profile_signal.map(|profile| profile.as_ref()),
+            );
+        }
         // The worker has the device for an LED burst: do not start a read that
         // would serialise with (and stall) its output reports. Keep beating so
         // this is visibly a healthy session, not a dead thread.
@@ -4161,34 +4349,38 @@ fn scan_gkeys(session: ScanSession<'_>) {
                 // brightness key without hardware guesswork.
                 let decoded_at = Instant::now();
                 for event in key_harness.observe(&buffer[..count]) {
-                    // Signal first, log second: the hot path must not block on
-                    // a stderr pipe before the press is counted.
-                    match event.role() {
-                        Some(KeyRole::Brightness) => {
-                            if let Some(signal) = signal {
-                                signal.press_at(
-                                    decoded_at,
-                                    event
-                                        .press_identity()
-                                        .expect("a brightness event has an identity"),
+                    // Feed the gate first and log second: the hot path must
+                    // not block on a stderr pipe before the edge is recorded.
+                    match &event {
+                        KeyEvent::VendorBit { .. } => key_gate.record(&event, decoded_at),
+                        KeyEvent::Usage { .. } => {
+                            if let Some((identity, role)) = event.listed_change() {
+                                deliver_qualified_press(
+                                    QualifiedPress {
+                                        decoded_at,
+                                        identity,
+                                        role,
+                                    },
+                                    signal.map(|signal| signal.as_ref()),
+                                    profile_signal.map(|profile| profile.as_ref()),
                                 );
                             }
-                            if k95_debug_enabled() && key_harness.allow_log(&event) {
-                                log_key_event(&event);
-                                log_scan(&format!("G-key {label}: {}", event.describe()));
-                            }
                         }
-                        Some(KeyRole::Profile) => {
-                            if let Some(profile_signal) = profile_signal {
-                                profile_signal.press();
-                            }
-                            if k95_debug_enabled() && key_harness.allow_log(&event) {
-                                log_key_event(&event);
-                                log_scan(&format!("G-key {label}: {}", event.describe()));
-                            }
-                        }
-                        None => {}
                     }
+                    if event.role().is_some()
+                        && k95_debug_enabled()
+                        && key_harness.allow_log(&event)
+                    {
+                        log_key_event(&event);
+                        log_scan(&format!("G-key {label}: {}", event.describe()));
+                    }
+                }
+                for press in key_gate.poll(Instant::now()) {
+                    deliver_qualified_press(
+                        press,
+                        signal.map(|signal| signal.as_ref()),
+                        profile_signal.map(|profile| profile.as_ref()),
+                    );
                 }
                 if command != crate::gkey::GKEY_REPORT_ID {
                     if first_other_report {
@@ -5355,6 +5547,15 @@ mod tests {
         let mut report = vec![0u8; k95::MESSAGE_SIZE];
         report[0] = crate::gkey::GKEY_REPORT_ID;
         report[1 + crate::gkey::FIRST_GKEY_BIT / 8] = bits;
+        report
+    }
+
+    fn lighting_report(pressed: bool) -> Vec<u8> {
+        let mut report = vec![0u8; k95::MESSAGE_SIZE];
+        report[0] = crate::gkey::GKEY_REPORT_ID;
+        if pressed {
+            report[1 + 71 / 8] = 1 << (71 % 8);
+        }
         report
     }
 
@@ -6927,6 +7128,154 @@ mod tests {
     }
 
     #[test]
+    fn a_chattering_press_on_the_listener_does_not_resend_or_cycle_the_colour() {
+        let colour = Rgb::new(200, 120, 255);
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let factory: TransportFactory =
+            Arc::new(move |_path| Ok(Box::new(shared.clone()) as Box<dyn Transport>));
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        commands
+            .send(Command::K95Color {
+                path: "control".into(),
+                color: colour,
+                candidates: vec![ScanCandidate {
+                    path: "keyboard".into(),
+                    label: "keyboard usage 0001:0006".into(),
+                    declares_report: true,
+                }],
+            })
+            .unwrap();
+        assert!(next_event(&events).ok);
+        commands.send(Command::K95LightingStatus).unwrap();
+        let status = next_event(&events);
+        assert!(status.ok, "{}", status.message);
+        assert!(status.message.contains("is reading"), "{}", status.message);
+
+        // A short down/up blip followed by a rapid re-press: the reader must
+        // not turn either into a write.
+        for report in [
+            lighting_report(true),
+            lighting_report(false),
+            lighting_report(true),
+            lighting_report(false),
+        ] {
+            device.inputs.lock().unwrap().push_back(report);
+        }
+        assert!(
+            events.recv_timeout(Duration::from_millis(220)).is_err(),
+            "chatting 0x03 bit 71 reports must not produce a brightness step"
+        );
+        assert_eq!(
+            device.writes.lock().unwrap().len(),
+            20,
+            "only the initial apply may have been written"
+        );
+
+        // A genuine held press still works after the chatter.
+        device
+            .inputs
+            .lock()
+            .unwrap()
+            .push_back(lighting_report(true));
+        let brightness = next_event(&events);
+        assert!(brightness.ok, "{}", brightness.message);
+        assert!(
+            brightness.message.contains("Keyboard lighting 75%"),
+            "{}",
+            brightness.message
+        );
+        commands.send(Command::K95LightingSettle).unwrap();
+        let settled = next_event(&events);
+        assert!(settled.ok, "{}", settled.message);
+        assert_eq!(
+            device.writes.lock().unwrap().len(),
+            32,
+            "one apply plus exactly one scaled re-send"
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn the_remap_reader_also_ignores_a_chattering_lighting_key_blip() {
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let factory: TransportFactory = Arc::new(move |path: &str| match path {
+            "control" => Ok(Box::new(Recorder::default()) as Box<dyn Transport>),
+            _ => Ok(Box::new(shared.clone()) as Box<dyn Transport>),
+        });
+        let signal = Arc::new(BrightnessSignal::default());
+        let profile = Arc::new(ProfileSignal::default());
+        let candidates = vec![ScanCandidate {
+            path: "keyboard".into(),
+            label: "keyboard usage 0001:0006".into(),
+            declares_report: true,
+        }];
+        let (tx, events) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread_factory = Arc::clone(&factory);
+        let thread_signal = Arc::clone(&signal);
+        let thread_profile = Arc::clone(&profile);
+        let heartbeat = Arc::new(RemapHeartbeat::new());
+        let thread_heartbeat = Arc::clone(&heartbeat);
+        let join = std::thread::spawn(move || {
+            let mut sink = RecordingSink::default();
+            scan_gkeys(ScanSession {
+                factory: &thread_factory,
+                control_path: "control",
+                candidates: &candidates,
+                tx: &tx,
+                stop: &thread_stop,
+                signal: Some(&thread_signal),
+                profile_signal: Some(&thread_profile),
+                actions: None,
+                sink: &mut sink,
+                heartbeat: &thread_heartbeat,
+                handoff: None,
+            });
+        });
+        let started = next_event(&events);
+        assert_eq!(started.gkey, Some(GkeyState::ScanStarted));
+
+        for report in [
+            lighting_report(true),
+            lighting_report(false),
+            lighting_report(true),
+            lighting_report(false),
+        ] {
+            device.inputs.lock().unwrap().push_back(report);
+        }
+        std::thread::sleep(Duration::from_millis(180));
+        assert_eq!(
+            signal.take(),
+            0,
+            "the remap reader must apply the same chatter gate as the listener"
+        );
+
+        device
+            .inputs
+            .lock()
+            .unwrap()
+            .push_back(lighting_report(true));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut presses = 0;
+        while presses == 0 && Instant::now() < deadline {
+            presses = signal.take();
+            if presses == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert_eq!(
+            presses, 1,
+            "a genuine held press on the remap reader must still step once"
+        );
+        stop.store(true, Ordering::SeqCst);
+        join.join().unwrap();
+    }
+
+    #[test]
     fn a_press_with_no_lighting_session_is_reported_not_silently_dropped() {
         // No K95Color was ever applied, so there is no runtime and nothing to
         // scale. The press must still be consumed and reported, not swallowed.
@@ -6954,6 +7303,90 @@ mod tests {
             status.message.contains("not running"),
             "the no-session worker must still serve commands: {}",
             status.message
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn an_owned_lighting_session_keeps_the_control_transport_warm_across_idle() {
+        assert!(
+            !k95_idle_control_close_due(true, true, Some(Duration::from_secs(600))),
+            "an owned lighting session must not close the hot control transport on idle"
+        );
+        assert!(
+            k95_idle_control_close_due(false, true, Some(Duration::from_secs(2))),
+            "an unclaimed idle transport may still use the memory-saving close"
+        );
+        assert!(!k95_idle_control_close_due(
+            false,
+            false,
+            Some(Duration::from_secs(600))
+        ));
+        assert!(!k95_idle_control_close_due(
+            false,
+            true,
+            Some(Duration::from_millis(999))
+        ));
+    }
+
+    #[test]
+    fn a_brightness_press_after_idle_reuses_the_open_control_transport() {
+        let colour = Rgb::new(64, 244, 41);
+        let device = SharedDevice::default();
+        let shared = device.clone();
+        let opened_paths = Arc::new(Mutex::new(Vec::new()));
+        let paths = Arc::clone(&opened_paths);
+        let factory: TransportFactory = Arc::new(move |path: &str| {
+            paths.lock().unwrap().push(path.to_string());
+            Ok(Box::new(shared.clone()) as Box<dyn Transport>)
+        });
+        let (mut worker, events) = spawn_worker_with(factory).unwrap();
+        let commands = worker.sender();
+        commands
+            .send(Command::K95Color {
+                path: "control".into(),
+                color: colour,
+                candidates: vec![ScanCandidate {
+                    path: "keyboard".into(),
+                    label: "keyboard usage 0001:0006".into(),
+                    declares_report: true,
+                }],
+            })
+            .unwrap();
+        assert!(next_event(&events).ok);
+
+        commands.send(Command::K95LightingStatus).unwrap();
+        let status = next_event(&events);
+        assert!(status.ok, "{}", status.message);
+
+        // Cross the old 2 s idle-close deadline without sending a command.
+        std::thread::sleep(Duration::from_millis(2_150));
+
+        let mut key = vec![0u8; k95::MESSAGE_SIZE];
+        key[0] = crate::gkey::GKEY_REPORT_ID;
+        key[1 + 71 / 8] = 1 << (71 % 8);
+        device.inputs.lock().unwrap().push_back(key);
+
+        let brightness = next_event(&events);
+        assert!(brightness.ok, "{}", brightness.message);
+        assert!(
+            brightness.message.contains("Keyboard lighting 75%"),
+            "{}",
+            brightness.message
+        );
+
+        commands.send(Command::K95LightingSettle).unwrap();
+        let settled = next_event(&events);
+        assert!(settled.ok, "{}", settled.message);
+        let control_opens = opened_paths
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.as_str() == "control")
+            .count();
+        assert_eq!(
+            control_opens, 1,
+            "the first press after idle must reuse the open control transport, not reopen HID"
         );
         worker.shutdown();
     }
@@ -8979,6 +9412,109 @@ mod tests {
             "the second rising edge must still reach the press signal"
         );
         assert!(second[0].brightness_press().is_some());
+    }
+
+    #[test]
+    fn a_short_lighting_key_blip_is_rejected_as_chatter() {
+        let start = Instant::now();
+        let mut harness = KeyHarness::default();
+        let mut gate = KeyPressGate::default();
+        for event in harness.observe(&lighting_report(true)) {
+            gate.record(&event, start);
+        }
+        for event in harness.observe(&lighting_report(false)) {
+            gate.record(&event, start + Duration::from_millis(10));
+        }
+        assert!(
+            gate.poll(start + Duration::from_secs(1)).is_empty(),
+            "a 10 ms down/up blip must never become a brightness press"
+        );
+    }
+
+    #[test]
+    fn a_genuine_press_needs_a_quiet_release_before_the_next_press() {
+        let start = Instant::now();
+        let mut harness = KeyHarness::default();
+        let mut gate = KeyPressGate::default();
+
+        for event in harness.observe(&lighting_report(true)) {
+            gate.record(&event, start);
+        }
+        assert!(
+            gate.poll(start + Duration::from_millis(39)).is_empty(),
+            "the press must be held for the hold window first"
+        );
+        let first = gate.poll(start + Duration::from_millis(40));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].identity, BrightnessIdentity::VendorBit(71));
+        assert_eq!(first[0].role, KeyRole::Brightness);
+        assert_eq!(first[0].decoded_at, start);
+
+        // Holding the bit down must not repeat the press.
+        assert!(gate.poll(start + Duration::from_secs(10)).is_empty());
+
+        // Release, then a repeat inside the quiet window: rejected.
+        let released = start + Duration::from_secs(10);
+        for event in harness.observe(&lighting_report(false)) {
+            gate.record(&event, released);
+        }
+        let fast_press = released + Duration::from_millis(50);
+        for event in harness.observe(&lighting_report(true)) {
+            gate.record(&event, fast_press);
+        }
+        assert!(
+            gate.poll(fast_press + Duration::from_secs(1)).is_empty(),
+            "a repeat inside the quiet release window must be rejected"
+        );
+
+        // Release again, wait out the quiet window, then press deliberately.
+        for event in harness.observe(&lighting_report(false)) {
+            gate.record(&event, fast_press + Duration::from_millis(10));
+        }
+        let deliberate = fast_press + Duration::from_millis(10) + KEY_RELEASE_QUIET;
+        for event in harness.observe(&lighting_report(true)) {
+            gate.record(&event, deliberate);
+        }
+        let second = gate.poll(deliberate + KEY_PRESS_HOLD_MIN);
+        assert_eq!(second.len(), 1, "a deliberate press must still work");
+    }
+
+    #[test]
+    fn a_repeating_lighting_key_stream_never_cycles_the_colour_to_off() {
+        // Reproduce the live log's failure shape: `0x03` bit 71 toggles in a
+        // repeating stream for 12 s while the app is supposed to be idle.
+        // Before the gate every rising edge stepped the five-level cycle,
+        // hitting Off (black) over and over; now the whole stream counts as at
+        // most one genuine press and never reaches Off.
+        let start = Instant::now();
+        let mut harness = KeyHarness::default();
+        let mut gate = KeyPressGate::default();
+        let mut controller = BrightnessController::new(Rgb::new(64, 244, 41));
+        let mut accepted = 0usize;
+        let mut saw_off = false;
+        let mut last_state: Option<bool> = None;
+
+        for tick in 0..1_200u64 {
+            let now = start + Duration::from_millis(tick * 10);
+            let pressed = (tick % 7) < 5;
+            if last_state != Some(pressed) {
+                last_state = Some(pressed);
+                for event in harness.observe(&lighting_report(pressed)) {
+                    gate.record(&event, now);
+                }
+            }
+            for _press in gate.poll(now) {
+                accepted += 1;
+                controller.advance();
+                if controller.level() == BrightnessLevel::Off {
+                    saw_off = true;
+                }
+            }
+        }
+
+        assert_eq!(accepted, 1, "the repeating stream must yield one press");
+        assert_eq!(controller.level(), BrightnessLevel::ThreeQuarters);
+        assert!(!saw_off, "the colour must never be sent to Off by chatter");
     }
 
     #[test]

@@ -2933,6 +2933,32 @@ fn placement_action(inside: bool, ticks: u32, corrections: u32) -> PlacementActi
     PlacementAction::Apply
 }
 
+/// The warning is only emitted when macOS refused the opt-out and no earlier
+/// call already holds the activity token. Keeping this decision pure lets the
+/// native and Slint startup paths be checked without touching AppKit.
+fn app_nap_failure_notice(requested: bool, held: bool, macos: bool) -> Option<&'static str> {
+    if macos && !requested && !held {
+        Some(
+            "warning: macOS did not grant the App Nap opt-out; \
+             K95 brightness writes may be throttled when the window is inactive",
+        )
+    } else {
+        None
+    }
+}
+
+/// Request the process-lifetime App Nap opt-out on every real GUI path before
+/// the window or worker starts. No-op off macOS.
+pub(crate) fn opt_out_of_app_nap_or_warn() -> bool {
+    let requested = peripheral_host::appnap::opt_out_of_app_nap();
+    let held = requested || peripheral_host::appnap::is_opted_out();
+    if let Some(warning) = app_nap_failure_notice(requested, held, cfg!(target_os = "macos")) {
+        eprintln!("{warning}");
+        worker::log_scan(warning);
+    }
+    requested
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // Layout render: the headless capture path. It installs a
     // MinimalSoftwareWindow platform before any Slint component exists, writes
@@ -3054,13 +3080,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // process lifetime. This runs only on the real app path: design-lab,
     // --list-displays and --bench-minimal-json have already returned. No-op
     // elsewhere.
-    let app_nap_opted_out = peripheral_host::appnap::opt_out_of_app_nap();
-    if !app_nap_opted_out && cfg!(target_os = "macos") {
-        let warning = "warning: macOS did not grant the App Nap opt-out; \
-                       K95 brightness writes may be throttled when the window is inactive";
-        eprintln!("{warning}");
-        worker::log_scan(warning);
-    }
+    let _ = opt_out_of_app_nap_or_warn();
 
     let ui = AppWindow::new()?;
     ui.set_platform_label(
@@ -7597,6 +7617,28 @@ mod tests {
                 4
             ),
             "⌘ + Ctrl + Option + Shift + A"
+        );
+    }
+
+    #[test]
+    fn the_app_nap_warning_only_fires_when_macos_refuses_the_opt_out() {
+        assert!(
+            app_nap_failure_notice(false, false, true)
+                .unwrap()
+                .contains("did not grant the App Nap opt-out"),
+            "a refused opt-out on macOS must warn about background throttling"
+        );
+        assert!(
+            app_nap_failure_notice(false, true, true).is_none(),
+            "a second call that finds the activity already held must stay quiet"
+        );
+        assert!(
+            app_nap_failure_notice(true, true, true).is_none(),
+            "the successful startup call must not warn"
+        );
+        assert!(
+            app_nap_failure_notice(false, false, false).is_none(),
+            "App Nap does not exist off macOS"
         );
     }
 

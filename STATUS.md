@@ -1,5 +1,26 @@
 # Status
 
+## Brightness chatter and App Nap fix (2026-12-17)
+
+Observed live while the native window was occluded: repeated `0x03` bit-71
+reports (94 brightness batches cycling through off) advanced the K95 lighting
+without a physical lighting-key press; `report`/`signal` latencies up to
+205 ms and multi-second writes showed background throttling. Root causes in
+Rebind: both readers acted on every raw rising edge with no held-key or
+release validation, so bounce/firmware pulses stepped the cycle through Off
+(black); and `native_ui::run` skipped the App Nap opt-out the Slint path
+requested. Both readers now pass listed keys through `KeyPressGate` (40 ms hold,
+120 ms quiet release) before signalling the worker, and the native path requests
+the same process-lifetime opt-out with a warning when macOS refuses it. The
+worker also keeps the K95 control transport open while a lighting session owns
+the keyboard instead of closing it after 2 s idle; the live log's first press
+after idle logged a 2296 ms synchronous HID reopen while later presses took
+11-16 ms. Fixture tests cover repeating streams, short blips, genuine
+press/release cycles, the warm-transport idle path and the warning gate;
+physical K95 behavior after the fix remains unverified.
+
+---
+
 ## Native UI shipping checkpoint (2026-12-13)
 
 The macOS GUI now defaults to the native Core Animation layer UI in
